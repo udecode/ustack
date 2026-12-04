@@ -6,7 +6,7 @@
 
 | Skill | Purpose |
 | --- | --- |
-| [skill-audit](skills/skill-audit/SKILL.md) | Audit custom skills, playbooks, AGENTS.md rules, sync-pstack assets, and pstack overrides for drift, overlap, dead routes, and size-budget bloat across any project or ustack itself. |
+| [skill-audit](skills/skill-audit/SKILL.md) | Audit custom skills, playbooks, AGENTS.md rules, coding/vision docs, sync-pstack assets, and pstack overrides for drift, overlap, dead routes, size bloat, and empirical blinded coding ablation. |
 | [check-audit](skills/check-audit/SKILL.md) | Audit tests, landing speed, Local CI reliability, check tiers, verification hooks, and tooling scripts to cut bloat, flakes, and dead gates while keeping E2E, public boundary, and invariant coverage intact. |
 | [retro](skills/retro/SKILL.md) | Run an out-of-the-loop harsh honest feedback retrospective over your recent prompts and corrections, automated queue yield, cross-repo glue, dev speed, and existing skill/check/doctor scanners to propose first-principles cuts and loop redesigns. Use manually for /retro, "how is the queue / progress going? hhf", "what are we repeating or correcting too much?", or periodic meta-system health checks. |
 

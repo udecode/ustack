@@ -1,6 +1,6 @@
 ---
 name: skill-audit
-description: "Audit custom skills, playbooks, AGENTS.md rules, sync-pstack assets, and pstack overrides for drift, overlap, dead routes, and size-budget bloat across any project or ustack itself."
+description: "Audit custom skills, playbooks, AGENTS.md rules, coding/vision docs, sync-pstack assets, and pstack overrides for drift, overlap, dead routes, size bloat, and empirical blinded coding ablation."
 metadata:
   source: udecode/ustack
   source-path: skills/skill-audit
@@ -29,6 +29,22 @@ Audit every surface present in `<target>`:
 3. **pstack overrides:** the `AGENTS.md` `pstack:begin`/`pstack:end` block, `.agents/pstack/rules/*.md`, unmarked rules missing `<!-- # overrides -->`, `<!-- # relies -->`, or `<!-- # adds -->`, and drift from the pinned tag.
 4. **`sync-pstack` and `ustack`:** when auditing `udecode/ustack`, inspect `skills/*/SKILL.md`, `skills/*/scripts/`, `skills/sync-pstack/assets/block.md`, `assets/pstack/rules/*.md`, and `assets/pstack/*.mjs`; check `block-budget.mjs`, `budget-check.mjs`, and cross-skill overlap.
 5. **Workflow scripts and retired infrastructure:** check scripts under `tooling/scripts/`, `.agents/pstack/`, `.agents/skills/*/scripts/`, `.agents/rules/*/scripts/`, and `skills/*/scripts/` against the 500-line cap (excluding `*.test.*`), and flag references to retired infrastructure (`plan-page`, `Artifact`, `ccd_session`, `page-stop`, `chips.mjs`, `tasks.mjs`) across skills, rules, playbooks, and scripts.
+6. **Coding, vision, and spec docs:** run `node <skill>/scripts/ablation.mjs inventory <target>` to measure root instructions (`AGENTS.md`, `CLAUDE.md`), `CODING_STANDARDS.md`, `VISION.md`, `docs/vision/`, `docs/development/`, and referenced `.md`/`.mdc` files. Classify each file as `protected-ops` (factory, CI, release, triage, safety rules, cross-session ledgers, editor parity specs) or `ablatable-coding` (style, architecture, vision, and coding skills), and flag every file >= 10 KB. Delete shipped specs whose code and types already enforce the design before running any eval.
+
+## Blinded coding ablation
+
+Prove empirically whether remaining `ablatable-coding` prose earns its context window without risking factory/ops rules (`ablation.mjs` blocks stripping `protected-ops` paths by default):
+
+```sh
+node <skill>/scripts/ablation.mjs prepare <target> --out <run-dir> --strip <csv> [--replicates 3] [--prune-margin 2] [--root-override <file>]
+node <skill>/scripts/ablation.mjs blind <run-dir>
+node <skill>/scripts/ablation.mjs score <run-dir> --grades <grades.json>
+node <skill>/scripts/ablation.mjs cleanup <run-dir>
+```
+
+1. Pick 1 to 2 representative real coding tasks with objective automated probe tests and pre-register `--prune-margin` (default `2`: drop the larger prose set unless its median beats the stripped set by >= 2 points without lower probe pass rate).
+2. Run 3 fresh isolated replicates per condition (`A-full` vs `B-stripped`) inside the prepared worktrees, saving probe results to `<run-dir>/probes/<id>.json` and opened-file audits to `<run-dir>/transcripts/<id>.json`.
+3. Run `blind` to strip SHAs, branch names, paths, and condition labels, grade `blind-bundle/` with a separate judge model, then run `score` and `cleanup`. Delete prose that fails the prune rule and encode recurring failures into lints, types, or tests instead of new prose.
 
 ## Verdicts
 
