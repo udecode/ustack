@@ -66,6 +66,13 @@ Audit `tooling/scripts/`, `scripts/`, and runtime hook configs (`.agents/hooks.j
 - Move land-time invariants into `landChecks` over `git diff <base>..HEAD` instead of parsing per-runtime JSONL transcripts in Stop hooks.
 - Close hook parity gaps across active agent runtimes and flag oversized single-purpose scripts (`>= 600` lines) for simplification.
 
+## Pass 5: Oracle calibrations and mutation gaps
+
+Audit property, differential, and formal invariant checkers with `node <skill>/scripts/oracle-gaps.mjs --files <owned-src-csv> --cmd "<check-cmd>" [--strict]`:
+
+- Require `assertCalibration` (corrupted observation rejected by the exact named law) and `assertReached` (real boundary state hit) on core invariants.
+- Investigate every surviving mutant (missed history, unobserved driver, weak model/checker, or proven equivalent behavior); never silently waive a gap.
+
 ## Full mode and validation
 
 In `/check-audit full`, run the scanner, write an area ledger in the run directory (files, line counts, timings, failure counts, state), and process one area per batch, highest leverage first. Ask the owner before changing hooks, `landChecks`, or blocking CI policy unless explicitly authorized.
