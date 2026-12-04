@@ -14,7 +14,7 @@ import {
   extractPromptsFromJsonl,
   summarizeGitLog,
 } from './collect.mjs';
-import { appendRetroHistory } from './history.mjs';
+import { appendRetroHistory, collectImpossibleList } from './history.mjs';
 
 test('cleanUserText and classifyPrompt strip wrappers and separate corrections, approvals, and automated prompts', () => {
   const wrapped = `<USER_REQUEST>
@@ -264,4 +264,44 @@ test('collectRetro runs end-to-end on a minimal repo with transcripts, timings, 
   assert.equal(second.history.deltas.worktrees.delta, -9);
   assert.equal(second.history.priorCuts.executed[0].id, 'cut-1');
   assert.equal(second.history.priorCuts.dropped[0].id, 'cut-2');
+});
+
+test('collectImpossibleList tracks open capability walls and flags stale models after a lead upgrade', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'retro-impossible-'));
+  try {
+    assert.deepEqual(collectImpossibleList(dir), {
+      currentLeadModel: null,
+      dueRerun: [],
+      exists: false,
+      open: [],
+      openCount: 0,
+      path: 'docs/plans/impossible.tsv',
+    });
+
+    writeFileSync(
+      path.join(dir, 'AGENTS.md'),
+      'Antigravity in T3 Code leads on `gemini-4-neon @high`.\n'
+    );
+    mkdirSync(path.join(dir, 'docs/plans'), { recursive: true });
+    writeFileSync(
+      path.join(dir, 'docs/plans/impossible.tsv'),
+      [
+        'id\ttask\tfailing_check\tmodel\tdate\tstatus\tnote',
+        'ime-split\tKorean IME mid-composition split\tbrowser-ime\tgemini-3-pro\t2026-10-12\topen\tretry on next model',
+        'canvas-zoom\tSubpixel stroke align\tvisual-qa\tgemini-4-neon\t2026-12-01\topen\tcurrent model',
+        'old-win\tSolved case\tunit\tgemini-3-pro\t2026-09-01\tresolved\tdone',
+      ].join('\n') + '\n'
+    );
+
+    const res = collectImpossibleList(dir);
+    assert.equal(res.exists, true);
+    assert.equal(res.currentLeadModel, 'gemini-4-neon');
+    assert.equal(res.openCount, 2);
+    assert.deepEqual(
+      res.dueRerun.map((r) => r.id),
+      ['ime-split']
+    );
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
 });

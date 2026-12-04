@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  collectImpossibleList,
   readRetroHistory,
   recordRetroRun,
   snapshotMetrics,
@@ -613,6 +614,7 @@ export function collectRetro(
     collectedAt: new Date().toISOString(),
     days,
     git: collectGitYield(resolved, days),
+    impossible: collectImpossibleList(resolved),
     launchAgents: includeExternal ? collectLaunchAgents(mainRoot, home) : [],
     mainRoot,
     ownerPrompts: collectOwnerPrompts(mainRoot, { home, sinceMs }),

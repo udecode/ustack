@@ -22,19 +22,19 @@ node <skill>/scripts/collect.mjs <target> [--days 7] [--json]
 Run from `<target>` (defaults to `.`; default window `7` days, override with `--days <n>`). Run on the strongest available judgment model (`xhigh` when permitted). The collector gathers five cross-cutting lenses without duplicating existing audit logic:
 
 1. **Owner prompts and corrections:** Extracts recent human-typed messages across Antigravity/T3, Claude Code, and Codex transcripts tied to `<target>`, stripping harness wrappers and automated worker briefs, and flags repeated steers, questions, and corrections (`again`, `still`, `why`, `stop`, `wrong`, `stale`, `clean`, `broken`, `duplicate`, `is that true`).
-2. **Factory yield and queue state:** Summarizes recent `git log` (product `feat`/`fix` vs. `chore`/rework/revert ratio, hot paths, worktree count) plus auto-detected queue/CI adapters when present (`dispatch --queue --json`, `local-ci` state and red/flake history, `review-ledger status`, `t3 thread list` active/stalled/high-item threads, and provider pool status).
-3. **Cross-boundary glue:** Checks user LaunchAgents referencing `<target>` or its sibling repos for dead paths, non-zero exit codes, and recent error tails in bot or daemon logs, catching broken wiring that single-repo checks miss.
-4. **Dev speed and delegated scanners:** Summarizes recent check step timings (slowest and most-failing steps over both the full window and `last24h`) and invokes sibling `skill-audit`, `check-audit`, and `pstack-doctor` scanners in summary mode instead of re-implementing them.
+2. **Factory yield, inventory, and capability walls:** Summarizes recent `git log` (`feat`/`fix` vs. `chore`/rework/revert ratio, hot paths, worktrees), queue/CI state (`dispatch`, `local-ci`, `review-ledger`, `t3 thread list`), and optional `docs/plans/impossible.tsv` (`id\ttask\tfailing_check\tmodel\tdate\tstatus\tnote`), flagging open failures due for rerun after a lead model bump.
+3. **Cross-boundary glue:** Checks user LaunchAgents referencing `<target>` or sibling repos for dead paths, non-zero exits, and recent log errors.
+4. **Dev speed and delegated scanners:** Summarizes recent check timings (`last24h` and window) and invokes `skill-audit`, `check-audit`, and `pstack-doctor` summaries.
 
 ## Step 2: Diagnose from first principles
 
-Inspect the collector output and spot-check any flagged log, script, or transcript before claiming a defect. Do not summarize every section back to the owner; synthesize across all four telemetry lenses to answer five harsh questions:
+Inspect collector output and spot-check flagged logs or transcripts before claiming a defect. Synthesize across lenses to answer:
 
-1. **What is the owner correcting or asking repeatedly?** Cluster human interventions into the single underlying invariant, type, hook, or check that makes the class impossible (`/pstack:correct`), rather than adding more prose rules.
-2. **Is the automated loop shipping value or manufacturing busywork?** Challenge queue priorities, auto-reopen rules, stalled waiting threads, account/quota imbalance, oversized watcher contexts, and silent drops (e.g. notifications, triggers, or stale worktrees).
+1. **What is the owner correcting or asking repeatedly?** Cluster human interventions into the single invariant, type, hook, or check that makes the class impossible (`/pstack:correct`), never more prose rules.
+2. **Is the loop shipping live value or piling unshipped inventory?** Challenge queue priorities, flag-gated warehouse buildup, speculative features past kill-dates, stalled threads, and silent drops.
 3. **What whole subsystem, script, check, or workflow step should be cut or halved?** Apply Redesign from First Principles, then KISS: test a 50%+ subtraction or single-owner collapse before settling for a patch.
-4. **What is slowing down delivery?** Flag slow landing steps, chronic flakes, bloated worktrees, or repeated setup/install stalls with measured timings.
-5. **What is silently rotting across repo boundaries?** Flag broken launchd plists, stale paths after renames, unlinked skills, or dead JSON/state contracts between tooling repos and live agents.
+4. **What is slowing down delivery?** Flag slow landing steps, chronic flakes, bloated worktrees, or repeated setup stalls with measured timings.
+5. **What is silently rotting or ready to re-test?** Flag broken launchd plists, stale paths, dead cross-repo contracts, and `impossible.dueRerun` capability walls ready to retry on the newer lead model.
 6. **What changed since the last retro (`history`)?** Check `history.deltas` and `history.priorCuts`:
    - If a previously `executed` cut regressed (metric worsened or the same complaint returned in `ownerPrompts`), promote it to **P0 premise failure** and propose a deeper structural cut instead of repeating the old patch.
    - Suppress previously `dropped` cuts unless the underlying metric regressed sharply.

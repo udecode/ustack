@@ -24,6 +24,52 @@ export function readRetroHistory(commonDir) {
   return rows;
 }
 
+export function detectLeadModel(targetRoot) {
+  const agents = path.join(targetRoot, 'AGENTS.md');
+  if (existsSync(agents)) {
+    const text = readFileSync(agents, 'utf-8');
+    const match = text.match(/leads on `([^`\s@]+)/u);
+    if (match) return match[1];
+  }
+  const sheet = path.join(targetRoot, '.claude/pstack-models.md');
+  if (existsSync(sheet)) {
+    const text = readFileSync(sheet, 'utf-8');
+    const match = text.match(/^feature,\s*refactoring:\s*([^\s@,#]+)/mu);
+    if (match) return match[1];
+  }
+  return null;
+}
+
+export function collectImpossibleList(targetRoot) {
+  const rel = 'docs/plans/impossible.tsv';
+  const file = path.join(targetRoot, rel);
+  const currentLeadModel = detectLeadModel(targetRoot);
+  if (!existsSync(file)) {
+    return { currentLeadModel, dueRerun: [], exists: false, open: [], openCount: 0, path: rel };
+  }
+  const open = [];
+  for (const raw of readFileSync(file, 'utf-8').split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const [id = '', task = '', failingCheck = '', model = '', date = '', status = 'open', note = ''] = line.split('\t');
+    if (id.toLowerCase() === 'id' && task.toLowerCase() === 'task') continue;
+    if ((status || 'open').trim().toLowerCase() !== 'open') continue;
+    open.push({
+      date: date.trim(),
+      failingCheck: failingCheck.trim(),
+      id: id.trim(),
+      model: model.trim(),
+      note: note.trim(),
+      status: 'open',
+      task: task.trim(),
+    });
+  }
+  const dueRerun = currentLeadModel
+    ? open.filter((row) => row.model && row.model !== currentLeadModel)
+    : [];
+  return { currentLeadModel, dueRerun, exists: true, open, openCount: open.length, path: rel };
+}
+
 export function snapshotMetrics(report) {
   const slowest = report.stepTimings?.slowest?.[0] ?? null;
   const events = report.scanners?.checkAudit?.events ?? null;
@@ -32,6 +78,8 @@ export function snapshotMetrics(report) {
     corrections: report.ownerPrompts?.counts?.correction ?? 0,
     feat: report.git?.types?.feat ?? 0,
     fix: report.git?.types?.fix ?? 0,
+    impossibleDueRerun: report.impossible?.dueRerun?.length ?? 0,
+    impossibleOpen: report.impossible?.openCount ?? 0,
     localCiFlakes: events?.flake ?? null,
     localCiGreens: events?.green ?? null,
     localCiReds: events?.red ?? null,
