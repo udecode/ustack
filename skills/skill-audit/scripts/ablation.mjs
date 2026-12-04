@@ -216,9 +216,11 @@ export function prepareAblation({
           baseCommit = runGit(['rev-parse', 'HEAD'], wt);
         }
         if (changed && hasPrivate && runPrivateGit(['status', '--porcelain'], wt)) {
-          runPrivateGit(['add', '-A'], wt);
-          runPrivateGit(commitArgs, wt);
-          basePrivateCommit = runPrivateGit(['rev-parse', 'HEAD'], wt);
+          runPrivateGit(['add', '-u'], wt);
+          if (runPrivateGit(['diff', '--cached', '--name-only'], wt)) {
+            runPrivateGit(commitArgs, wt);
+            basePrivateCommit = runPrivateGit(['rev-parse', 'HEAD'], wt);
+          }
         }
       }
       runs.push({ id, condition, replicate: rep, worktree: wt, baseCommit, ...(basePrivateCommit ? { basePrivateCommit } : {}) });
@@ -279,10 +281,20 @@ export function blindAblation(runDir, { seed = null } = {}) {
     const untracked = runGit(['ls-files', '--others', '--exclude-standard'], run.worktree);
     if (untracked) runGit(['add', '-N', '--', ...untracked.split('\n').filter(Boolean)], run.worktree);
     const pubDiff = runGit(['diff', run.baseCommit], run.worktree);
-    const privDiff =
+    const pubFiles = new Set([...pubDiff.matchAll(/^diff --git a\/(.+?) b\//gmu)].map((m) => m[1]));
+    const rawPrivDiff =
       run.basePrivateCommit && existsSync(path.join(run.worktree, '.git-private'))
         ? runPrivateGit(['diff', run.basePrivateCommit], run.worktree)
         : '';
+    const privDiff = rawPrivDiff
+      ? rawPrivDiff
+          .split(/(?=^diff --git )/gmu)
+          .filter((sec) => {
+            const m = sec.match(/^diff --git a\/(.+?) b\//u);
+            return m && !pubFiles.has(m[1]);
+          })
+          .join('')
+      : '';
     const rawDiff = [pubDiff, privDiff].filter(Boolean).join('\n');
     const diff = sanitizeDiff(rawDiff, [
       run.worktree,
