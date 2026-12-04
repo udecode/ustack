@@ -139,7 +139,7 @@
 <!-- # overrides poteto-mode/playbooks/multi-phase-plan.md "Write the plan file. Open with what changes" -->
 - **Plans and hand-backs.** Read `.agents/pstack/rules/pages.md` before drafting/changing a plan or sending a playbook hand-back reply.
 <!-- # overrides poteto-mode/playbooks/prototype.md "let the user pick directions before building" -->
-<!-- # overrides poteto-mode/playbooks/worktree-cleanup.md "`wip`, `untracked`, `ignored`, `reflog`, locked, and in-use pause" -->
+<!-- # overrides poteto-mode/playbooks/worktree-cleanup.md "`wip`, `hidden`, `autostash`, `untracked`, `ignored`, `reflog`, locked, and in-use pause" -->
 <!-- # overrides poteto-mode/SKILL.md "Fall back to the role's line or default, then the calling skill's fallback, then the closest valid slug of the same family, then omit `model`." -->
 <!-- # overrides poteto-mode/playbooks/multi-phase-plan.md "A PR that changes an interaction waits for the operator's review before merge." -->
 - **Autopilot.** Run to completion without waiting on the owner; stop only for production deploys/releases, pushing `main`, force-pushing a shared branch, deleting non-run data, a missing product sign-in, a blocked models-sheet model, or a third plan on one topic. Read `.agents/pstack/rules/autopilot.md` before taking a reversible default, pivoting, or stopping.

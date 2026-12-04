@@ -3,8 +3,8 @@
 
 This file says how lead runtimes map tools, pick child tiers, size helper effort, and split extraction work. The pstack block in `AGENTS.md` points here. Edit its shared source in `udecode/ustack`.
 
-<!-- # overrides poteto-mode/references/agy-tools.md "Dispatch `comment-sicko` via `invoke_subagent`" -->
-<!-- # overrides poteto-mode/references/agy-tools.md "Dispatch both review subagents via `invoke_subagent`" -->
+<!-- # overrides poteto-mode/references/agy-tools.md "tell it in `Prompt` to read `poteto-mode/references/agents/comment-sicko.md` in full" -->
+<!-- # overrides poteto-mode/references/agy-tools.md "keep the panel on the parent model (omit `Model`) and report that model diversity was not established." -->
 - **Orchestration and effort.** Three lead runtimes run pstack: Antigravity in T3 Code (`gemini-4-neon @high`, default across projects), Claude Code (`opus` per `@.claude/pstack-models.md`, replacing `~/.claude/pstack-models.md`, never `sonnet`/`haiku`), and Codex (`gpt-6.2-sol` per `~/.codex/pstack-models.md`).
   - **Antigravity / T3 Code mappings:** Neon leads at `high` (escalating to `xhigh` only for `strongest judgment`). `Agent` maps to `delegate_task`/`invoke_subagent`, `TodoWrite` to `update_steps`, `AskUserQuestion` to `ask_question`, and any >1 KB T3 MCP tool omitted from native declarations (`delegate_task`, `preview_open`, `preview_act`, `preview_navigate`, `html_render`, `schedule_task`, `t3_thread_launch`, `create_threads`, `request_secret`, `watch_pull_request`) runs via `acp-mcp-call`.
   - **Unmodified delegation and sheets:** All three leads may delegate to unmodified Antigravity (`delegate_task` in T3 Code, or headless `agy --print=` via `cross.mjs`/`seats.mjs`; never token bridges, raw model proxies, or multi-user pooling). Panel seats and arena runners run on their named models for model diversity.
