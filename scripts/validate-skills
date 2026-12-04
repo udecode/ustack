@@ -77,7 +77,7 @@ for skill_dir in "${skill_dirs[@]}"; do
 done
 
 # Every session rereads the rendered pstack block on each call, so its budget only goes down.
-if ! budget="$(node "$SKILLS_DIR/sync-pstack/scripts/block-budget.mjs" 18200)"; then
+if ! budget="$(node "$SKILLS_DIR/sync-pstack/scripts/block-budget.mjs" 9500)"; then
   echo "$budget" | tail -1
   fail=1
 fi

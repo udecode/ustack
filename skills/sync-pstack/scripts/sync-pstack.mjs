@@ -84,6 +84,7 @@ export const RULE_FILES = {
   'linked.md': { blockRule: 'Calls', gates: [] },
   'long-runs.md': { blockRule: 'Long runs', gates: ['long-runs'] },
   'messages.md': { blockRule: 'Messages and shared resources', gates: [] },
+  'orchestration.md': { blockRule: 'Orchestration and effort', gates: [] },
   'pages.md': { blockRule: 'Plans and hand-backs', gates: ['plans'] },
   'panel.md': { blockRule: 'Panel review', gates: [] },
   'reflect.md': { blockRule: 'Improve the workflow mid-task', gates: [] },

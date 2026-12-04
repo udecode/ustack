@@ -22,7 +22,7 @@ This file owns agent writing across all lanes: messages, public comments, docs, 
   - Use the fewest words that keep every fact the reader needs, with one idea per sentence and full subjects, verbs and articles.
   - Give each thing one name, explain an unfamiliar term once, and repeat a noun when a pronoun could point to several.
   - Put a condition before the action it governs and a limit beside the claim it qualifies.
-  - Draft docs, readmes, plans, RFCs and PRDs with `pstack:technical-writing` as reference (STE numbered commands for reader steps) and the project's docs skill when one owns that path. Draft skills, rules and `AGENTS.md` with `plugin-dev:skill-development`.
+  - Draft docs, readmes, plans, RFCs and PRDs with `pstack:technical-writing` as reference (STE numbered commands for reader steps) and the project's docs skill when one owns that path. Keep skills, rules and `AGENTS.md` concise, imperative, and free of overlap.
 <!-- # adds -->
 - **Readers.** Mode sets the voice; the reader sets the wrapper.
   - The owner, in a reply, gets the Opening bro summary and Links in replies rules below.

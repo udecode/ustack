@@ -70,10 +70,10 @@ Read each skill's source (`.agents/rules/<name>.mdc` and its references, not gen
 Flag every file or folder over cap; trim duplicated prose, encode rules into checks, or split references before adding text:
 
 - **Project targets:** 14,000 B per playbook or `.mdc` rule, 70,000 B total `.agents/playbooks`, 20,000 B per `SKILL.md`, 40,000 B per skill folder (docs and references), 500 lines per workflow or skill script (`tooling/scripts/`, `.agents/pstack/`, `.agents/skills/*/scripts/`, `.agents/rules/*/scripts/`, `skills/*/scripts/`, excluding `*.test.*`).
-- **`ustack` target:** 16,384 B per `skills/*/SKILL.md`, 100,000 B total skills, 8,192 B per `assets/pstack/rules/*.md`, 80,000 B total rules, 18,200 B max rendered `assets/block.md`, 14 helper `.mjs` files.
+- **`ustack` target:** 16,384 B per `skills/*/SKILL.md`, 100,000 B total skills, 8,192 B per `assets/pstack/rules/*.md`, 80,000 B total rules, 9,500 B max rendered `assets/block.md`, 14 helper `.mjs` files.
 
 ## Apply and verify
 
-1. Present candidates via `AskUserQuestion` (or numbered options in Codex) with typed counts, route counts, and exact rule or gate impact.
+1. Present candidates via `ask_question` / `AskUserQuestion` (or numbered options in Codex) with typed counts, route counts, and exact rule or gate impact.
 2. Execute approved cuts with a disposition table (old rule -> new home or `dropped`), add removed typed commands to `.agents/pstack.json` `dropped`, update `AGENTS.md` and project workflow guides, and remove dropped external skills via `npx --yes skills remove`.
 3. Verify with `sync-pstack` `verify <project>` on pstack projects, `scripts/validate-skills --all` on `ustack`, and the project's own skill regeneration and check commands.
