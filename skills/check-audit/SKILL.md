@@ -70,7 +70,8 @@ Audit `tooling/scripts/`, `scripts/`, and runtime hook configs (`.agents/hooks.j
 
 Audit property, differential, and formal invariant checkers with `node <skill>/scripts/oracle-gaps.mjs --files <owned-src-csv> --cmd "<check-cmd>" [--strict]`:
 
-- Require `assertCalibration` (corrupted observation rejected by the exact named law) and `assertReached` (real boundary state hit) on core invariants.
+- Require non-vacuous `assertCalibration` (must invoke the real oracle/SUT on a corrupted observation; never throw on hardcoded local constants) and `assertReached` (real boundary witness, never hardcoded `true`) on core invariants.
+- For security/ACL boundaries, verify denied vs real-absent observational equivalence, cumulative revocation across epochs, and policy-merge monotonicity (merged policies never weaken a stricter layer).
 - Investigate every surviving mutant (missed history, unobserved driver, weak model/checker, or proven equivalent behavior); never silently waive a gap.
 
 ## Full mode and validation
