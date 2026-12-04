@@ -25,7 +25,7 @@ const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const CMD_TIMEOUT_MS = 20_000;
 
 const AUTO_PROMPT_RE =
-  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|review) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>)/iu;
+  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|review) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
 const TRIVIAL_REPLY_RE =
   /^(?:go|ok|y|yes|no|n|sure|continue|proceed|done|thanks|thx|ok go|go all|yes go|looks good|lgtm|(?:ok\s+)?[/$]retro(?:\s+\S+)?)[.!?]*$/iu;
 const CORRECTION_RE =
@@ -62,6 +62,7 @@ export function cleanUserText(raw) {
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?(?:<\/ADDITIONAL_METADATA>|$)/gu, '')
     .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?(?:<\/USER_SETTINGS_CHANGE>|$)/gu, '')
     .replace(/<system-reminder>[\s\S]*?(?:<\/system-reminder>|$)/gu, '')
+    .replace(/<task-notification>[\s\S]*?(?:<\/task-notification>|$)/gu, '')
     .replace(/<CONTEXT_SUMMARY>[\s\S]*?(?:<\/CONTEXT_SUMMARY>|$)/gu, '')
     .replace(/<\/?(?:USER_REQUEST|user_request)>/gu, '')
     .replace(/\s+/gu, ' ')

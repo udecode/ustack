@@ -35,6 +35,12 @@ why did dispatch run stale code again?
   assert.equal(classifyPrompt('Delegated task node:delegated-task:abc finished'), 'automated');
   assert.equal(classifyPrompt('[T3 Code: the agent in T3 thread "mcp:1" sent this message, not the user.] SLOT_FREE'), 'automated');
   assert.equal(classifyPrompt('<t3_code_instructions> truncated prefix'), 'automated');
+  assert.equal(classifyPrompt('<task-notification> background task failed'), 'automated');
+  assert.equal(
+    classifyPrompt('Context handoff (full_thread_summary): Provider context handoff why failed'),
+    'automated'
+  );
+  assert.equal(cleanUserText('<task-notification>\nwhy failed\n</task-notification>'), '');
   assert.equal(classifyPrompt('add a dark mode toggle to settings'), 'request');
 
   // Truncated unclosed <t3_code_instructions> and <SYSTEM_MESSAGE> wrappers strip cleanly.
