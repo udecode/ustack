@@ -10,7 +10,7 @@
 <!-- # relies ../hooks/session-start-context.md "User instructions (CLAUDE.md, AGENTS.md, direct requests) take precedence." -->
 - Precedence: latest user correction > project rules outside this block > overrides inside this block > pstack.
 <!-- # adds -->
-- **Orchestration and effort.** Antigravity in T3 Code leads on `gemini-4-neon @high` (escalate to `xhigh` only for `strongest judgment`); Claude Code runs `opus` per `@.claude/pstack-models.md`; Codex runs `gpt-6.2-sol` per `~/.codex/pstack-models.md`. Never invoke custom agents (`comment-sicko`, `poteto-agent`, `thermo-nuclear-*`, `--agent`, `define_subagent`) on Antigravity (4x quota); use `Model: "inherit"` on built-in `self`/`research`, or `delegate_task` (`gemini-4-hydrogen @medium` for `>= 5`-file exploration/logs, `@low` for small lookups). Read `.agents/pstack/rules/orchestration.md` before delegating, picking child tiers, or sizing effort.
+- **Orchestration and effort.** Antigravity in T3 Code leads on `gemini-4-neon @high` (`xhigh` only for `strongest judgment`); Claude Code runs `opus` per `@.claude/pstack-models.md`; Codex runs `gpt-6.2-sol` per `~/.codex/pstack-models.md`. On Antigravity, never call `define_subagent`, and route `>= 5`-file exploration/logs to `delegate_task` (`gemini-4-hydrogen @medium`; `@low` for small lookups). Read `.agents/pstack/rules/orchestration.md` before delegating, picking child tiers, or sizing effort.
 <!-- if maxEffort -->
 <!-- # adds -->
 - **Effort cap.** No role or seat runs above `{{maxEffort}}` (`maxEffort` in `.agents/pstack.json`); `cross.mjs` enforces it.
