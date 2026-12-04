@@ -147,8 +147,19 @@ export type Review = { fails: string[]; fixes: string[]; suggests: string[] }
 function drawCursor({ idleS, fadeS }: { idleS: number; fadeS: number }) {
   const draw = () => {
     const c = document.createElement('div')
-    c.innerHTML =
-      '<svg width="22" height="26" viewBox="0 0 22 26"><path d="M2 1.5v19l4.6-4.3 3.1 7 3-1.3-3-6.9 6.5-.4z" fill="#0a0a0a" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>'
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns, 'svg')
+    svg.setAttribute('width', '22')
+    svg.setAttribute('height', '26')
+    svg.setAttribute('viewBox', '0 0 22 26')
+    const path = document.createElementNS(ns, 'path')
+    path.setAttribute('d', 'M2 1.5v19l4.6-4.3 3.1 7 3-1.3-3-6.9 6.5-.4z')
+    path.setAttribute('fill', '#0a0a0a')
+    path.setAttribute('stroke', '#fff')
+    path.setAttribute('stroke-width', '1.5')
+    path.setAttribute('stroke-linejoin', 'round')
+    svg.appendChild(path)
+    c.appendChild(svg)
     Object.assign(c.style, { position: 'fixed', left: '0', top: '0', zIndex: '2147483647', pointerEvents: 'none', transformOrigin: '2px 1.5px' })
     document.documentElement.appendChild(c)
     const target = { x: -100, y: -100 }
@@ -241,6 +252,7 @@ export class Clip {
   private startMs = 0
   private trailFrom = 0
   repro = false
+  persistent = false
 
   constructor(
     readonly browser: Browser,
@@ -448,7 +460,8 @@ export class Clip {
     const fitted = crop && fitCrop(crop, this.view)
     const textPx = await this.page.evaluate(medianTextPx, fitted ?? { x: 0, y: 0, w: this.view.width, h: this.view.height })
     await this.page.screencast.stop()
-    await this.browser.close()
+    if (this.persistent) await this.ctx.close()
+    else await this.browser.close()
     const take: Take = {
       video: this.video,
       startMs: this.startMs,
@@ -514,24 +527,54 @@ export async function openClip(
     shape = projectShape([dirname(Bun.main), process.cwd()]),
     size,
     storageState,
-  }: { cursor?: boolean; clipboard?: boolean; colorScheme?: 'light' | 'dark'; shape?: 'wide' | 'x' | 'pair' | 'repro'; size?: { width: number; height: number }; storageState?: string } = {},
+    userDataDir,
+    channel,
+    waitUntil = 'networkidle',
+  }: {
+    cursor?: boolean
+    clipboard?: boolean
+    colorScheme?: 'light' | 'dark'
+    shape?: 'wide' | 'x' | 'pair' | 'repro'
+    size?: { width: number; height: number }
+    storageState?: string
+    userDataDir?: string
+    channel?: string
+    waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' | 'commit'
+  } = {},
 ) {
+  if (userDataDir && storageState) throw new Error('openClip takes either userDataDir or storageState, not both')
   // A bug clip may film the narrow or tall window its bug needs.
   const view = shape === 'repro' && size ? { ...CLIP.repro, ...size } : CLIP[shape]
-  // With only the context's deviceScaleFactor, Chrome screencast an X page at 540 px into a 1080 px frame.
-  const browser = await chromium.launch({ args: [`--force-device-scale-factor=${view.scale}`] })
-  const ctx = await browser.newContext({
+  const launchArgs = [`--force-device-scale-factor=${view.scale}`]
+  const contextOptions = {
     colorScheme,
     viewport: { width: view.width, height: view.height },
     deviceScaleFactor: view.scale,
-    storageState,
     permissions: clipboard ? ['clipboard-read', 'clipboard-write'] : undefined,
-  })
+  }
+  // With only the context's deviceScaleFactor, Chrome screencast an X page at 540 px into a 1080 px frame.
+  let browser: Browser
+  let ctx: BrowserContext
+  if (userDataDir) {
+    // Playwright passes --use-mock-keychain and --password-store=basic by default, which cannot decrypt
+    // cookies saved by a real Chrome login on macOS and drops the session. Keep the OS keychain intact.
+    ctx = await chromium.launchPersistentContext(userDataDir, {
+      channel,
+      args: launchArgs,
+      ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic', '--enable-automation'],
+      ...contextOptions,
+    })
+    browser = ctx.browser()!
+  } else {
+    browser = await chromium.launch({ channel, args: launchArgs })
+    ctx = await browser.newContext({ ...contextOptions, storageState })
+  }
   if (cursor) await ctx.addInitScript(drawCursor, { idleS: CLIP.cursorIdleS, fadeS: CLIP.cursorFadeS })
-  const page = await ctx.newPage()
-  await page.goto(url, { waitUntil: 'networkidle' })
+  const page = userDataDir ? (ctx.pages()[0] ?? (await ctx.newPage())) : await ctx.newPage()
+  await page.goto(url, { waitUntil })
   const clip = new Clip(browser, ctx, page, await ctx.newCDPSession(page), view)
   clip.repro = shape === 'repro'
+  clip.persistent = Boolean(userDataDir)
   return clip
 }
 

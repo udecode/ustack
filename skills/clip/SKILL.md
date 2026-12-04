@@ -56,7 +56,7 @@ Evidence clips keep real time (no still-frame cuts):
 - **Storytelling:** Film a 3-beat arc (clean doc -> live trigger/typing -> 1-click payoff with a 1.5 s `read()` hold), never a button-checklist tour of an already-broken QA state. Write captions in plain human words, never internal IDs or jargon.
 - Keep clips snappy (~14 s for 4 beats), light mode unless testing dark mode, zero artificial polish (no zoom/wallpaper/blur/music). Use `read(ms)` (~1 s label, 1.5-2 s payoff/toast) to preserve readable holds; render trims other dead air automatically.
 - Shapes (all share one 66 px black top head and no footer): default is X 2:3 (`540x744` page) for single-column 1-hook moments (crop tight or hide sidebars so one action fills the frame); `{ shape: 'wide' }` (`1100x720`) for desktop chat, docs, and multi-column workbenches (or set `{ "shape": "wide" }` in `.agents/clip.json` for projects not posting to X); `{ shape: 'pair' }` for before/after.
-- Pass `{ storageState: '<file>' }` for signed-in pages, `stroke` for pen easing, `{ cursor: false }` for keyboard-only clips. `openClip` grants clipboard permissions by default (`{ clipboard: false }` to disable).
+- Pass `{ storageState: '<file>' }` or `{ userDataDir: '<dir>', channel: 'chrome', waitUntil: 'domcontentloaded' }` for signed-in pages (persistent Chrome profiles preserve the OS keychain so real Chrome logins stay intact), `stroke` for pen easing, `{ cursor: false }` for keyboard-only clips. `openClip` grants clipboard permissions by default (`{ clipboard: false }` to disable).
 
 ## Review and fix
 

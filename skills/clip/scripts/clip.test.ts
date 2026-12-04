@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -446,6 +446,33 @@ describe('captions, titles, crop, and rendering', () => {
       await clip.finish()
     } finally {
       await clip.browser.close().catch(() => {})
+    }
+  }, 30_000)
+
+  test('drawCursor mounts without innerHTML under strict Trusted Types CSP and rejects mixing userDataDir with storageState', async () => {
+    await expect(openClip('about:blank', { userDataDir: '/tmp/unused', storageState: '/tmp/unused.json' })).rejects.toThrow('either userDataDir or storageState')
+    const server = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response('<!doctype html><meta charset="utf-8"><p>Trusted Types</p>', {
+          headers: {
+            'content-type': 'text/html',
+            'content-security-policy': "require-trusted-types-for 'script'",
+          },
+        }),
+    })
+    const profileDir = mkdtempSync(join(tmpdir(), 'clip-profile-'))
+    try {
+      const clip = await openClip(`http://127.0.0.1:${server.port}/`, { userDataDir: profileDir, waitUntil: 'domcontentloaded' })
+      try {
+        const hasSvg = await clip.page.evaluate(() => [...document.documentElement.children].some(el => Boolean(el.querySelector('svg path'))))
+        expect(hasSvg).toBe(true)
+      } finally {
+        await clip.ctx.close()
+      }
+    } finally {
+      server.stop(true)
+      rmSync(profileDir, { recursive: true, force: true })
     }
   }, 30_000)
 })
