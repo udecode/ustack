@@ -289,21 +289,11 @@ export function blindAblation(runDir, { seed = null } = {}) {
     const privDiff = rawPrivDiff
       ? rawPrivDiff
           .split(/(?=^diff --git )/gmu)
-          .filter((sec) => {
-            const m = sec.match(/^diff --git a\/(.+?) b\//u);
-            return m && !pubFiles.has(m[1]);
-          })
+          .filter((sec) => !pubFiles.has(sec.match(/^diff --git a\/(.+?) b\//u)?.[1]))
           .join('')
       : '';
     const rawDiff = [pubDiff, privDiff].filter(Boolean).join('\n');
-    const diff = sanitizeDiff(rawDiff, [
-      run.worktree,
-      run.id,
-      run.condition,
-      run.baseCommit,
-      run.basePrivateCommit,
-      manifest.baseSha,
-    ]);
+    const diff = sanitizeDiff(rawDiff, [run.worktree, run.id, run.condition, run.baseCommit, run.basePrivateCommit, manifest.baseSha]);
     const diffFile = `${candId}.diff`;
     writeFileSync(path.join(bundleDir, diffFile), diff);
 
