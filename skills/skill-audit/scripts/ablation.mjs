@@ -10,17 +10,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
-import {
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -156,11 +146,11 @@ export function inventoryProse(targetDir) {
 }
 
 function runGit(args, cwd) {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    maxBuffer: 20 * 1024 * 1024,
-  }).trim();
+  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 }).trim();
+}
+
+function runPrivateGit(args, cwd) {
+  return runGit(['--git-dir=.git-private', '--work-tree=.', ...args], cwd);
 }
 
 export function prepareAblation({
@@ -204,6 +194,8 @@ export function prepareAblation({
       runGit(['worktree', 'add', '--detach', wt, baseSha], root);
 
       let baseCommit = baseSha;
+      const hasPrivate = existsSync(path.join(wt, '.git-private'));
+      let basePrivateCommit = hasPrivate ? runPrivateGit(['rev-parse', 'HEAD'], wt) : null;
       if (condition === 'B-stripped') {
         let changed = false;
         for (const rel of normalizedStrip) {
@@ -217,24 +209,19 @@ export function prepareAblation({
           copyFileSync(rootOverridePath, path.join(wt, 'AGENTS.md'));
           changed = true;
         }
-        if (changed) {
+        const commitArgs = ['-c', 'user.name=skill-audit', '-c', 'user.email=skill-audit@local', 'commit', '-m', 'chore(ablation): condition B-stripped'];
+        if (changed && runGit(['status', '--porcelain'], wt)) {
           runGit(['add', '-A'], wt);
-          runGit(
-            [
-              '-c',
-              'user.name=skill-audit',
-              '-c',
-              'user.email=skill-audit@local',
-              'commit',
-              '-m',
-              'chore(ablation): condition B-stripped',
-            ],
-            wt,
-          );
+          runGit(commitArgs, wt);
           baseCommit = runGit(['rev-parse', 'HEAD'], wt);
         }
+        if (changed && hasPrivate && runPrivateGit(['status', '--porcelain'], wt)) {
+          runPrivateGit(['add', '-A'], wt);
+          runPrivateGit(commitArgs, wt);
+          basePrivateCommit = runPrivateGit(['rev-parse', 'HEAD'], wt);
+        }
       }
-      runs.push({ id, condition, replicate: rep, worktree: wt, baseCommit });
+      runs.push({ id, condition, replicate: rep, worktree: wt, baseCommit, ...(basePrivateCommit ? { basePrivateCommit } : {}) });
     }
   }
 
@@ -289,12 +276,20 @@ export function blindAblation(runDir, { seed = null } = {}) {
 
   shuffled.forEach((run, idx) => {
     const candId = `cand-${String(idx + 1).padStart(2, '0')}`;
-    const rawDiff = runGit(['diff', run.baseCommit], run.worktree);
+    const untracked = runGit(['ls-files', '--others', '--exclude-standard'], run.worktree);
+    if (untracked) runGit(['add', '-N', '--', ...untracked.split('\n').filter(Boolean)], run.worktree);
+    const pubDiff = runGit(['diff', run.baseCommit], run.worktree);
+    const privDiff =
+      run.basePrivateCommit && existsSync(path.join(run.worktree, '.git-private'))
+        ? runPrivateGit(['diff', run.basePrivateCommit], run.worktree)
+        : '';
+    const rawDiff = [pubDiff, privDiff].filter(Boolean).join('\n');
     const diff = sanitizeDiff(rawDiff, [
       run.worktree,
       run.id,
       run.condition,
       run.baseCommit,
+      run.basePrivateCommit,
       manifest.baseSha,
     ]);
     const diffFile = `${candId}.diff`;
@@ -403,13 +398,20 @@ export function cleanupAblation(runDir) {
   if (!existsSync(manifestPath)) return { removed: 0 };
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   let removed = 0;
+  const gitPrivateScript = path.join(manifest.target, 'tooling/scripts/git-private.mjs');
   for (const run of manifest.runs ?? []) {
     if (existsSync(run.worktree)) {
+      if (existsSync(path.join(run.worktree, '.git-private')) && existsSync(gitPrivateScript)) {
+        try {
+          execFileSync('node', [gitPrivateScript, 'detach'], { cwd: run.worktree, encoding: 'utf8' });
+        } catch {
+          // Best-effort companion worktree detach before removing the worktree.
+        }
+      }
       runGit(['worktree', 'remove', '--force', run.worktree], manifest.target);
       removed += 1;
     }
   }
-  runGit(['worktree', 'prune'], manifest.target);
   return { removed };
 }
 

@@ -167,3 +167,30 @@ test('sanitizeDiff redacts index hashes and leak tokens', () => {
   assert.match(clean, /index REDACTED\.\.REDACTED/);
   assert.match(clean, /\[REDACTED\]/);
 });
+
+test('prepareAblation succeeds when stripped/overridden files are ignored by public git', () => {
+  const repo = makeTempRepo();
+  const out = mkdtempSync(path.join(os.tmpdir(), 'skill-audit-split-'));
+  const override = path.join(out, 'root-override.md');
+  try {
+    execFileSync('git', ['rm', '--cached', 'AGENTS.md'], { cwd: repo });
+    writeFileSync(path.join(repo, '.gitignore'), 'AGENTS.md\n');
+    execFileSync('git', ['add', '.gitignore'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'ignore AGENTS.md'], { cwd: repo });
+    writeFileSync(override, '# minimal\n');
+    const manifest = prepareAblation({
+      targetDir: repo,
+      outDir: out,
+      stripPaths: ['CODING_STANDARDS.md'],
+      rootOverridePath: override,
+      replicates: 1,
+    });
+    assert.equal(manifest.runs.length, 2);
+    const b1 = manifest.runs.find((r) => r.id === 'B-stripped-1');
+    assert.equal(readFileSync(path.join(b1.worktree, 'AGENTS.md'), 'utf8'), '# minimal\n');
+    cleanupAblation(out);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(out, { recursive: true, force: true });
+  }
+});
