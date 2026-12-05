@@ -144,22 +144,30 @@ function collectAssistantPrefixes(text, runtime, prefixes) {
 }
 
 export function automatedPromptKey(text) {
-  const s = String(text ?? '').trim();
+  const s = String(text ?? '')
+    .trim()
+    .replace(/^\[T3 Code:[^\]]*\]\s*/iu, '');
   if (/^Continue where you left off\.\s+Your last turn was cut short/iu.test(s)) return 't3:auto-resume';
   if (/^SLOT_FREE\b/iu.test(s)) return 'operator:slot-free';
+  if (/^INBOX_UPDATE\b/iu.test(s)) return 'inbox:update';
   if (/^FRICTION \[/iu.test(s)) {
     const tag = s.match(/^FRICTION \[([^\]]+)\]/iu)?.[1] ?? 'general';
     return `operator:friction(${tag.toLowerCase()})`;
   }
-  if (/^You are an ephemeral operator rollover helper/iu.test(s)) return 'aswap:roll-operator';
+  if (/^You are an ephemeral (?:operator|pinned-\w+) rollover helper/iu.test(s)) return 'aswap:roll-daemon';
   if (/^You are an ephemeral aswap failover helper/iu.test(s)) return 'aswap:failover';
   if (/^Operator watchdog:/iu.test(s)) return 'aswap:operator-revive';
+  if (/^Delegated task node:delegated-task:/iu.test(s)) return 't3:delegated-task-result';
+  if (/^Execute CEO sprint card\b/iu.test(s)) {
+    const card = s.match(/`([^`]+)`/u)?.[1];
+    return card ? `ceo:card(${card})` : 'ceo:card';
+  }
   if (/^Local CI found /iu.test(s)) {
     const step = s.match(/\bstep[s]?\s+`?([a-z0-9_-]+)`?/iu)?.[1];
     return step ? `local-ci:fix(${step})` : 'local-ci:fix';
   }
   if (/^Read [^\s]+\/\.agents\/skills\/operator\/SKILL\.md/iu.test(s)) return 'operator:watch-start';
-  if (/^Process queued or code-drifted/iu.test(s)) return 'triage:drift-or-queue';
+  if (/^Process (?:queued or )?code-drifted/iu.test(s)) return 'triage:drift-or-queue';
   if (/^Judge zbot friction/iu.test(s)) return 'zbot:friction-judge';
   const skillRun = s.match(/^Run `(verdict|triage|hygiene)\b([^`]*)`/iu);
   if (skillRun) return `auto:${skillRun[1].toLowerCase()}`;
