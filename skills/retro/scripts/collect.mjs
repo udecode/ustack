@@ -26,13 +26,13 @@ const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const CMD_TIMEOUT_MS = 20_000;
 
 const AUTO_PROMPT_RE =
-  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|review) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
+  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|review) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
 const TRIVIAL_REPLY_RE =
   /^(?:go|ok|y|yes|no|n|sure|continue|proceed|done|thanks|thx|ok go|go all|yes go|looks good|lgtm|(?:ok\s+)?[/$]retro(?:\s+\S+)?)[.!?]*$/iu;
 const CORRECTION_RE =
   /\b(?:again|still|why\b|stop|don'?t|never|wrong|broken|stuck|clean|miss(?:ed)?|fix|ouch|is that true|repeat|repeated|not working|fail(?:ed|ing)?|timeout|stale|duplicate|too slow|bloat|loop|should we|hhf|harsh honest)\b/iu;
 const ASSISTANT_HANDOFF_RE =
-  /📦\s*\[|https:\/\/diffshub\.com\/[^\s)]+\/commit\/[0-9a-f]+/u;
+  /📦\s*\[|https:\/\/diffshub\.com\/[^\s)]+\/commit\/[0-9a-f]+|\(\[?[0-9a-f]{7,40}\]?\(<https:\/\/github\.com\/[^\s>]+\/commit\/[0-9a-f]+>\)\)/u;
 const HARNESS_PREFIX_ONLY_RE = /^\/(?:plan|default|fast)\s*$/iu;
 
 const runCmd = (cmd, args, { cwd, timeout = CMD_TIMEOUT_MS } = {}) => {
@@ -143,9 +143,38 @@ function collectAssistantPrefixes(text, runtime, prefixes) {
   }
 }
 
+export function automatedPromptKey(text) {
+  const s = String(text ?? '').trim();
+  if (/^Continue where you left off\.\s+Your last turn was cut short/iu.test(s)) return 't3:auto-resume';
+  if (/^SLOT_FREE\b/iu.test(s)) return 'operator:slot-free';
+  if (/^FRICTION \[/iu.test(s)) {
+    const tag = s.match(/^FRICTION \[([^\]]+)\]/iu)?.[1] ?? 'general';
+    return `operator:friction(${tag.toLowerCase()})`;
+  }
+  if (/^You are an ephemeral operator rollover helper/iu.test(s)) return 'aswap:roll-operator';
+  if (/^You are an ephemeral aswap failover helper/iu.test(s)) return 'aswap:failover';
+  if (/^Operator watchdog:/iu.test(s)) return 'aswap:operator-revive';
+  if (/^Local CI found /iu.test(s)) {
+    const step = s.match(/\bstep[s]?\s+`?([a-z0-9_-]+)`?/iu)?.[1];
+    return step ? `local-ci:fix(${step})` : 'local-ci:fix';
+  }
+  if (/^Read [^\s]+\/\.agents\/skills\/operator\/SKILL\.md/iu.test(s)) return 'operator:watch-start';
+  if (/^Process queued or code-drifted/iu.test(s)) return 'triage:drift-or-queue';
+  if (/^Judge zbot friction/iu.test(s)) return 'zbot:friction-judge';
+  const skillRun = s.match(/^Run `(verdict|triage|hygiene)\b([^`]*)`/iu);
+  if (skillRun) return `auto:${skillRun[1].toLowerCase()}`;
+  const card = s.match(/\b((?:ceo|parity|ui-polish|video|substrate):[a-z0-9:_-]+)/iu);
+  if (card) return `dispatch:${card[1].toLowerCase()}`;
+  return s
+    .replace(/[0-9a-f]{7,40}/giu, '<sha>')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/giu, '<uuid>')
+    .replace(/\d{4}-\d{2}-\d{2}T[0-9:.Z+-]+/gu, '<ts>')
+    .slice(0, 72);
+}
+
 export function extractPromptsFromJsonl(
   text,
-  { assistantPrefixes = null, runtime, sinceMs, sourceFile } = {}
+  { assistantPrefixes = null, includeAutomated = false, runtime, sinceMs, sourceFile } = {}
 ) {
   const candidates = [];
   const truncatedSteps = new Set();
@@ -230,7 +259,8 @@ export function extractPromptsFromJsonl(
       continue;
     }
     const kind = classifyPrompt(cleaned);
-    if (kind === 'empty' || kind === 'automated') continue;
+    if (kind === 'empty') continue;
+    if (kind === 'automated' && !includeAutomated) continue;
     out.push({
       at: Number.isFinite(candidate.ts) ? new Date(candidate.ts).toISOString() : null,
       kind,
@@ -300,12 +330,34 @@ const listRecentTranscripts = (home, sinceMs) => {
   return files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_SCAN_FILES);
 };
 
+export function summarizeAutomatedPrompts(entries) {
+  const clusters = new Map();
+  for (const e of entries) {
+    const key = automatedPromptKey(e.text);
+    const cur = clusters.get(key) ?? { count: 0, key, lastAt: null, sample: e.text.slice(0, 140), sources: new Set() };
+    cur.count += 1;
+    if (e.source) cur.sources.add(e.source);
+    if (e.at && (!cur.lastAt || e.at > cur.lastAt)) cur.lastAt = e.at;
+    clusters.set(key, cur);
+  }
+  const byTemplate = [...clusters.values()]
+    .map((c) => ({ count: c.count, distinctSources: c.sources.size, key: c.key, lastAt: c.lastAt, sample: c.sample }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+  return {
+    byTemplate: byTemplate.slice(0, 12),
+    repeats: byTemplate.filter((c) => c.count >= 2).slice(0, 10),
+    total: entries.length,
+    uniqueTemplates: clusters.size,
+  };
+}
+
 export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = {}) {
   const repoName = path.basename(targetRoot);
   const esc = repoName.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   const matcher = new RegExp(`(?:[/-]${esc})(?:[/\\\\"'\\s,.:;)]|$)`, 'u');
   const transcripts = listRecentTranscripts(home, sinceMs);
   const all = [];
+  const automated = [];
   const matched = [];
   const assistantPrefixes = new Set();
 
@@ -322,20 +374,23 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
   }
 
   for (const { file, runtime, text } of matched) {
-    all.push(
-      ...extractPromptsFromJsonl(text, {
-        assistantPrefixes,
-        runtime,
-        sinceMs,
-        sourceFile: file,
-      })
-    );
+    for (const entry of extractPromptsFromJsonl(text, {
+      assistantPrefixes,
+      includeAutomated: true,
+      runtime,
+      sinceMs,
+      sourceFile: file,
+    })) {
+      if (entry.kind === 'automated') automated.push(entry);
+      else all.push(entry);
+    }
   }
 
   all.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
   const counts = { approval: 0, correction: 0, request: 0 };
   for (const entry of all) counts[entry.kind] = (counts[entry.kind] ?? 0) + 1;
   return {
+    automated: summarizeAutomatedPrompts(automated),
     counts,
     matchedTranscripts: matched.length,
     recentCorrections: all.filter((e) => e.kind === 'correction').slice(0, MAX_PROMPTS),
@@ -448,7 +503,70 @@ export function collectCheckTimings(commonDir, sinceMs, now = Date.now()) {
   };
 }
 
-function collectQueueAndThreads(mainRoot, commonDir, home) {
+function collectLocalCiEvents(commonDir, sinceMs) {
+  const file = path.join(commonDir, 'plate-local-ci/events.jsonl');
+  if (!existsSync(file)) return null;
+  const counts = {};
+  let redStart = null;
+  let redMinutes = 0;
+  let redStretchesOver30m = 0;
+  let maxRedStretchMin = 0;
+  for (const line of readFileSync(file, 'utf-8').split('\n')) {
+    if (!line.trim()) continue;
+    let r;
+    try { r = JSON.parse(line); } catch { continue; }
+    const ts = Date.parse(r.at ?? r.ts ?? '');
+    if (!Number.isFinite(ts) || ts < sinceMs) continue;
+    const kind = r.kind ?? r.event ?? r.type ?? 'unknown';
+    counts[kind] = (counts[kind] ?? 0) + 1;
+    if (kind === 'red') {
+      if (redStart === null) redStart = ts;
+    } else if (kind === 'green' && redStart !== null) {
+      const mins = Math.round((ts - redStart) / 60_000);
+      redMinutes += mins;
+      if (mins >= 30) redStretchesOver30m += 1;
+      if (mins > maxRedStretchMin) maxRedStretchMin = mins;
+      redStart = null;
+    }
+  }
+  return { counts, maxRedStretchMin, redMinutes, redStretchesOver30m };
+}
+
+function summarizeAutomatedThreads(threads, sinceMs) {
+  const AUTO_TITLE_RE = /^(?:⚡\s*aswap|🥔|🔴|⚪|Local CI|Triage|Hygiene|Friction|Verdict|CEO)/iu;
+  const inWindow = threads.filter((t) => {
+    if (t.parentThreadId) return false;
+    const ts = Date.parse(t.createdAt ?? t.updatedAt ?? '');
+    return Number.isFinite(ts) && ts >= sinceMs && (t.createdBy === 'agent' || AUTO_TITLE_RE.test((t.title ?? '').trim()));
+  });
+  const byTitle = new Map();
+  const zeroYieldOrFailed = [];
+  for (const t of inWindow) {
+    const title = String(t.title ?? '').replace(/^[🥔🔴⚪🟠⏳]\s*/u, '').replace(/\s*\(\d+\/\d+\)\s*$/u, '').trim();
+    const cur = byTitle.get(title) ?? { count: 0, statuses: [], title };
+    cur.count += 1;
+    cur.statuses.push(t.status ?? 'unknown');
+    byTitle.set(title, cur);
+    const failed = ['failed', 'error', 'interrupted'].includes(t.status);
+    const lowItemDone = (t.settled || t.status === 'completed') && Number(t.itemCount ?? 0) <= 12 && /^⚡\s*aswap/iu.test(t.title ?? '');
+    if (failed || lowItemDone) {
+      zeroYieldOrFailed.push({
+        createdAt: t.createdAt ?? null,
+        items: t.itemCount ?? 0,
+        provider: t.providerInstanceId ?? null,
+        status: t.status ?? null,
+        title: t.title ?? '',
+      });
+    }
+  }
+  return {
+    automatedThreadsInWindow: inWindow.length,
+    duplicateTitles: [...byTitle.values()].filter((x) => x.count >= 2).sort((a, b) => b.count - a.count).slice(0, 10),
+    zeroYieldOrFailed: zeroYieldOrFailed.slice(0, 10),
+  };
+}
+
+function collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) {
   const out = {};
   const dispatchScript = path.join(mainRoot, 'tooling/scripts/dispatch.mjs');
   if (existsSync(dispatchScript)) {
@@ -493,6 +611,7 @@ function collectQueueAndThreads(mainRoot, commonDir, home) {
     }
     out.threads = {
       activeByProvider,
+      automated: summarizeAutomatedThreads(Array.isArray(t3Parsed) ? t3Parsed : (t3Parsed.threads ?? []), sinceMs),
       highItemThreads: top
         .filter((t) => !t.settled && t.status !== 'completed' && (t.itemCount ?? 0) >= 500)
         .sort((a, b) => (b.itemCount ?? 0) - (a.itemCount ?? 0))
@@ -504,6 +623,8 @@ function collectQueueAndThreads(mainRoot, commonDir, home) {
       runningCount: top.filter((t) => ['running', 'waiting', 'queued'].includes(t.status)).length,
     };
   }
+  const localCiEvents = collectLocalCiEvents(commonDir, sinceMs);
+  if (localCiEvents) out.localCiEvents = localCiEvents;
 
   const aswapBin = path.join(home, '.local/bin/aswap');
   const aswapRes = existsSync(aswapBin) ? runCmd(aswapBin, ['--status', '--json']) : null;
@@ -535,7 +656,7 @@ function collectLaunchAgents(mainRoot, home) {
     if (!name.endsWith('.plist')) continue;
     let content;
     try { content = readFileSync(path.join(dir, name), 'utf-8'); } catch { continue; }
-    if (!content.includes(repoName) && !content.includes('aswap')) continue;
+    if (!content.includes(repoName) && !content.includes('aswap') && !content.includes('cleanup') && !content.includes('ustack')) continue;
     const label = content.match(/<key>Label<\/key>\s*<string>([^<]+)<\/string>/u)?.[1] ?? name;
     const paths = [...content.matchAll(/<string>(\/Users\/[^<:]+)<\/string>/gu)].map((m) => m[1]);
     const missingPaths = paths.filter((p) => !p.endsWith('.log') && !existsSync(p));
@@ -555,14 +676,14 @@ function collectLaunchAgents(mainRoot, home) {
 
 function collectSiblingScanners(targetRoot) {
   const out = {};
-  const runScanner = (rel, timeout = 90_000) => {
+  const runScanner = (rel, extraArgs = [], timeout = 90_000) => {
     const full = path.join(SKILLS_ROOT, rel);
     if (!existsSync(full)) return null;
-    const res = runCmd(process.execPath, [full, targetRoot, '--json'], { timeout });
+    const res = runCmd(process.execPath, [full, targetRoot, '--json', ...extraArgs], { timeout });
     if (!res.ok) return { _failed: { error: res.error || res.stderr.split('\n')[0] || 'failed', timedOut: Boolean(res.timedOut) } };
     return parseJsonSafe(res.stdout) ?? { _failed: { error: 'invalid-json', timedOut: false } };
   };
-  const check = runScanner('check-audit/scripts/audit.mjs', 60_000);
+  const check = runScanner('check-audit/scripts/audit.mjs', [], 60_000);
   if (check?._failed) out.checkAudit = check._failed;
   else if (check) {
     out.checkAudit = {
@@ -576,7 +697,7 @@ function collectSiblingScanners(targetRoot) {
       zeroCallerScripts: (check.scripts?.zeroCaller ?? []).length,
     };
   }
-  const skill = runScanner('skill-audit/scripts/audit.mjs', 90_000);
+  const skill = runScanner('skill-audit/scripts/audit.mjs', ['--no-usage'], 60_000);
   if (skill?._failed) out.skillAudit = skill._failed;
   else if (skill) {
     const sb = skill.sizeBudgets;
@@ -610,15 +731,23 @@ export function collectRetro(
   }
 
   const sinceMs = Date.now() - days * 86_400_000;
+  const promptData = collectOwnerPrompts(mainRoot, { home, sinceMs });
+  const { automated: automatedPrompts, ...ownerPrompts } = promptData;
+  const queue = includeExternal ? collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) : {};
   const report = {
+    automatedPrompts: {
+      ...automatedPrompts,
+      ...(queue.threads?.automated ? { threads: queue.threads.automated } : {}),
+      ...(queue.localCiEvents ? { localCiEvents: queue.localCiEvents } : {}),
+    },
     collectedAt: new Date().toISOString(),
     days,
     git: collectGitYield(resolved, days),
     impossible: collectImpossibleList(resolved),
     launchAgents: includeExternal ? collectLaunchAgents(mainRoot, home) : [],
     mainRoot,
-    ownerPrompts: collectOwnerPrompts(mainRoot, { home, sinceMs }),
-    queue: includeExternal ? collectQueueAndThreads(mainRoot, commonDir, home) : {},
+    ownerPrompts,
+    queue,
     scanners: includeScanners ? collectSiblingScanners(resolved) : {},
     stepTimings: collectCheckTimings(commonDir, sinceMs),
     target: resolved,

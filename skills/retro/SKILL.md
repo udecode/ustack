@@ -21,17 +21,18 @@ node <skill>/scripts/collect.mjs <target> [--days 7] [--json]
 
 Run from `<target>` (defaults to `.`; default window `7` days, override with `--days <n>`). Run on the strongest available judgment model (`xhigh` when permitted). The collector gathers five cross-cutting lenses without duplicating existing audit logic:
 
-1. **Owner prompts and corrections:** Extracts recent human-typed messages across Antigravity/T3, Claude Code, and Codex transcripts tied to `<target>`, stripping harness wrappers and automated worker briefs, and flags repeated steers, questions, and corrections (`again`, `still`, `why`, `stop`, `wrong`, `stale`, `clean`, `broken`, `duplicate`, `is that true`).
-2. **Factory yield, inventory, and capability walls:** Summarizes recent `git log` (`feat`/`fix` vs. `chore`/rework/revert ratio, hot paths, worktrees), queue/CI state (`dispatch`, `local-ci`, `review-ledger`, `t3 thread list`), and optional `docs/plans/impossible.tsv` (`id\ttask\tfailing_check\tmodel\tdate\tstatus\tnote`), flagging open failures due for rerun after a lead model bump.
-3. **Cross-boundary glue:** Checks user LaunchAgents referencing `<target>` or sibling repos for dead paths, non-zero exits, and recent log errors.
-4. **Dev speed and delegated scanners:** Summarizes recent check timings (`last24h` and window) and invokes `skill-audit`, `check-audit`, and `pstack-doctor` summaries.
+1. **Owner prompts:** Human messages across Antigravity/T3, Claude Code, and Codex transcripts (wrappers and automated briefs stripped), flagging repeated steers and corrections.
+2. **Automated prompts (`automatedPrompts`):** Clusters automated briefs (dispatch, Local CI, `aswap`, `triage`, `ceo`, auto-resumes) by template and joins T3 thread outcomes and Local CI events to flag duplicates, zero-yield/failed runs, overlapping triggers, and 0-token script candidates.
+3. **Factory yield and walls:** Summarizes recent `git log`, queue/CI state (`dispatch`, `local-ci`, `t3 thread list`), and `docs/plans/impossible.tsv` reruns after lead model bumps.
+4. **Cross-boundary glue:** Checks user LaunchAgents (`<target>`, `aswap`, `cleanup`, `ustack`) for dead paths, non-zero exits, and log errors.
+5. **Speed and scanners:** Summarizes check timings (`last24h` and window) and runs `skill-audit --no-usage`, `check-audit`, and `pstack-doctor`.
 
 ## Step 2: Diagnose from first principles
 
 Inspect collector output and spot-check flagged logs or transcripts before claiming a defect. Synthesize across lenses to answer:
 
 1. **What is the owner correcting or asking repeatedly?** Cluster human interventions into the single invariant, type, hook, or check that makes the class impossible (`/pstack:correct`), never more prose rules.
-2. **Is the loop shipping live value or piling unshipped inventory?** Challenge queue priorities, flag-gated warehouse buildup, speculative features past kill-dates, stalled threads, and silent drops.
+2. **Is the loop shipping live value or spinning on automated churn?** Challenge queue priorities, flag-gated warehouse buildup, speculative features past kill-dates, stalled threads, duplicate/zero-yield `automatedPrompts`, and high-frequency LLM prompts that should be 0-token scripts.
 3. **What whole subsystem, script, check, or workflow step should be cut or halved?** Apply Redesign from First Principles, then KISS: test a 50%+ subtraction or single-owner collapse before settling for a patch.
 4. **What is slowing down delivery?** Flag slow landing steps, chronic flakes, bloated worktrees, or repeated setup stalls with measured timings.
 5. **What is silently rotting or ready to re-test?** Flag broken launchd plists, stale paths, dead cross-repo contracts, and `impossible.dueRerun` capability walls ready to retry on the newer lead model.

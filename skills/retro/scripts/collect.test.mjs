@@ -305,3 +305,22 @@ test('collectImpossibleList tracks open capability walls and flags stale models 
     rmSync(dir, { force: true, recursive: true });
   }
 });
+
+test('automatedPrompts separates T3 auto-resumes and automated briefs from human corrections', () => {
+  const now = new Date().toISOString();
+  const jsonl = [
+    JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: now, content: 'Continue where you left off. Your last turn was cut short, so a command may still be running.' }),
+    JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: now, content: 'You are an ephemeral operator rollover helper. Execute this single command.' }),
+    JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: now, content: 'You are an ephemeral operator rollover helper. Execute this single command.' }),
+    JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: now, content: 'why is the queue still empty?' }),
+  ].join('\n');
+
+  const humanOnly = extractPromptsFromJsonl(jsonl, { runtime: 'antigravity' });
+  assert.equal(humanOnly.length, 1);
+  assert.equal(humanOnly[0].kind, 'correction');
+
+  const all = extractPromptsFromJsonl(jsonl, { includeAutomated: true, runtime: 'antigravity' });
+  const auto = all.filter((e) => e.kind === 'automated');
+  assert.equal(auto.length, 3);
+  assert.equal(classifyPrompt('Continue where you left off. Your last turn was cut short'), 'automated');
+});

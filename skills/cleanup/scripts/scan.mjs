@@ -194,8 +194,12 @@ function held(files) {
   }
 }
 
+const AUTO_LOCK_RE = /^(?:scan\.mjs --landed kept worktree:|ASK\s)/u;
+
 function usageVerdict(facts) {
-  if (facts.locked !== null) return ['keep', `locked: ${facts.locked || 'no reason given'}`];
+  if (facts.locked !== null && !(AUTO_LOCK_RE.test(facts.locked) && facts.hoursQuiet >= 24)) {
+    return ['keep', `locked: ${facts.locked || 'no reason given'}`];
+  }
   if (facts.missing) return ['safe', "its folder is gone, so only git's record of it goes"];
   if (facts.t3Keep) return ['keep', facts.t3Keep];
   if (facts.invoking) return ['keep', 'this scan runs in it'];
@@ -1220,8 +1224,9 @@ export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = fals
     }
     try {
       if (item.kind === 'worktree') {
+        const entry = worktrees.find((each) => each.path === item.path);
         const started = Date.now();
-        saveWork(main, item, worktrees.find((each) => each.path === item.path));
+        saveWork(main, item, entry);
         const again = rejudgeWorktree(repo, main, sessions, item.path, cached, { cleanLandedOnly });
         const kept = again[0] !== 'safe' ? again : writtenSince(main, item, started) ? ['keep', 'something wrote it while the scan saved it'] : null;
         if (kept) {
@@ -1231,6 +1236,9 @@ export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = fals
           }
           Object.assign(item, { verdict: kept[0], reason: `kept after saving: ${kept[1]}` });
           continue;
+        }
+        if (entry && 'locked' in entry && AUTO_LOCK_RE.test(entry.locked ?? '')) {
+          git(main, ['worktree', 'unlock', item.path]);
         }
       }
       removeFolder(main, item, { prune: false });

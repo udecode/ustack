@@ -284,7 +284,26 @@ const writtenByAgent = (record) =>
   record.entrypoint === 'sdk-cli' || record.promptSource === 'system' || (record.origin?.kind !== undefined && record.origin.kind !== 'human');
 const EVERY_PROJECT = Symbol('every project');
 
-function* typedMessages(root) {
+const MAX_USAGE_FILES = 200;
+const MAX_USAGE_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_USAGE_AGE_DAYS = 30;
+
+function collectRecentJsonl(candidates, { maxFiles = MAX_USAGE_FILES, maxFileBytes = MAX_USAGE_FILE_BYTES, maxAgeDays = MAX_USAGE_AGE_DAYS, now = Date.now() } = {}) {
+  const cutoff = Number.isFinite(maxAgeDays) ? now - maxAgeDays * DAY : 0;
+  const recent = [];
+  for (const file of candidates) {
+    try {
+      const st = statSync(file);
+      if (!st.isFile() || st.size > maxFileBytes || st.mtimeMs < cutoff) continue;
+      recent.push({ file, mtimeMs: st.mtimeMs });
+    } catch {
+      // Skip vanished or unreadable transcripts.
+    }
+  }
+  return recent.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxFiles).map((item) => item.file);
+}
+
+function* typedMessages(root, opts = {}) {
   const projects = join(homedir(), '.claude/projects');
   const claudeDirs =
     root !== EVERY_PROJECT
@@ -292,39 +311,45 @@ function* typedMessages(root) {
       : existsSync(projects)
         ? readdirSync(projects).map((name) => join(projects, name))
         : [];
+  const claudeFiles = [];
   for (const claudeDir of claudeDirs.filter((path) => existsSync(path) && statSync(path).isDirectory())) {
     for (const name of readdirSync(claudeDir).filter((file) => file.endsWith('.jsonl'))) {
-      for (const line of fileLines(join(claudeDir, name))) {
-        if (!line.includes('"type":"user"') || line.includes('"tool_use_id"')) continue;
-        const record = parseLine(line);
-        if (!record || record.type !== 'user' || record.isMeta || record.isCompactSummary || record.isSidechain || writtenByAgent(record)) continue;
-        const content = record.message?.content;
-        const text = typeof content === 'string' ? content : (content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('\n');
-        yield { text, time: Date.parse(record.timestamp) };
-      }
+      claudeFiles.push(join(claudeDir, name));
+    }
+  }
+  for (const file of collectRecentJsonl(claudeFiles, opts)) {
+    for (const line of fileLines(file)) {
+      if (!line.includes('"type":"user"') || line.includes('"tool_use_id"')) continue;
+      const record = parseLine(line);
+      if (!record || record.type !== 'user' || record.isMeta || record.isCompactSummary || record.isSidechain || writtenByAgent(record)) continue;
+      const content = record.message?.content;
+      const text = typeof content === 'string' ? content : (content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('\n');
+      yield { text, time: Date.parse(record.timestamp) };
     }
   }
 
   const seen = new Set();
+  const codexFiles = [];
   for (const dir of ['.codex/sessions', '.codex/archived_sessions']) {
-    for (const path of codexSessions(join(homedir(), dir))) {
-      const { cwd, subagent, headless } = sessionMeta(path);
-      if (subagent || headless || (root !== EVERY_PROJECT && cwd !== root && !cwd?.startsWith(`${root}/`))) continue;
-      for (const line of fileLines(path)) {
-        if (!line.includes('"user_message"') && !line.includes('"UserMessage"')) continue;
-        const record = parseLine(line);
-        const payload = record?.payload;
-        const text =
-          payload?.type === 'user_message'
-            ? payload.message
-            : payload?.item?.type === 'UserMessage'
-              ? (payload.item.content ?? []).map((block) => block.text ?? '').join('\n')
-              : null;
-        const key = `${payload?.turn_id ?? record?.timestamp}\0${text}`;
-        if (!text || seen.has(key)) continue;
-        seen.add(key);
-        yield { text, time: Date.parse(record.timestamp) };
-      }
+    for (const path of codexSessions(join(homedir(), dir))) codexFiles.push(path);
+  }
+  for (const path of collectRecentJsonl(codexFiles, opts)) {
+    const { cwd, subagent, headless } = sessionMeta(path);
+    if (subagent || headless || (root !== EVERY_PROJECT && cwd !== root && !cwd?.startsWith(`${root}/`))) continue;
+    for (const line of fileLines(path)) {
+      if (!line.includes('"user_message"') && !line.includes('"UserMessage"')) continue;
+      const record = parseLine(line);
+      const payload = record?.payload;
+      const text =
+        payload?.type === 'user_message'
+          ? payload.message
+          : payload?.item?.type === 'UserMessage'
+            ? (payload.item.content ?? []).map((block) => block.text ?? '').join('\n')
+            : null;
+      const key = `${payload?.turn_id ?? record?.timestamp}\0${text}`;
+      if (!text || seen.has(key)) continue;
+      seen.add(key);
+      yield { text, time: Date.parse(record.timestamp) };
     }
   }
 }
@@ -666,7 +691,7 @@ export function retiredInfrastructureAudit(root) {
   return findings.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.token.localeCompare(b.token));
 }
 
-export function audit(root, minScore = 0.5) {
+export function audit(root, minScore = 0.5, { includeUsage = true } = {}) {
   const ustackTarget = isUstackRepo(root);
   const hasPstackConfig = existsSync(join(root, '.agents/pstack.json'));
   const rulesDir = join(root, '.agents/rules');
@@ -680,7 +705,8 @@ export function audit(root, minScore = 0.5) {
   ].sort((a, b) => a.name.localeCompare(b.name));
 
   const modes = ruleNames.flatMap((name) => hintModes(readFileSync(join(rulesDir, `${name}.mdc`), 'utf8')).map((mode) => `${name} ${mode}`));
-  const typedCounts = typedInvocations(root, [...new Set([...projectSkillEntries.map((s) => s.name), ...ruleNames, ...modes])].sort());
+  const allProjectNames = [...new Set([...projectSkillEntries.map((s) => s.name), ...ruleNames, ...modes])].sort();
+  const typedCounts = includeUsage ? typedInvocations(root, allProjectNames) : zero(allProjectNames);
 
   const { agents, files, siblingLinks } = projectRuleFiles(root);
   const projectFiles = files.filter((file) => file !== agents && !file.startsWith('.agents/pstack/')).map((file) => join(root, file));
@@ -772,7 +798,7 @@ export function audit(root, minScore = 0.5) {
 
   const userLock = readJson(join(homedir(), '.agents/.skill-lock.json')).skills ?? {};
   const userNames = localSkills(homedir(), USER_SKILL_DIRS);
-  const userTyped = userTypedInvocations(userNames);
+  const userTyped = includeUsage ? userTypedInvocations(userNames) : zero(userNames);
   const userSkills = userNames.map((name) => {
     const dir = USER_SKILL_DIRS.map((dirName) => join(homedir(), dirName, name)).find((path) => existsSync(join(path, 'SKILL.md')));
     const body = readFileSync(join(dir, 'SKILL.md'), 'utf8');
@@ -876,9 +902,9 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const minScore = minIndex < 0 ? 0.5 : Number(args[minIndex + 1]);
   const target = args.find((arg, index) => !arg.startsWith('--') && args[index - 1] !== '--min');
   if (!target || !existsSync(target) || !statSync(target).isDirectory() || !(minScore > 0 && minScore <= 1)) {
-    console.error('Usage: node audit.mjs <project> [--json] [--min <score from 0 to 1>]');
+    console.error('Usage: node audit.mjs <project> [--json] [--no-usage] [--min <score from 0 to 1>]');
     process.exit(2);
   }
-  const result = audit(realpathSync(target), minScore);
+  const result = audit(realpathSync(target), minScore, { includeUsage: !args.includes('--no-usage') });
   console.info(args.includes('--json') ? JSON.stringify(result, null, 2) : report(result));
 }
