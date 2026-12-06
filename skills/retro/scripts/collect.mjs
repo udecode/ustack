@@ -720,6 +720,57 @@ function collectSiblingScanners(targetRoot) {
   return out;
 }
 
+function collectCodeHealth(targetRoot, days) {
+  const plateHealth = path.join(targetRoot, 'tooling/scripts/ceo/health-snapshot.mjs');
+  if (existsSync(plateHealth)) {
+    const res = runCmd(process.execPath, [plateHealth, '--days', String(Math.max(days, 14)), '--json'], {
+      cwd: targetRoot,
+      timeout: 45_000,
+    });
+    if (res.ok && res.stdout) {
+      const parsed = parseJsonSafe(res.stdout);
+      if (parsed?.signals) {
+        return {
+          demos: { totalDemos: parsed.demos?.totalDemos ?? 0 },
+          dist: parsed.dist ?? null,
+          giantTop: (parsed.giantFiles?.top ?? []).slice(0, 8),
+          knip: parsed.knip ?? null,
+          securityKernel: parsed.securityKernel ?? null,
+          signals: parsed.signals,
+          source: 'health-snapshot',
+          substrateUndisposed: (parsed.substrateDisposition?.undisposed ?? []).map((r) => ({
+            hacks: r.hacks.map((h) => `${h.file} (${h.lines})`),
+            id: r.id,
+            rank: r.rank,
+          })),
+          templateGlueTop: (parsed.templateGlue ?? []).slice(0, 8),
+        };
+      }
+    }
+  }
+  const statRes = runCmd('git', ['log', `--since=${Math.max(days, 14)} days ago`, '--numstat', '--pretty=format:'], {
+    cwd: targetRoot,
+  });
+  let linesAdded = 0;
+  let linesDeleted = 0;
+  if (statRes.ok && statRes.stdout) {
+    for (const line of statRes.stdout.split('\n')) {
+      const parts = line.split('\t');
+      const add = Number(parts[0]);
+      const del = Number(parts[1]);
+      if (Number.isFinite(add)) linesAdded += add;
+      if (Number.isFinite(del)) linesDeleted += del;
+    }
+  }
+  return {
+    signals: {
+      deleteToAddPct: linesAdded > 0 ? Math.round((linesDeleted * 1000) / linesAdded) / 10 : null,
+      netLines: linesAdded - linesDeleted,
+    },
+    source: 'git-fallback',
+  };
+}
+
 export function collectRetro(
   targetArg = '.',
   { days = DEFAULT_DAYS, home = homedir(), includeExternal = true, includeScanners = true } = {}
@@ -749,6 +800,7 @@ export function collectRetro(
       ...(queue.localCiEvents ? { localCiEvents: queue.localCiEvents } : {}),
     },
     collectedAt: new Date().toISOString(),
+    codeHealth: collectCodeHealth(resolved, days),
     days,
     git: collectGitYield(resolved, days),
     impossible: collectImpossibleList(resolved),

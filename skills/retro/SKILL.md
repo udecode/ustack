@@ -1,61 +1,71 @@
 ---
 name: retro
-description: Run an out-of-the-loop harsh honest feedback retrospective over your recent prompts and corrections, automated queue yield, cross-repo glue, dev speed, and existing skill/check/doctor scanners to propose first-principles cuts and loop redesigns. Use manually for /retro, "how is the queue / progress going? hhf", "what are we repeating or correcting too much?", or periodic meta-system health checks.
+description: Run an out-of-the-loop third-eye factory & codebase health audit (dynamic fact-only miners, Neon xhigh + cross-model judges, retro self-audit, interactive dashboard, and post-fix convergence loop) to catch bloat, missing gates, churn, and bold 50%+ cuts auto-/ceo misses. Use manually for /retro, /factory-audit, "how is the queue / progress going? hhf", or "are we over-engineering?".
 argument-hint: "[--days <n>] [<target-repo>]"
 metadata:
   source: udecode/ustack
   source-path: skills/retro
 ---
 
-# Retro (out-of-the-loop factory HHF)
+# Retro (out-of-the-loop third-eye factory & codebase audit)
 
-Automated queues, CI fixers, and scheduled hygiene passes optimize inside their existing rules; they rarely delete or redesign the loop itself. `/retro` is the manual, out-of-the-loop meta-audit that mines what the owner keeps repeating or correcting, checks whether automation is shipping real product or spinning on churn, inspects cross-repo glue, and proposes first-principles cuts.
+Automated loops (`/ceo`, CI fixers, hygiene) optimize inside existing rules; they rarely question premises or spot unmeasured rot. `/retro` is the manual meta-audit with dynamic lanes, strict fact-vs-judgment model separation, retro self-auditing, a visual health dashboard, and a post-fix convergence loop until findings drop below threshold.
 
-Stay strictly read-only until the owner says which cuts to execute. Never schedule `/retro` inside an automated queue or hygiene loop.
+Stay read-only until the owner picks cuts. Never schedule `/retro` in an automated loop.
 
-## Step 1: Collect telemetry in one command
+## Model-tier law
+
+- `gemini-4-hydrogen @medium`: read-only **fact mining only** (counts, git/log/disk extraction). Never use Hydrogen for any act (zero judgment, cuts, coding, or reviews).
+- `gemini-4-neon @medium`: trivial acts (narrow config/doc/mechanical edits).
+- `gemini-4-neon @high`: default for coding, worktree cuts, and reviews.
+- `gemini-4-neon @xhigh` + cross-model skeptic (`claude-fable-5-2 @high` / `gpt-6.2-sol @xhigh`): all `/retro` lane selection, judging, adversarial checks, Third-Eye cuts, and retro self-audit.
+
+## Stage 0: Telemetry + Dynamic Lanes (never static)
+
+Run once (`--days 7` default):
 
 ```sh
 node <skill>/scripts/collect.mjs <target> [--days 7] [--json]
 ```
 
-Run from `<target>` (defaults to `.`; default window `7` days, override with `--days <n>`). Run on the strongest available judgment model (`xhigh` when permitted). The collector gathers five cross-cutting lenses without duplicating existing audit logic:
+Gathers owner corrections, automated prompt churn, git yield, `codeHealth` (via `tooling/scripts/ceo/health-snapshot.mjs` when present, else git fallback), launchd glue, check timings, `impossible.tsv`, sibling scanners (`skill-audit`, `check-audit`, `pstack-doctor`), and `retro-history.jsonl` deltas.
 
-1. **Owner prompts:** Human messages across Antigravity/T3, Claude Code, and Codex transcripts (wrappers and automated briefs stripped), flagging repeated steers and corrections.
-2. **Automated prompts (`automatedPrompts`):** Clusters automated briefs (dispatch, Local CI, `aswap`, `triage`, `ceo`, auto-resumes) by template and joins T3 thread outcomes and Local CI events to flag duplicates, zero-yield/failed runs, overlapping triggers, and 0-token script candidates.
-3. **Factory yield and walls:** Summarizes recent `git log`, queue/CI state (`dispatch`, `local-ci`, `t3 thread list`), and `docs/plans/impossible.tsv` reruns after lead model bumps.
-4. **Cross-boundary glue:** Checks user LaunchAgents (`<target>`, `aswap`, `cleanup`, `ustack`) for dead paths, non-zero exits, and log errors.
-5. **Speed and scanners:** Summarizes check timings (`last24h` and window) and runs `skill-audit --no-usage`, `check-audit`, and `pstack-doctor`.
+Inspect telemetry, 14d `git log --stat` heat, owner corrections, and past lanes (`retro-history.jsonl`), then choose **3 to 4 dynamic lanes**:
+- **2 to 3 Hot-Zone Miners** on active drift/churn areas (core/bridges/knip/dist, registry/templates/demos, relapse/CI/tests/plans, or tooling/skills/overrides).
+- **1 to 2 Fresh "Unmeasured Lane" Miners** on domains with zero recent coverage (buyer install funnel, mobile/device UX, build/Vercel cost, security/supply-chain, docs/AI-skill accuracy, prompt/token waste, or pstack overrides).
 
-## Step 2: Diagnose from first principles
+## Stage 1: Parallel Read-Only Fact Miners
 
-Inspect collector output and spot-check flagged logs or transcripts before claiming a defect. Synthesize across lenses to answer:
+Launch chosen lanes in parallel via `delegate_task` (`gemini-4-hydrogen @medium`, `role: "research"`). Every miner brief must state: **"Return raw verified facts, exact counts, file paths, and command outputs ONLY. Do NOT judge or propose cuts."**
 
-1. **What is the owner correcting or asking repeatedly?** Cluster human interventions into the single invariant, type, hook, or check that makes the class impossible (`/pstack:correct`), never more prose rules.
-2. **Is the loop shipping live value or spinning on automated churn?** Challenge queue priorities, flag-gated warehouse buildup, speculative features past kill-dates, stalled threads, duplicate/zero-yield `automatedPrompts`, and high-frequency LLM prompts that should be 0-token scripts.
-3. **What whole subsystem, script, check, or workflow step should be cut or halved?** Apply Redesign from First Principles, then KISS: test a 50%+ subtraction or single-owner collapse before settling for a patch.
-4. **What is slowing down delivery?** Flag slow landing steps, chronic flakes, bloated worktrees, or repeated setup stalls with measured timings.
-5. **What is silently rotting or ready to re-test?** Flag broken launchd plists, stale paths, dead cross-repo contracts, and `impossible.dueRerun` capability walls ready to retry on the newer lead model.
-6. **What changed since the last retro (`history`)?** Check `history.deltas` and `history.priorCuts`:
-   - If a previously `executed` cut regressed (metric worsened or the same complaint returned in `ownerPrompts`), promote it to **P0 premise failure** and propose a deeper structural cut instead of repeating the old patch.
-   - Suppress previously `dropped` cuts unless the underlying metric regressed sharply.
-   - Keep `deferred` cuts as a one-line footnote instead of spending one of the 5 fresh slots on them.
+## Stage 2: Cross-Model Judgment, Skepticism & Retro Self-Audit
 
-## Step 3: Output contract (anti-slop)
+Lead (`Neon @xhigh`) + cross-model skeptic (`claude-fable-5-2 @high` or `gpt-6.2-sol @xhigh`) run five checks before showing the owner anything:
 
-Lead with a one-sentence blunt verdict on factory health (including key deltas since the last retro when `history.priorRuns > 0`), followed by **at most 5 ranked cuts** ordered by leverage (`P0` live traps and relapsed cuts -> `P1` loop redesigns and 50%+ cuts -> `P2` repeated-correction encodings and speed wins).
+1. **Kill false positives:** Test every claim against `VISION.md`, intentional copy-ownership (shadcn/Pro/Business), and live files; drop or sharpen weak claims.
+2. **Third-Eye cuts:** With zero sunk-cost bias, pick 2 to 3 bold 50%+ deletions, collapses, or pivots auto-`/ceo` is too timid to propose.
+3. **Lane-blindness probe:** Name one domain that still got zero coverage, run 1 live disk/git probe on it, and propose a 0-token `health-snapshot.mjs` sensor if recurring.
+4. **Retro self-audit:** Audit `/retro` itself (`SKILL.md`, `collect.mjs`, `health-snapshot.mjs`, lane picks, convergence bar). Emit concrete Retro/Sensor Self-Upgrades in Bucket A whenever `/retro` missed a defect until Stage 2 or spawned noisy lanes.
+5. **Compounding (`history`):** Promote regressed `executed` cuts to `P0`; suppress `dropped` cuts unless metrics regressed sharply; keep `deferred` as a 1-line footnote.
 
-Each cut gives only:
-- **What is broken or wasteful** with exact evidence (counts, timings, log line, or repeated owner prompt).
-- **The premise to kill or invariant to enforce** (the structural cut, never a band-aid prose line).
-- **Execution route** (`fix now`, `run /pstack:correct`, `run /skill-audit` or `/check-audit`, `launch worktree thread`, or `defer`).
+## Stage 3: Dashboard + 2-Bucket Owner Menu
 
-Skip zero-finding lenses completely. End with one short pick (`go all`, `go 1,2`, or `drop`) and change nothing until the owner replies.
+1. When `tooling/scripts/ceo/health-snapshot.mjs` exists, refresh `docs/team/factory-health.html`, verify a compact theme-native view (`height <= 2000`) via `html_preview`, and show it inline via `html_render` (never restate the page in prose).
+2. Lead with a 1-sentence blunt verdict + key deltas, then **at most 6 items** in two buckets:
+   - **Bucket A: Missing Mechanical Gates, Auto-`/ceo` & `/retro` Self-Upgrades**
+   - **Bucket B: Bold "Third-Eye" Cuts & Bets**
+   Each item gives only: **Evidence** (verified count/file), **Premise killed / invariant**, and **Route** (`fix now`, `/pstack:correct`, `/refactoring`, `worktree thread`, or `defer`). End with one pick line (`go all`, `go A`, `go 1,3`, or `drop`) and wait.
 
-## Step 4: Record outcomes for compounding
+## Stage 4: Execute, Record, and Loop Until Convergence
 
-After the owner picks cuts (and once any immediate cuts finish), record the run snapshot and cut statuses (`executed`, `deferred`, or `dropped`) to `<git-common-dir>/retro-history.jsonl` so the next `/retro` measures progress and never repeats rejected ideas:
+1. Execute and verify picked cuts (`Neon @medium` trivial, `Neon @high` default/worktrees), then land them.
+2. Record snapshot and cut statuses (`executed|deferred|dropped`) to `<git-common-dir>/retro-history.jsonl`:
 
 ```sh
 node <skill>/scripts/collect.mjs <target> --days <n> --no-scanners --record --cuts '[{"id":"<slug>","title":"<short title>","status":"executed|deferred|dropped","commit":"<sha>","reason":"<why>"}]'
 ```
+
+3. **Post-fix convergence loop:** Once approved cuts land, re-run Stages 0 to 2 automatically with fresh unmeasured lanes until ANY stop holds:
+   - **Threshold reached:** `0` `P0`/`P1` findings survive Stage 2 and no cut meets the leverage bar (`>= 20%` subtraction/simplification, new mechanical gate, or owner-level unlock).
+   - **Owner vision call:** Surviving high-leverage items are irreversible Bucket B bets awaiting owner reply.
+   - **Round cap:** `3` consecutive autonomous rounds without a fresh owner check-in.

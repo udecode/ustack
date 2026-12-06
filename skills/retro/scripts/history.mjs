@@ -73,20 +73,30 @@ export function collectImpossibleList(targetRoot) {
 export function snapshotMetrics(report) {
   const slowest = report.stepTimings?.slowest?.[0] ?? null;
   const events = report.scanners?.checkAudit?.events ?? null;
+  const ch = report.codeHealth?.signals ?? {};
   return {
     commits: report.git?.total ?? 0,
     corrections: report.ownerPrompts?.counts?.correction ?? 0,
+    deleteToAddPct: ch.deleteToAddPct ?? null,
+    demoCount: ch.demoCount ?? null,
+    distTotalMb: ch.distTotalMb ?? null,
     feat: report.git?.types?.feat ?? 0,
     fix: report.git?.types?.fix ?? 0,
+    fixToRefactorRatio: ch.fixToRefactorRatio ?? null,
+    giantTotalCount: ch.giantTotalCount ?? null,
     impossibleDueRerun: report.impossible?.dueRerun?.length ?? 0,
     impossibleOpen: report.impossible?.openCount ?? 0,
+    knipTotal: ch.knipTotal ?? null,
     localCiFlakes: events?.flake ?? null,
     localCiGreens: events?.green ?? null,
     localCiReds: events?.red ?? null,
+    nonRegistryTemplateGlueCount: ch.nonRegistryTemplateGlueCount ?? null,
     oversizedScripts: report.scanners?.checkAudit?.oversizedScripts ?? null,
+    pliteInternalBridges: ch.pliteInternalBridges ?? null,
     reverts: report.git?.reverts ?? 0,
     slowestAvgSec: slowest?.avgSec ?? null,
     slowestStep: slowest?.step ?? null,
+    substrateUndisposedHacks: ch.substrateUndisposedHacks ?? null,
     worktrees: report.git?.worktreeCount ?? 0,
   };
 }
@@ -111,10 +121,18 @@ export function summarizeRetroHistory(currentMetrics, history) {
   for (const key of [
     'commits',
     'corrections',
+    'deleteToAddPct',
+    'distTotalMb',
+    'fixToRefactorRatio',
+    'giantTotalCount',
+    'knipTotal',
     'localCiGreens',
     'localCiReds',
+    'nonRegistryTemplateGlueCount',
     'oversizedScripts',
+    'pliteInternalBridges',
     'slowestAvgSec',
+    'substrateUndisposedHacks',
     'worktrees',
   ]) {
     const d = numDelta(currentMetrics[key], prev[key]);
