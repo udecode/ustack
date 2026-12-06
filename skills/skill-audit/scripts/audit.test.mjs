@@ -123,7 +123,7 @@ test('audit detects user skills, standalone installed copy without sync-pstack, 
     ].map((text) => JSON.stringify({ type: 'user', timestamp: now, message: { role: 'user', content: text } })).join('\n'),
   );
 
-  const block = 'Every test must fail for a named, plausible defect and pass only once it is fixed.';
+  const block = 'Every test must fail for a named user defect and pass only when fixed.';
   const pstack = 'Verify against the real artifact, never a proxy that only compiles or type checks.';
   const pstackSkill = join(home, '.claude/plugins/cache/pstack-claude/pstack/9.9.9/skills/prove');
   mkdirSync(pstackSkill, { recursive: true });

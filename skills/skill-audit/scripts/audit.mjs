@@ -19,7 +19,7 @@ const RETIRED_SCAN_EXT = /\.(?:mdc?|m?js|cjs|tsx?|sh|py|json)$/u;
 
 export const RETIRED_INFRASTRUCTURE = [
   { name: 'plan-page', pattern: /\bplan-page\b/u },
-  { name: 'Artifact', pattern: /\bArtifact\b/u },
+  { name: 'Artifact', pattern: /\bArtifact\s+(?:pane|panel|viewer|preview)\b/u },
   { name: 'ccd_session', pattern: /\bccd_session\b/u },
   { name: 'page-stop', pattern: /\bpage-stop\b/u },
   { name: 'chips.mjs', pattern: /\bchips\.mjs\b/u },
