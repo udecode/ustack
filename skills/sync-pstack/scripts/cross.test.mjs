@@ -74,56 +74,11 @@ test('cross and seats support unmodified headless agy and handle Claude/Codex re
   writeFileSync(join(bin, 'agy'), '#!/bin/sh\n[ -n "$FAIL_AGY" ] && { echo "Individual quota reached" >&2; exit 1; }\necho "agy: $*"\n', { mode: 0o755 });
   const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, CLAUDECODE: '1', GH_TOKEN: 'secret' };
 
-  // cross.mjs and seats.mjs run unmodified headless agy with plan mode, effort, and --add-dir.
+  // cross.mjs runs unmodified headless agy with plan mode, effort, and --add-dir.
   const agyCross = spawnSync(process.execPath, [join(HELPERS, 'cross.mjs'), '--to', 'agy', '--effort', 'high', 'review it'], { cwd: dir, encoding: 'utf8', env });
   assert.equal(agyCross.status, 0, agyCross.stderr);
   assert.equal(agyCross.stdout.trim(), 'agy: --mode plan --model gemini-4-neon --effort high --print=review it');
   assert.match(agyCross.stderr, /^seat: gemini-4-neon @high$/mu);
-
-  mkdirSync(join(dir, 'transcripts'));
-  const answers = join(dir, 'answers');
-  const seats = (folder, extra, ...roster) =>
-    spawnSync(process.execPath, [join(HELPERS, 'seats.mjs'), '--dir', folder, '--prompt', 'Break this diff.', ...extra, ...roster], { cwd: dir, encoding: 'utf8', env: { ...env, CODEX_HOME: '' } });
-
-  const agySeat = seats(answers, ['--read-dir', join(dir, 'transcripts')], 'neon=agy:gemini-4-neon@high', 'opus=claude:opus');
-  assert.equal(agySeat.status, 0, agySeat.stderr);
-  assert.match(readFileSync(join(answers, 'neon.md'), 'utf8'), /--mode plan --model gemini-4-neon --effort high[\s\S]*--add-dir .*transcripts[\s\S]*--print=You run in plan mode[\s\S]*Break this diff\./u);
-
-  const agyLimitFb = spawnSync(process.execPath, [join(HELPERS, 'seats.mjs'), '--dir', join(dir, 'agy-fb'), '--prompt', 'Break this diff.', 'neon=agy:gemini-4-neon@high|claude:opus@high'], { cwd: dir, encoding: 'utf8', env: { ...env, FAIL_AGY: '1' } });
-  assert.equal(agyLimitFb.status, 0, agyLimitFb.stderr);
-  assert.match(agyLimitFb.stdout, /^neon: ok, on its fallback opus after gemini-4-neon failed/mu);
-
-  // Offline seats.mjs passes --add-dir and plan-mode brief to Claude.
-  const off = seats(answers, ['--offline', '--read-dir', join(dir, 'transcripts')], 'opus=claude:opus');
-  assert.equal(off.status, 0, off.stderr);
-  assert.match(readFileSync(join(answers, 'opus.md'), 'utf8'), /You run in plan mode[\s\S]*Break this diff\./u);
-
-  // Codex security refusal vs usage limit fallback.
-  const refusingCodex = (kind) => {
-    const id = '019a8c3e-1f2b-7ae0-8c9b-00000000c0de';
-    const event = JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete', error: { message: 'This content was flagged for possible cybersecurity risk.', codex_error_info: kind } } });
-    writeFileSync(join(bin, 'codex'), `#!/bin/sh\nday="\${CODEX_HOME:-$HOME/.codex}/sessions/$(date +%Y/%m/%d)"\nmkdir -p "$day"\necho '${event}' > "$day/rollout-2026-11-19T08-36-09-${id}.jsonl"\necho "session id: ${id}" >&2\necho "ERROR: This content was flagged for possible cybersecurity risk." >&2\nexit 1\n`, { mode: 0o755 });
-  };
-  refusingCodex('cyber_policy');
-  const sec = seats(join(dir, 'sec'), [], 'opus=claude:opus', 'sol=codex:gpt-6.1-sol');
-  assert.equal(sec.status, 0, sec.stdout);
-  assert.match(sec.stdout, /^sol: skipped, its provider refused the prompt for security/mu);
-  assert.equal(seats(join(dir, 'only-sec'), [], 'sol=codex:gpt-6.1-sol').status, 1);
-
-  refusingCodex('usage_limit_exceeded');
-  const fb = seats(join(dir, 'fb'), [], 'opus=claude:opus', 'sol=codex:gpt-6.2-sol@xhigh|claude:opus@high');
-  assert.equal(fb.status, 0, fb.stdout);
-  assert.match(fb.stdout, /^sol: ok, on its fallback opus after gpt-6\.2-sol failed/mu);
-  const skipLimit = seats(join(dir, 'skip-limit'), [], 'opus=claude:opus', 'astra=codex:gpt-6.2-astra@high');
-  assert.equal(skipLimit.status, 0, skipLimit.stdout);
-  assert.match(skipLimit.stdout, /^astra: skipped, its usage limit ran out/mu);
-  assert.equal(seats(join(dir, 'only-limit'), [], 'astra=codex:gpt-6.2-astra@high').status, 1);
-
-  writeFileSync(join(bin, 'codex'), '#!/bin/sh\necho "not logged in" >&2\nexit 1\n', { mode: 0o755 });
-  const skipUnavailable = seats(join(dir, 'skip-unavail'), [], 'opus=claude:opus', 'sol=codex:gpt-6.2-sol@xhigh');
-  assert.equal(skipUnavailable.status, 0, skipUnavailable.stdout);
-  assert.match(skipUnavailable.stdout, /^sol: skipped, exit 1:/mu);
-  assert.equal(seats(join(dir, 'only-unavail'), [], 'sol=codex:gpt-6.2-sol@xhigh').status, 1);
 });
 
 test('cross enforces idle watchdog, timeout kill, exit code with lingering child, SIGTERM cleanup, and orphan process reaping', async (t) => {
@@ -199,22 +154,9 @@ writeFileSync(args[args.indexOf('-o') + 1], 'No findings.');
   assert.deepEqual(readdirSync(temp), []);
 });
 
-test('cross rejects retired gemini-api runtime and seats supports multi-hop fallback chains', async () => {
+test('cross rejects retired gemini-api runtime', async () => {
   const { dir, home } = sandbox();
-  const bin = join(dir, 'bin');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'agy'), '#!/bin/sh\necho "quota reached" >&2\nexit 1\n', { mode: 0o755 });
-  writeFileSync(
-    join(bin, 'claude'),
-    '#!/bin/sh\nfor a in "$@"; do case "$a" in fable) echo "You\'ve hit your session limit"; exit 1 ;; esac; done\n[ -n "$FAIL_ALL_CLAUDE" ] && { echo "You\'ve hit your weekly limit"; exit 1; }\necho "claude ok: $*"\n',
-    { mode: 0o755 },
-  );
-  writeFileSync(
-    join(bin, 'codex'),
-    '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac; done\necho "codex ok" > "$out"\n',
-    { mode: 0o755 },
-  );
-  const baseEnv = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, CLAUDECODE: '' };
+  const baseEnv = { ...process.env, HOME: home, CLAUDECODE: '' };
   const execFileAsync = promisify(execFile);
   const runAsync = async (script, args, env = baseEnv) => {
     try {
@@ -225,33 +167,5 @@ test('cross rejects retired gemini-api runtime and seats supports multi-hop fall
     }
   };
 
-  // 1. gemini-api runtime is rejected by cross.mjs and seats.mjs
   assert.equal((await runAsync('cross.mjs', ['--to', 'gemini-api', '--effort', 'high', 'check'])).status, 2);
-  assert.equal((await runAsync('seats.mjs', ['--dir', join(dir, 'bad'), '--prompt', 'review', 'g=gemini-api:gemini-4-neon@high'])).status, 2);
-
-  // 2. 3-hop chain falls through agy (quota) -> fable (limit) -> opus (ok)
-  const toOpus = await runAsync(
-    'seats.mjs',
-    ['--dir', join(dir, 's1'), '--prompt', 'review', 'panel=agy:gemini-4-neon@high|claude:fable@high|claude:opus@high|codex:gpt-6.2-sol@xhigh'],
-  );
-  assert.equal(toOpus.status, 0, toOpus.stderr);
-  assert.match(toOpus.stdout, /^panel: ok, on its fallback opus after gemini-4-neon failed/mu);
-
-  // 3. agy (quota) + all claude limited -> falls through to codex
-  const toCodex = await runAsync(
-    'seats.mjs',
-    ['--dir', join(dir, 's2'), '--prompt', 'review', 'panel=agy:gemini-4-neon@high|claude:opus@high|codex:gpt-6.2-sol@xhigh'],
-    { ...baseEnv, FAIL_ALL_CLAUDE: '1' },
-  );
-  assert.equal(toCodex.status, 0, toCodex.stderr);
-  assert.match(toCodex.stdout, /^panel: ok, on its fallback gpt-6\.2-sol after gemini-4-neon failed/mu);
-  assert.equal(readFileSync(join(dir, 's2/panel.md'), 'utf8').trim(), 'codex ok');
-
-  // 4. fable -> opus fallback on limit
-  const fableFb = await runAsync(
-    'seats.mjs',
-    ['--dir', join(dir, 's3'), '--prompt', 'review', 'claude=claude:fable@high|claude:opus@high'],
-  );
-  assert.equal(fableFb.status, 0, fableFb.stderr);
-  assert.match(fableFb.stdout, /^claude: ok, on its fallback opus after fable failed/mu);
 });

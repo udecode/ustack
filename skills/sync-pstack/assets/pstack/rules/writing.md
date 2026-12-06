@@ -1,51 +1,14 @@
+<!-- # Shared rule file. sync-pstack renders it into each project's .agents/pstack/rules/; the grammar is in the skill's SKILL.md. -->
 # Writing
 
-This file owns agent writing across all lanes: messages, public comments, docs, and checks. The pstack block in `AGENTS.md` points here. Edit its shared source in `udecode/ustack`.
-
-- **Writing.** Plain, direct, no AI tells (`pstack:unslop` patterns) across every lane.
-  - Lead with the answer, result or decision, then the reason. A final reply opens that way too, without the goal restatement poteto-mode asks of a final report.
-  - Keep names, commands, numbers and scope exact. Say who does what, and keep proposed, running, done and verified apart.
-  - Never estimate how long work will take, such as in hours, days or weeks, because agents do the work (owner's word, 2026-11-17). Size work by its steps, cost or risk, and give a date only when quoting someone who set it. This covers work, not a command's run time, which the Time budget rule bounds.
-  - Keep humor and swearing for the owner's own chats.
-<!-- # adds -->
-<!-- # relies bro/SKILL.md "like one human talking to another" -->
-- **Messages mode (chat replies, Slack, Discord, email, GitHub issues, discussions, PR comments and reviews).** Write like one human talking to another (`pstack:bro`): short, plain and casual. Lead with the point in one or two sentences, then only what the reader needs to act. No greetings, thanks, sign-offs, filler, headings, or canned sentence macros (never write robotic phrasing such as `"this asks about X, which Y replaced"`). Natural casual phrasing beats stiff textbook sentences.
-  - **Public messages** (GitHub issues, discussions, PR comments and reviews): name no internal skill, playbook, plan, card or private path, and post only as the Messages rule allows. Never promise `"is planned"` unless the work is actually scheduled; say `"not in <release> yet, keeping this open to track interest"` when leaving a request open. Pass the project's truth gate before claiming a fix. Keep only machine-parsed tokens a playbook requires (such as `Fixed in <commit>.` or a triage marker), never rigid prose templates.
-  - **Voice examples** (match this directness, not literal wording):
-    - `widget-kit.tsx is missing 'use client'`
-    - `Could you set the changeset to patch instead of major?`
-    - `In the new beta, decorateDeps is replaced by read and observe on decorate. Docs: [Plugin properties](...)`
-    - `Not supported on the beta yet, keeping this open to track interest.`
-    - `Not sure what the standard is here. Notion keeps new lines in one paragraph, so let's add an option for now.`
-<!-- # adds -->
-- **Long-form mode (docs, plans, RFCs, PR descriptions, commit bodies).** Apply full `pstack:unslop` discipline:
-  - Use the fewest words that keep every fact the reader needs, with one idea per sentence and full subjects, verbs and articles.
-  - Give each thing one name, explain an unfamiliar term once, and repeat a noun when a pronoun could point to several.
-  - Put a condition before the action it governs and a limit beside the claim it qualifies.
-  - Draft docs, readmes, plans, RFCs and PRDs with `pstack:technical-writing` as reference (STE numbered commands for reader steps) and the project's docs skill when one owns that path. Keep skills, rules and `AGENTS.md` concise, imperative, and free of overlap.
-<!-- # adds -->
-- **Readers.** Mode sets the voice; the reader sets the wrapper.
-  - The owner, in a reply, gets the Opening bro summary and Links in replies rules below.
-  - A teammate, in Slack, Discord or a bot answer, gets one short post with no summary block and no link list.
-  - Public readers get Public messages rules above and no internal jargon.
-  - Future readers of docs, plans, commits and PRs get Long-form mode and its writing pass below.
-<!-- # adds -->
-- **Links in replies.** Always link every GitHub issue, discussion, PR, commit, and web URL whenever a link exists or can be constructed (e.g. `[discussions#3714](https://github.com/udecode/plate/discussions/3714)`, `[plate-private#196](https://github.com/udecode/plate-private/issues/196)`, `[#5349](https://github.com/udecode/plate/pull/5349)`). Never print bare `#123` or `discussions#123` without a link. Link issues, discussions, PRs, and pages inline where mentioned (especially in lists/tables) instead of dumping orphan links at the bottom (owner's word, 2026-11-27). Keep a compact turn-scoped bottom list for files, commits, and sessions not linked inline (local first, then external; never dump earlier turns' commits or removed worktree files). Format pages `📄 <url>`, commits `📦 [<subject>](https://diffshub.com/<owner>/<repo>/commit/<sha>)` (`📦 [<repo>: <subject>](...)` outside the current repo; unpushed commits keep short sha only), and issues/PRs `[owner/repo#123](<url>)`. Omit the bottom list if empty.
-<!-- # adds -->
-<!-- # relies bro/SKILL.md "like one human talking to another" -->
-- **Opening bro summary.** Applies automatically to every hand-back to the owner unless the request sets a tight reply shape, such as a one-line cap or a quick one- or two-sentence answer (owner's word, 2026-11-27). Keep replies short, scannable, and mobile-friendly (under ~25-30 lines when possible; internal plumbing belongs in the committed plan `.md`, not long `Details.` dumps in chat) (owner's word, 2026-11-28). Open right at the top in plain `/bro` speech, like one person catching up another:
-  - Lead with the verdict or change and payoff first (`After`, `instead of Before`, `so Why`; never open with `Before, ...`), using a 1-sentence TL;DR followed by 2 to 3 short 1-line bold-tagged bullets (`**Topic:** ...`). Never write walls of prose or multi-line paragraphs, and include zero file paths, commit hashes, low-level function/prop/class names, test counts, or `X + Y: done` colon tags.
-  - Follow `pages.md`'s Hand-back reply order below the opening bullets: Public API `diff` block (when public APIs change, never a table), embedded demo media and compact links, then genuine owner decisions (`answer` / `look` only) at the very end, right above the reply box.
-  - Never append a bottom `**Summary.**` block or dump internal `Details.` essays. Even when the request sets a tight reply shape, include this turn's compact link list when the Links in replies rule applies.
-<!-- # relies bro/SKILL.md "like one human talking to another" -->
 <!-- # relies ketchup/SKILL.md "## Write the reply" -->
-<!-- # relies technical-writing/SKILL.md "## Make statements load one at a time (STE rules)" -->
-- **Routing and passes.** A skill the user names wins (`"bro"` runs `pstack:bro` on the last message; catch-ups use `pstack:ketchup`). Run each writing pass once per batch of work, never once per edit, with the skill loaded:
-  - **Messages** (chat replies, Slack, Discord, public comments): write clean in Messages mode with no separate `unslop` pass, then run `writing-check.mjs` on anything another person reads.
-  - **Product code:** run `deslop`, deterministic comment-slop lint, and an inline `no-comments` self-check on `git diff` in the main thread once per batch before review or hand-back; never spawn a subagent for comments in routine coding. Only on explicit `/no-comments`, run a default-agent `delegate_task` (`gemini-4-neon @medium`, or `effort: "medium"` for Opus) or built-in `TypeName: "research"` with the `no-comments` rubric path.
-  - **Long-form** (docs, plans, agent files, commit bodies, PR text): one `unslop` pass after drafting (skip mechanical bookkeeping). Run writing passes and review fixes before expensive runtime proofs.
-<!-- # adds -->
-- **Check.** `node .agents/pstack/writing-check.mjs [file...]` checks files or stdin (skipping code spans/fenced blocks) for long dashes, hyphen-dashes, curly quotes, `seam`, chatbot openers/sign-offs, filler, and unslop AI-vocabulary/"is" lists; exits 1 on findings, 2 on read errors. Run it on text another person reads before sending (except replies to the owner) and fix every finding.
-<!-- if delivery=trunk -->
-  land.mjs runs it on the commit message and refuses a message that fails.
-<!-- end -->
+- **Writing.** Plain, direct, zero AI tells (`pstack:unslop`). Lead with the answer, result, or decision, then why. Keep names, commands, numbers, and scope exact; keep proposed, running, done, and verified apart. Never estimate work duration in hours/days/weeks (size by steps, cost, or risk). Keep humor/swearing to owner chats.
+  - **Messages mode** (chat, Slack, Discord, email, GitHub issues/PRs/comments): short, plain human speech (`pstack:bro`), 1-2 sentences first, no greetings/sign-offs/filler/headings/canned macros. Public messages name no internal skills/playbooks/plans/cards/private paths, pass the truth gate before claiming fixes, say `"not in <release> yet, keeping this open to track interest"` for unscheduled asks, and keep only machine-parsed markers (`Fixed in <commit>.`).
+  - **Long-form mode** (docs, plans, RFCs, PR/commit bodies): `pstack:unslop` + `pstack:technical-writing` (fewest words keeping every fact, one idea per sentence, condition before action, limit beside claim).
+  - **Links in replies.** Link every GitHub issue, discussion, PR, commit, and URL inline where mentioned (`[plate-private#196](...)`, `[#5349](...)`); never bare `#123`. Put remaining turn-scoped local/external links in one compact bottom list (`📄 <url>`, `📦 [<subject>](https://diffshub.com/<owner>/<repo>/commit/<sha>)`, `📦 [<repo>: <subject>](...)` outside current repo); omit if empty.
+  - **Owner hand-back shape.** Keep replies short and mobile-friendly (~25-30 lines max; never dump internal `Details.` essays or bottom `**Summary.**` blocks):
+    1. **Opening `/bro` summary:** `After`, `instead of Before`, `so Why` (never open with `Before, ...`): 1-sentence TL;DR + 2-3 one-line bold bullets (`**Topic:** ...`, zero file paths, hashes, symbol names, or test counts).
+    2. **Public API `diff` block** (only when public APIs change, never a table).
+    3. **Embedded media and compact links** (`![caption](/abs/path)`).
+    4. **Your decisions (at the very end, above the reply box):** only genuine owner calls (`answer`/`look`), 3-line Pick-first block (`1. **Title** - Pick.`, `- **Why:** ...`, `- **Alt (\`<word>\`):** ...`), ending `Reply "go" to accept all defaults.`; omit if none.
+  - **Passes and check.** Run once per batch, not per edit (`pstack:ketchup` for catch-ups): **Product code** gets `deslop`, comment-slop lint, and inline `no-comments` on `git diff` (only explicit `/no-comments` delegates to `gemini-4-neon @medium` or `research`). **Long-form** gets one `unslop` pass. Run `node .agents/pstack/writing-check.mjs [file...]` on text another person reads (blocks long dashes, hyphen-dashes, curly quotes, `seam`, chatbot filler, AI vocabulary; `land.mjs` runs it on commit messages).

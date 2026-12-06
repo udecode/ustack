@@ -39,7 +39,7 @@
 // judging it once more still finds it safe and nothing wrote it during the
 // save. Like --landed, it skips ignored files an install or build recreates
 // and, in a pstack project, those outside <plans>/artifacts/. It deletes each
-// save in cleanup/ a week after it was last written, and keeps the last-run
+// save in cleanup/ two days after it was last written, and keeps the last-run
 // report.
 // The scan asks about a worktree whose commits git cannot list, whose index
 // holds an unresolved merge or that has more than IGNORED_LIMIT ignored files
@@ -802,6 +802,8 @@ const stampOverADayOld = (name, now) => {
   return at !== null && now - at > 24 * HOUR;
 };
 
+const SAVE_RETENTION_HOURS = 2 * 24;
+
 function dropStaleSaves(main, now) {
   for (const ref of git(main, ['for-each-ref', '--format=%(refname)', 'refs/cleanup/']).split('\n')) {
     if (stampOverADayOld(ref.split('/')[2] ?? '', now)) git(main, ['update-ref', '-d', ref]);
@@ -811,7 +813,7 @@ function dropStaleSaves(main, now) {
     const name = basename(path);
     if (name.endsWith('.partial')) {
       if (stampOverADayOld(name, now)) rmSync(path, { force: true, recursive: true });
-    } else if (name !== 'last-run' && now - (statOrNull(path)?.mtimeMs ?? now) > WEEK * HOUR) {
+    } else if (name !== 'last-run' && now - (statOrNull(path)?.mtimeMs ?? now) > SAVE_RETENTION_HOURS * HOUR) {
       expired.push({ path, bytes: sizeOf(path) });
       rmSync(path, { force: true, recursive: true });
     }

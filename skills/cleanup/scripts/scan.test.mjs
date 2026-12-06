@@ -418,8 +418,8 @@ test('--delete removes safe set, saves patches/staged/force-added/ignored/FIFOs,
   mkdirSync(oldFolder, { recursive: true });
   writeFileSync(join(oldFolder, 'changes.patch'), 'x\n');
   for (const p of [oldPatch, recentPatch, report]) writeFileSync(p, 'x\n');
-  for (const p of [oldFolder, oldPatch, report]) age(p, 8);
-  age(recentPatch, 6);
+  for (const p of [oldFolder, oldPatch, report]) age(p, 3);
+  age(recentPatch, 1);
 
   try {
     const { removed } = deleteSafe({ repo: f.main, sessions: f.sessions });

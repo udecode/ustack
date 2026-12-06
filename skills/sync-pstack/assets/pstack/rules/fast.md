@@ -1,7 +1,5 @@
 <!-- # Shared rule file. sync-pstack renders it into each project's .agents/pstack/rules/; the grammar is in the skill's SKILL.md. -->
 # Fast
 
-This file says what the owner's word "fast" drops and what it keeps. The pstack block in `AGENTS.md` points here. The `sync-pstack` skill renders this file from its shared source in `udecode/ustack`, so change it there.
-
 <!-- # adds -->
-- **Fast.** The owner's word "fast" runs the rest of that request on the main lane, in the lead's own thread, for work the owner is confident in and wants to iterate on. It drops only what spawns a subagent or a seat; every other rule still applies, plans, decision logs, proofs, tests and delivery included. So no panel, `architect`, arena, decision-trail review or reflect runs, a row of the reviews list that calls for a panel does not hold back the push, and explicit `/no-comments` delegation closes its todo as `skip: fast` (inline `git diff` comment checks still run in the lead). Each commit body ends with the line "Shipped fast, no review." The owner's later "full" reviews the diff of every such commit since the last reviewed one; without it, those commits stay unreviewed. "fast" lasts until the request ends or the owner says "full".
+- **Fast.** `"fast"` runs the request on the main lane in this thread with zero subagents or seats (no panel, `architect`, arena, trail review, or reflect; `/no-comments` closes `skip: fast`, keeping inline `git diff` comment checks). All other rules (plans, proofs, tests, delivery) still apply. End each commit body with `Shipped fast, no review.`; `"full"` later reviews those commits. Lasts until the request ends or `"full"`.

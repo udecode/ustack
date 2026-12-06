@@ -684,9 +684,13 @@ function collectLaunchAgents(mainRoot, home) {
     if (!name.endsWith('.plist')) continue;
     let content;
     try { content = readFileSync(path.join(dir, name), 'utf-8'); } catch { continue; }
-    if (!content.includes(repoName) && !content.includes('aswap') && !content.includes('cleanup') && !content.includes('ustack')) continue;
     const label = content.match(/<key>Label<\/key>\s*<string>([^<]+)<\/string>/u)?.[1] ?? name;
     const paths = [...content.matchAll(/<string>(\/Users\/[^<:]+)<\/string>/gu)].map((m) => m[1]);
+    const matchesManaged =
+      content.includes(repoName) ||
+      /(?:aswap|cleanup|ustack|zstack|pstack)/iu.test(label) ||
+      paths.some((p) => /(?:aswap|cleanup|ustack|zstack|pstack)/iu.test(p));
+    if (!matchesManaged) continue;
     const missingPaths = paths.filter((p) => !p.endsWith('.log') && !existsSync(p));
     const logPath = content.match(/<key>StandardErrorPath<\/key>\s*<string>([^<]+)<\/string>/u)?.[1];
     let recentErrors = [];

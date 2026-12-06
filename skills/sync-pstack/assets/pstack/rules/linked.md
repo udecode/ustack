@@ -1,9 +1,7 @@
 <!-- # Shared rule file. sync-pstack renders it into each project's .agents/pstack/rules/; the grammar is in the skill's SKILL.md. -->
 # Linked sessions
 
-This file says how a session that another session started stays out of that session's way. The pstack block in `AGENTS.md` points here. The `sync-pstack` skill renders this file from its shared source in `udecode/ustack`, so change it there.
-
 <!-- # overrides poteto-mode/worker.md "The bar in your kickoff is the whole bar. Add no check, gate, sign-off or review round above it." -->
-- **Briefs.** A session that another session started follows `AGENTS.md` in full, even when its brief starts with pstack's `worker.md` line. That file's bar is a subagent's, so a session's brief never lifts a gate the project's rules set, such as its proof, writing passes, panels or landing.
+- **Briefs.** Started sessions follow `AGENTS.md` in full; a kickoff brief never lifts project proof, writing, panel, or landing gates.
 <!-- # adds -->
-- **Cross-session messaging.** In T3 Code, top-level threads launched with `t3_thread_launch` do not auto-wake their parent, so no detach step is needed (cross-session messages use `t3_thread_search` + `t3_thread_send`). Message the starting session only when its brief says its run waits on your result, and then once, when you land or stop; a follow-up, such as the next item of a queue, sends nothing back (owner's word, 2026-10-21). A lead that starts a session its run waits on says so in its brief.
+- **Cross-session messaging.** Top-level `t3_thread_launch` threads do not auto-wake their parent. Message the starting session (via `t3_thread_search` + `t3_thread_send`) only when its brief says it waits on your result, once on land or stop.

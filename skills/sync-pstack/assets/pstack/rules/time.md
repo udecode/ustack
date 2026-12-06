@@ -1,10 +1,8 @@
 <!-- # Shared rule file. sync-pstack renders it into each project's .agents/pstack/rules/; the grammar is in the skill's SKILL.md. -->
 # Time budget
 
-This file says how long a command, proof, seat, or wait may run, and where measurements that cannot fit go. The pstack block in `AGENTS.md` points here. Edit its shared source in `udecode/ustack`.
-
-- **Time budget.** No command or proof a run starts takes more than an hour (except an explicit `--stress` run). Panel seats, arena runners, and Codex workers have no fixed time limit; `cross.mjs` stops one only after 1,200 seconds with no sign of work (output or Claude transcript writes), while still honoring an explicit `--timeout`.
-  - **Core pool (`proof.mjs`).** Never sleep waiting for host load average to drop. `land.mjs`, Local CI, and long suites that invoke `proof.mjs` share the machine's core pool (half a core per worker by default, or one full core per worker up to half the machine's cores under `--stress`; `land.mjs` reserves without queuing, and `proof.mjs` enforces the 3,600-second ceiling unless `--stress` is passed). Routine verification commands run directly without `proof.mjs` wrapping.
-  - **Handling slow measurements.** Time one sample before running a heavy proof and narrow it to fit the hour; never split one protocol into pieces that together exceed an hour. If host load causes noise on a timing-sensitive check, log it `inconclusive` with its proof log and continue. Any long soak, sweep, or multi-round timing protocol that cannot fit the hour never blocks a run or close: record it in `## Open work` (`owner:` the owner, `stop:` measurement landed or dropped) with the command, source identity, budget, and plan step, and close claiming only what ran.
+- **Time budget.** Max 1 hour per command/proof (except `--stress`). `cross.mjs` stops seats after 1,200s idle (or `--timeout`).
+  - **Core pool (`proof.mjs`).** Never wait for host load to drop. `land.mjs`, Local CI, and long suites share `proof.mjs`'s core pool (0.5 core/worker, 1 core/worker under `--stress`, 3,600s cap); run routine checks directly.
+  - **Slow measurements.** Time one sample first and narrow to fit 1 hour. Log host-load noise as `inconclusive`. Record over-hour soaks in `## Open work` (`owner:`, `stop:`, command, budget) and close claiming only what ran.
 <!-- # adds -->
-- **Timing misses.** A wall-clock timing miss whose work counts stay flat on input exercising the new code is not a pivot finding unless the run's ask is speed (perf issue or hillclimb). Land on the correctness proof and record the timing miss in `## Open work` with an `owner:` and post-landing re-measure `stop:`. Correctness checks still gate every landing.
+- **Timing misses.** A wall-clock miss with flat work counts on new-code input does not pivot non-perf runs: land on correctness proof and record a post-landing re-measure in `## Open work`.

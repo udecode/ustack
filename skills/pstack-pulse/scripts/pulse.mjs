@@ -51,10 +51,16 @@ let lastProblems = '';
 function viewsOf(sessions) {
   if (Date.now() - accountCache.at > 60_000 && !accountsPending) {
     accountsPending = true;
-    accounts().then((value) => {
-      accountCache = { at: Date.now(), value };
-      accountsPending = false;
-    });
+    accounts()
+      .then((value) => {
+        accountCache = { at: Date.now(), value };
+      })
+      .catch((error) => {
+        log(`accounts lookup failed: ${error?.message ?? error}`);
+      })
+      .finally(() => {
+        accountsPending = false;
+      });
   }
   return Object.values(sessions)
     .filter((session) => session.audience === 'owner')

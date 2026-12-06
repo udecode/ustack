@@ -139,7 +139,7 @@ test('switching delivery to trunk and back swaps shared-checkout files for landi
   const root = project(dir, 'app', { config: CONFIG, agents: '# App\n' });
   const pstack = (name) => join(root, '.agents/pstack', name);
   const sharedCheckout = ['codex-build.md', 'rules/close.md', 'rules/codex.md'];
-  const landing = ['guard.mjs', 'land.mjs', 'review.mjs', 'setup.mjs', 'rules/land.md'];
+  const landing = ['guard.mjs', 'land.mjs', 'setup.mjs', 'rules/land.md'];
   const everywhere = ['cross.mjs', 'lead.mjs', 'proof.mjs', 'status.mjs', 'checkout.mjs', 'rules/autopilot.md', 'rules/git.md', 'rules/panel.md', 'rules/pages.md', 'rules/title.md'];
   const deliver = (delivery) => {
     writeFileSync(join(root, '.agents/pstack.json'), `${JSON.stringify({ ...readJson(root, '.agents/pstack.json'), delivery }, null, 2)}\n`);
@@ -166,7 +166,7 @@ test('pushBranches toggles branch pushes in user delivery', () => {
   assert.equal(cli('apply', owner).status, 0);
   assert.equal(cli('apply', branches).status, 0);
   assert.match(read(owner, '.agents/pstack/rules/git.md'), /The repair stays uncommitted there for the owner's commit\./);
-  assert.match(read(branches, 'AGENTS.md'), /On every other branch the lead commits and pushes/);
+  assert.match(read(branches, 'AGENTS.md'), /on other branches lead commits\/pushes/);
   assert.match(read(branches, '.agents/pstack/rules/git.md'), /git push origin HEAD:<head branch>/);
 });
 
