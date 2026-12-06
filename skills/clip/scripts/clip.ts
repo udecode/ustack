@@ -870,6 +870,8 @@ const SIDES = ['Before', 'After'] as const
 const SIDE_COLOR: Record<(typeof SIDES)[number], string> = { Before: '#ef4444', After: '#16a34a' }
 // A bug clip plays the reference page, which works, then beta, which shows the bug, so the reference is neutral and beta is red.
 const REFERENCE_COLOR: Record<(typeof SIDES)[number], string> = { Before: '#525252', After: '#ef4444' }
+// A parity pair compares an external reference against our build, so the reference is neutral gray and our build is green.
+const PARITY_COLOR: Record<(typeof SIDES)[number], string> = { Before: '#525252', After: '#16a34a' }
 
 /** Which take of a before-and-after clip a panel shows. */
 export type Side = (typeof SIDES)[number]
@@ -1244,7 +1246,7 @@ const frameCount = async (clip: string) =>
 export async function renderPair(
   images: [before: string, after: string],
   out: string,
-  { bar, scale = 1, full = false, crop }: { bar?: Bar; scale?: number; full?: boolean; crop?: Crop } = {},
+  { bar, scale = 1, full = false, crop, names }: { bar?: Bar; scale?: number; full?: boolean; crop?: Crop; names?: [string, string] } = {},
 ): Promise<Review> {
   const review: Review = { fails: [], fixes: [], suggests: [] }
   const sizes = await Promise.all(images.map(f => pageSize(f, scale)))
@@ -1259,9 +1261,11 @@ export async function renderPair(
   const src = images.map(f => `data:image/png;base64,${readFileSync(f).toString('base64')}`)
   // The stills sit in the same cards as a clip's copies, side by side when both fit the page's width or each is taller than wide, because two phone screens stacked made a strip four times as tall as wide (the owner, 2026-11-26).
   const { marginPx: m, gapPx: g, bandPx: b, borderPx: e, radiusPx: r, labelPx } = CARD
+  const colors = names ? PARITY_COLOR : SIDE_COLOR
+  const labels: readonly [string, string] = names ?? SIDES
   const across = 2 * c.w <= width || c.h > c.w
   const card = (side: Side, i: number) =>
-    `<div style="box-sizing:border-box;border:${e}px solid ${SIDE_COLOR[side]};border-top:0;border-radius:${r}px;overflow:hidden;${i ? (across ? `margin-left:${g}px` : `margin-top:${g}px`) : ''}"><div style="height:${b}px;display:flex;align-items:center;padding:0 10px;font:700 ${labelPx}px/1 Inter;letter-spacing:0.08em;text-transform:uppercase;background:${SIDE_COLOR[side]};color:#fff">${side}</div><div style="position:relative;overflow:hidden;width:${c.w}px;height:${c.h}px"><img src="${src[i]}" style="position:absolute;left:${-c.x}px;top:${-c.y}px;width:${width}px;height:${height}px;max-width:none"></div></div>`
+    `<div style="box-sizing:border-box;border:${e}px solid ${colors[side]};border-top:0;border-radius:${r}px;overflow:hidden;${i ? (across ? `margin-left:${g}px` : `margin-top:${g}px`) : ''}"><div style="height:${b}px;display:flex;align-items:center;padding:0 10px;font:700 ${labelPx}px/1 Inter;letter-spacing:0.08em;text-transform:uppercase;background:${colors[side]};color:#fff">${esc(labels[i])}</div><div style="position:relative;overflow:hidden;width:${c.w}px;height:${c.h}px"><img src="${src[i]}" style="position:absolute;left:${-c.x}px;top:${-c.y}px;width:${width}px;height:${height}px;max-width:none"></div></div>`
   const stageW = (across ? 2 : 1) * (c.w + 2 * e) + (across ? g : 0) + 2 * m
   const browser = await chromium.launch()
   try {
@@ -1437,7 +1441,11 @@ export async function renderCompare(before: string, after: string, out: string, 
     const canvas = take.repro ? undefined : CLIP.pairCanvas
     const outScale = canvas?.scale ?? scale
     const background = `0x${color.toString(16).padStart(6, '0')}`
-    const style: CardStyle = canvas ? { labels: [...SIDES], colors: SIDE_COLOR } : { labels: opts.names ?? ['reference', 'beta'], colors: REFERENCE_COLOR }
+    const style: CardStyle = canvas
+      ? opts.names
+        ? { labels: opts.names, colors: PARITY_COLOR }
+        : { labels: [...SIDES], colors: SIDE_COLOR }
+      : { labels: opts.names ?? ['reference', 'beta'], colors: REFERENCE_COLOR }
     const at = await renderReplay(clips, aligned.plan, trim, { width, height, scale, background, frames: aligned.frames, takes: frames, canvas, style, dir }, page)
     const moved = canvas ? 0 : frames[0] + frames[1]
     const end = moved + aligned.frames
@@ -1534,11 +1542,13 @@ if (import.meta.main) {
       }
       crop = { x: parts[0], y: parts[1], w: parts[2], h: parts[3] }
     }
-    const review = await renderPair([args[0], args[1]], args[2], { bar: tag && title ? { tag, title } : undefined, scale: Number(flag('scale') ?? 1), full, crop })
+    const rawNames = flag('names')?.split(',').map(n => n.trim()).filter(Boolean)
+    const names = rawNames?.length === 2 ? (rawNames as [string, string]) : undefined
+    const review = await renderPair([args[0], args[1]], args[2], { bar: tag && title ? { tag, title } : undefined, scale: Number(flag('scale') ?? 1), full, crop, names })
     printReview({ ...review, stills: review.fails.length ? [] : [args[2]] })
     process.exit(review.fails.length ? 1 : 0)
   } else {
-    console.error('usage: bun scripts/clip.ts review <take dir> | render <take dir> <out.mp4> [--before <take dir>] [--tag <tag> --title <title>] [--route <path> [--build <commit>] [--names <reference>,<beta>]] | pair <before.png> <after.png> <out.png> [--scale <n>] [--full | --crop x,y,w,h] [--tag <tag> --title <title>]')
+    console.error('usage: bun scripts/clip.ts review <take dir> | render <take dir> <out.mp4> [--before <take dir>] [--tag <tag> --title <title>] [--route <path> [--build <commit>] [--names <reference>,<beta>]] | pair <before.png> <after.png> <out.png> [--scale <n>] [--full | --crop x,y,w,h] [--names <ref>,<ours>] [--tag <tag> --title <title>]')
     process.exit(2)
   }
 }

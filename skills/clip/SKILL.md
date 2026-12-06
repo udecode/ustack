@@ -39,7 +39,7 @@ Requires Bun and ffmpeg. If `<skill dir>/scripts/node_modules` is missing, run `
 Show behavioral changes as one side-by-side clip; show static visual changes as one paired image (never two separate files).
 
 - **Clip:** Run the same scene with `openClip(url, { shape: 'pair' })`, no crop, identical captions, and `read(1500)` after static results against old and new code (keep content at top of page and park cursor beside the first target with `place`). Review both takes, run `bun <skill dir>/scripts/clip.ts render <after take> <out.mp4> --before <before take> --tag <tag> --title "<title>"`, and inspect `<after take>/stills-compare/`.
-- **Image:** Capture equal-size stills and run `bun <skill dir>/scripts/clip.ts pair <before.png> <after.png> <out.png> --scale <dpr>` (add `--full` or `--crop x,y,w,h` if auto-crop clips adjacent labels, and bar flags for demos). Inspect before sending.
+- **Image:** Capture equal-size stills and run `bun <skill dir>/scripts/clip.ts pair <before.png> <after.png> <out.png> --scale <dpr>` (add `--full` or `--crop x,y,w,h` if auto-crop clips adjacent labels, `--names <ref>,<ours>` for reference-vs-build pairs, and bar flags for demos). Inspect before sending.
 
 ## Bug clip
 

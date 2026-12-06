@@ -228,7 +228,7 @@ describe('a before-and-after pair', () => {
     const [, mh] = Bun.spawnSync(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', out]).stdout.toString().trim().split(',').map(Number)
     expect(mh).toBeGreaterThan(500)
 
-    expect((await renderPair([before, after], out, { full: true })).fails).toEqual([])
+    expect((await renderPair([before, after], out, { full: true, names: ['Notion', 'Potion'] })).fails).toEqual([])
     const [fw, fh] = Bun.spawnSync(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', out]).stdout.toString().trim().split(',').map(Number)
     expect(fw).toBeGreaterThan(800)
     expect(fh).toBeGreaterThan(600)
