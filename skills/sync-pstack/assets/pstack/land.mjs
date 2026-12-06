@@ -20,7 +20,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { effectiveModelsSheet, findLead, leadLabel, maxEffort, pluginLag, runtimeFromEnv, sheetMisses } from './lead.mjs';
+import { effectiveModelsSheet, findLead, isBannedLeadModel, leadLabel, maxEffort, pluginLag, runtimeFromEnv, sheetMisses } from './lead.mjs';
 import { LAND_CHECK, reserve } from './proof.mjs';
 import { remoteWorkingBranch } from './working-branch.mjs';
 import { findings } from './writing-check.mjs';
@@ -556,7 +556,12 @@ function planOf(staged) {
 
 function leadOf() {
   const { run, miss } = findLead();
-  if (run) return leadLabel(run);
+  if (run) {
+    if (isBannedLeadModel(run.model) && process.env.PSTACK_ALLOW_BANNED_LEAD !== '1') {
+      fail(`refusing to land from banned lead model \`${run.model}\`: Hydrogen is read-only fact mining only; run edits and land on gemini-4-neon @high (or @medium for trivial acts)`);
+    }
+    return leadLabel(run);
+  }
   console.error(`land.mjs: the commit says \`Lead: unknown\`, because ${miss}`);
   return 'unknown';
 }

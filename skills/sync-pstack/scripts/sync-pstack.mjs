@@ -82,17 +82,15 @@ export const RULE_FILES = {
   'git.md': { blockRule: 'Git', gates: [] },
   'land.md': { blockRule: 'Delivery', gates: ['delivery=trunk'] },
   'linked.md': { blockRule: 'Calls', gates: [] },
-  'long-runs.md': { blockRule: 'Long runs', gates: ['long-runs'] },
   'messages.md': { blockRule: 'Messages and shared resources', gates: [] },
   'orchestration.md': { blockRule: 'Orchestration and effort', gates: [] },
-  'pages.md': { blockRule: 'Plans and hand-backs', gates: ['plans'] },
+  'pages.md': { blockRule: 'Plans, runs and hand-backs', gates: ['plans'] },
   'panel.md': { blockRule: 'Panel review', gates: [] },
   'reflect.md': { blockRule: 'Improve the workflow mid-task', gates: [] },
   'shared.md': { blockRule: 'Shared checkout', gates: ['delivery=push'] },
   'tests.md': { blockRule: 'Tests', gates: ['tests'] },
   'time.md': { blockRule: 'Time budget', gates: [] },
   'title.md': { blockRule: 'Session title', gates: [] },
-  'trails.md': { blockRule: 'Plans and trails', gates: ['plans'] },
   'writing.md': { blockRule: 'Writing', gates: [] },
 };
 const isCondition = (gate) => gate.includes('=');

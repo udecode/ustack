@@ -4,7 +4,7 @@
 // step timings, and sibling ustack scanner summaries in one JSON payload.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -481,13 +481,30 @@ function summarizeStepTimings(byStep) {
   };
 }
 
+function readTailUtf8(file, maxBytes = 4 * 1024 * 1024) {
+  const st = statSync(file);
+  if (st.size <= maxBytes) return readFileSync(file, 'utf-8');
+  const start = st.size - maxBytes;
+  const buf = Buffer.allocUnsafe(maxBytes);
+  const fd = openSync(file, 'r');
+  let bytesRead = 0;
+  try {
+    bytesRead = readSync(fd, buf, 0, maxBytes, start);
+  } finally {
+    closeSync(fd);
+  }
+  const text = buf.subarray(0, bytesRead).toString('utf-8');
+  const firstNl = text.indexOf('\n');
+  return firstNl === -1 ? '' : text.slice(firstNl + 1);
+}
+
 export function collectCheckTimings(commonDir, sinceMs, now = Date.now()) {
   const file = path.join(commonDir, 'plate-check-steps.jsonl');
   if (!existsSync(file)) return null;
   const since24h = now - 86_400_000;
   const byStep = new Map();
   const byStep24h = new Map();
-  for (const line of readFileSync(file, 'utf-8').split('\n')) {
+  for (const line of readTailUtf8(file).split('\n')) {
     if (!line.trim()) continue;
     let row;
     try {
@@ -515,11 +532,12 @@ function collectLocalCiEvents(commonDir, sinceMs) {
   const file = path.join(commonDir, 'plate-local-ci/events.jsonl');
   if (!existsSync(file)) return null;
   const counts = {};
+  const redTips = new Set();
   let redStart = null;
   let redMinutes = 0;
   let redStretchesOver30m = 0;
   let maxRedStretchMin = 0;
-  for (const line of readFileSync(file, 'utf-8').split('\n')) {
+  for (const line of readTailUtf8(file).split('\n')) {
     if (!line.trim()) continue;
     let r;
     try { r = JSON.parse(line); } catch { continue; }
@@ -528,6 +546,8 @@ function collectLocalCiEvents(commonDir, sinceMs) {
     const kind = r.kind ?? r.event ?? r.type ?? 'unknown';
     counts[kind] = (counts[kind] ?? 0) + 1;
     if (kind === 'red') {
+      const tip = r.tip ?? r.sha ?? r.head ?? r.commit;
+      if (tip) redTips.add(String(tip));
       if (redStart === null) redStart = ts;
     } else if (kind === 'green' && redStart !== null) {
       const mins = Math.round((ts - redStart) / 60_000);
@@ -537,7 +557,7 @@ function collectLocalCiEvents(commonDir, sinceMs) {
       redStart = null;
     }
   }
-  return { counts, maxRedStretchMin, redMinutes, redStretchesOver30m };
+  return { counts, distinctRedTips: redTips.size, maxRedStretchMin, redMinutes, redStretchesOver30m };
 }
 
 function summarizeAutomatedThreads(threads, sinceMs) {

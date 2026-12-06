@@ -5,7 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { claudeSessionRun, effectiveModelsSheet, invocationRun, pluginLag } from '../assets/pstack/lead.mjs';
+import { claudeSessionRun, effectiveModelsSheet, invocationRun, isBannedLeadModel, pluginLag } from '../assets/pstack/lead.mjs';
+
+test('isBannedLeadModel blocks gemini-4-hydrogen and allows neon/opus/sol', () => {
+  assert.equal(isBannedLeadModel('gemini-4-hydrogen'), true);
+  assert.equal(isBannedLeadModel('GEMINI-4-HYDROGEN'), true);
+  assert.equal(isBannedLeadModel('gemini-4-neon'), false);
+  assert.equal(isBannedLeadModel('claude-fable-5-2'), false);
+  assert.equal(isBannedLeadModel('gpt-6.2-sol'), false);
+});
 
 const LEAD = fileURLToPath(new URL('../assets/pstack/lead.mjs', import.meta.url));
 const identity = { runtime: 'codex', thread: 'child', session: 'parent', invocation: 'exec-12345678-1234-1234-1234-123456789abc' };

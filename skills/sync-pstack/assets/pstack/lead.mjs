@@ -301,18 +301,15 @@ function agyLead(env = process.env) {
 }
 
 function t3Lead(env = process.env) {
-  const nodeBin = env.T3_ACP_MCP_NODE;
-  if (!nodeBin) return null;
+  if (!env.T3_ACP_MCP_NODE) return null;
   const args = [...(env.T3_ACP_MCP_ENTRYPOINT ? [env.T3_ACP_MCP_ENTRYPOINT] : []), 'acp-mcp-call', 'orchestrator_capabilities', '{}'];
-  const result = spawnSync(nodeBin, args, { encoding: 'utf8', env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 10_000 });
+  const result = spawnSync(env.T3_ACP_MCP_NODE, args, { encoding: 'utf8', env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 10_000 });
   if (result.status !== 0) return { miss: `T3 orchestrator_capabilities failed: ${(result.stderr || result.stdout).trim().split('\n').at(-1)}` };
   const payload = parse(result.stdout)?.structuredContent;
   const model = payload?.inheritedModel;
-  const options = Array.isArray(payload?.inheritedOptions) ? payload.inheritedOptions : [];
-  const effort = options.find((opt) => ['thought_level', 'effort', 'reasoningEffort'].includes(opt?.id))?.value;
+  const effort = (Array.isArray(payload?.inheritedOptions) ? payload.inheritedOptions : []).find((opt) => ['thought_level', 'effort', 'reasoningEffort'].includes(opt?.id))?.value;
   if (!model || !effort) return { miss: 'T3 orchestrator_capabilities returned no model or effort' };
-  const provider = payload?.inheritedProviderInstanceId;
-  const runtime = provider === 'claudeAgent' ? 'claude' : provider === 'codex' ? 'codex' : 'agy';
+  const runtime = payload?.inheritedProviderInstanceId === 'claudeAgent' ? 'claude' : payload?.inheritedProviderInstanceId === 'codex' ? 'codex' : 'agy';
   const transcript = runtime === 'agy' ? agyTranscript(env) : runtime === 'claude' && ID.test(env.CLAUDE_CODE_SESSION_ID ?? '') ? claudeTranscript(env.CLAUDE_CODE_SESSION_ID) : null;
   return { run: { runtime, model, effort, transcript } };
 }
@@ -329,14 +326,16 @@ export function findLead() {
       const files = ID.test(identity.thread ?? '') ? filesUnder(join(codexHome(), 'sessions'), 3).filter((file) => file.endsWith(`-${identity.thread}.jsonl`)) : [];
       return invocationRun(identity, files.map((transcript) => ({ transcript, text: readFileSync(transcript, 'utf8') })));
     }
-    if (process.env.T3_ACP_MCP_NODE && (process.env.T3CODE_THREAD_ID || process.env.ANTIGRAVITY_CONVERSATION_ID)) return t3Lead(process.env);
+    if (process.env.T3_ACP_MCP_NODE && (process.env.T3CODE_THREAD_ID || process.env.ANTIGRAVITY_CONVERSATION_ID)) {
+      const t3 = t3Lead(process.env);
+      const fb = !t3?.run && (runtime === 'agy' || process.env.ANTIGRAVITY_CONVERSATION_ID) ? agyLead(process.env) : null;
+      return fb?.run ? fb : t3;
+    }
     if (runtime === 'agy') return agyLead(process.env);
     return { miss: 'no claude, codex or T3/agy runtime is an ancestor of this command' };
-  } catch (error) {
-    return { miss: error.message };
-  }
+  } catch (error) { return { miss: error.message }; }
 }
-
+export const isBannedLeadModel = (model) => /^gemini-4-hydrogen$/iu.test(String(model ?? '').trim());
 export const leadLabel = (run) => `${run.model} @${run.effort}`;
 
 const PSTACK = 'pstack@pstack-claude';

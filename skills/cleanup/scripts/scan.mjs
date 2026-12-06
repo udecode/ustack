@@ -1429,7 +1429,31 @@ function render({ items, removed, expired }) {
   return lines.join('\n');
 }
 
+const USAGE = `Usage: node scan.mjs [--repo <checkout> | --repos <folder>] [--sessions <file>] [--json] [--no-sizes] [--delete [--clean-landed-only]]
+       node scan.mjs --drain [--interval-hours <n>] [--repo <checkout>]
+       node scan.mjs --brief [--auto] [--hook] [--repo <checkout>]
+       node scan.mjs --landed [<worktree>]
+       node scan.mjs [--repo <checkout>] --remove <worktree>...`;
+
+const VALUE_FLAGS = new Set(['--repo', '--repos', '--sessions', '--interval-hours']);
+const BOOL_FLAGS = new Set(['--json', '--no-sizes', '--delete', '--clean-landed-only', '--drain', '--brief', '--auto', '--hook', '--landed', '--remove']);
+
 function main(argv) {
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(USAGE);
+    return 0;
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith('-')) continue;
+    if (VALUE_FLAGS.has(arg)) {
+      i += 1;
+      continue;
+    }
+    if (BOOL_FLAGS.has(arg)) continue;
+    console.error(`scan.mjs: unknown flag: ${arg}\n${USAGE}`);
+    return 2;
+  }
   const value = (flag) => {
     const at = argv.indexOf(flag);
     return at === -1 ? undefined : argv[at + 1];

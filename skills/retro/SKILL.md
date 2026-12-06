@@ -36,7 +36,7 @@ Inspect telemetry, 14d `git log --stat` heat, owner corrections, and past lanes 
 
 ## Stage 1: Parallel Read-Only Fact Miners
 
-Launch chosen lanes in parallel via `delegate_task` (`gemini-4-hydrogen @medium`, `role: "research"`). Every miner brief must state: **"Return raw verified facts, exact counts, file paths, and command outputs ONLY. Do NOT judge or propose cuts."**
+Launch chosen lanes via `delegate_task` (`gemini-4-hydrogen @medium`, `role: "research"`). Brief: **"Return raw counts, file paths, and the exact command that produced each fact ONLY. Never judge or propose cuts."**
 
 ## Stage 2: Cross-Model Judgment, Skepticism & Retro Self-Audit
 
@@ -58,7 +58,7 @@ Lead (`Neon @xhigh`) + cross-model skeptic (`claude-fable-5-2 @high` or `gpt-6.2
 
 ## Stage 4: Execute, Record, and Loop Until Convergence
 
-1. Execute and verify picked cuts (`Neon @medium` trivial, `Neon @high` default/worktrees), then land them.
+1. Execute picked cuts (`Neon @medium` trivial, `Neon @high` default/worktrees), always removing readers/producers before deleting data, then land.
 2. Record snapshot and cut statuses (`executed|deferred|dropped`) to `<git-common-dir>/retro-history.jsonl`:
 
 ```sh

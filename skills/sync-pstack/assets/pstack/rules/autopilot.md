@@ -7,7 +7,7 @@ This file says which calls the lead makes on its own, which stops wait on the ow
   - **Hard stops.** Stop under `## Open questions` only for: a production deploy or release, pushing `main`, force-pushing a shared branch, deleting non-run data (excluding safe items `cleanup` handles), a missing product sign-in needed during exploration, or a configured models-sheet model that cannot run (except seats `panel.md` skips).
 <!-- section long-runs -->
 <!-- section plans -->
-  - **Third plan stop.** Also stop before starting a third plan on one topic, as `long-runs.md` says.
+  - **Third plan stop.** Also stop before starting a third plan on one topic, as `pages.md` says.
 <!-- end -->
 <!-- end -->
   - **Not stops.** Drafted external messages (held per `messages.md`), pending external gates (staging, quota reset, running seats), and owner status questions are not stops; keep doing ready work or schedule a wakeup. Prototypes, arenas, and `architect` pick a winner and continue unless the request is plan-only, prototype-only, or carries "stop at plan", "stop at design", or "stop before ship".

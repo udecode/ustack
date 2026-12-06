@@ -75,10 +75,11 @@ test('apply inserts one block, removes retired helpers, stays idempotent, and ch
   for (const retired of ['freeze.mjs', 'plan-page.mjs', 'decisions-check.mjs', 'plan-open.mjs']) {
     assert.equal(existsSync(join(root, '.agents/pstack', retired)), false, `${retired} removed`);
   }
-  assert.equal(existsSync(join(root, '.agents/pstack/rules/long-runs.md')), false, 'skipped rule omitted');
-  const trails = read(root, '.agents/pstack/rules/trails.md');
-  assert.match(trails, /notes\/plans\/<date>-<slug>\.md/);
-  assert.doesNotMatch(trails, /\{\{|<!--/);
+  assert.equal(existsSync(join(root, '.agents/pstack/rules/long-runs.md')), false, 'collapsed rule omitted');
+  const pages = read(root, '.agents/pstack/rules/pages.md');
+  assert.match(pages, /notes\/plans\/<YYYY-MM-DD>-<slug>\.md/);
+  assert.doesNotMatch(pages, /Long runs and multi-step builds/);
+  assert.doesNotMatch(pages, /\{\{|<!--/);
 
   assert.match(cli('apply', root).stdout, /in sync/);
   assert.equal(cli('check', root).status, 0);
@@ -139,7 +140,7 @@ test('switching delivery to trunk and back swaps shared-checkout files for landi
   const pstack = (name) => join(root, '.agents/pstack', name);
   const sharedCheckout = ['codex-build.md', 'rules/close.md', 'rules/codex.md'];
   const landing = ['guard.mjs', 'land.mjs', 'review.mjs', 'setup.mjs', 'rules/land.md'];
-  const everywhere = ['cross.mjs', 'lead.mjs', 'proof.mjs', 'status.mjs', 'checkout.mjs', 'rules/autopilot.md', 'rules/git.md', 'rules/panel.md', 'rules/pages.md', 'rules/title.md', 'rules/trails.md', 'rules/long-runs.md'];
+  const everywhere = ['cross.mjs', 'lead.mjs', 'proof.mjs', 'status.mjs', 'checkout.mjs', 'rules/autopilot.md', 'rules/git.md', 'rules/panel.md', 'rules/pages.md', 'rules/title.md'];
   const deliver = (delivery) => {
     writeFileSync(join(root, '.agents/pstack.json'), `${JSON.stringify({ ...readJson(root, '.agents/pstack.json'), delivery }, null, 2)}\n`);
     const res = cli('apply', root);

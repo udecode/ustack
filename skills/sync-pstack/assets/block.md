@@ -134,10 +134,10 @@
 <!-- # overrides poteto-mode/playbooks/autopilot-full.md "write the full program objective into `notes.md` in the program's store under `~/.claude/orchestrate/<slug>/`" -->
 <!-- # overrides poteto-mode/playbooks/autopilot-full.md "the objective in the store's `notes.md`" -->
 <!-- # overrides poteto-mode/playbooks/autopilot-full.md "start a decision trail in the program's store under `~/.claude/orchestrate/<slug>/`" -->
-- **Plans and trails.** Read `.agents/pstack/rules/trails.md` before drafting/writing a plan or decision-log row.
 <!-- # overrides poteto-mode/playbooks/multi-phase-plan.md "Hand back the plan path and stop." -->
 <!-- # overrides poteto-mode/playbooks/multi-phase-plan.md "Write the plan file. Open with what changes" -->
-- **Plans and hand-backs.** Read `.agents/pstack/rules/pages.md` before drafting/changing a plan or sending a playbook hand-back reply.
+<!-- # overrides poteto-mode/playbooks/pause-safely.md "Commit uncommitted edits as one clear `wip:` commit on the current branch so nothing is lost." -->
+- **Plans, runs and hand-backs.** Plans and decision logs default to the git-ignored run directory (`{{plans}}/artifacts/<slug>/`); commit a dated plan only for `api-plan` reviews or an explicit owner ask. Read `.agents/pstack/rules/pages.md` before planning, multi-slice builds, compaction resume, or playbook hand-backs.
 <!-- # overrides poteto-mode/playbooks/prototype.md "let the user pick directions before building" -->
 <!-- # overrides poteto-mode/playbooks/worktree-cleanup.md "`wip`, `hidden`, `autostash`, `untracked`, `ignored`, `reflog`, locked, and in-use pause" -->
 <!-- # overrides poteto-mode/SKILL.md "Fall back to the role's line or default, then the calling skill's fallback, then the closest valid slug of the same family, then omit `model`." -->
@@ -160,8 +160,6 @@
 - **Fast.** "fast" runs the request on the main lane with no subagents or seats; read `.agents/pstack/rules/fast.md` before running that way.
 <!-- end -->
 <!-- section long-runs -->
-<!-- # overrides poteto-mode/playbooks/pause-safely.md "Commit uncommitted edits as one clear `wip:` commit on the current branch so nothing is lost." -->
-- **Long runs.** Read `.agents/pstack/rules/long-runs.md` before a multi-slice build after "go", `/loop`, `/goal`, a pause/resume, and after every compaction.
 <!-- end -->
 <!-- # adds -->
 - **Time budget.** No command/proof exceeds one hour (except stress runs) and nothing waits for host load to drop; read `.agents/pstack/rules/time.md` before long runs or after a load-induced gate failure.
@@ -169,7 +167,7 @@
 <!-- # overrides show-me-your-work/SKILL.md "spawn a subagent on a model from another family" -->
 <!-- # overrides show-me-your-work/SKILL.md "Every reply for a run that produced a trail ends with" -->
 <!-- # overrides poteto-mode/SKILL.md "keep an uncommitted `todo.md` Markdown checklist in the work dir, next to the decision trail" -->
-- **Todo list and close.** Keep `<slug>.todo.md` with one quoted todo per explicit user ask, standing preference, and triggered gate; reread all user messages before every final reply and finish or skip with a reason.
+- **Todo list and close.** Reread all user messages before every final reply and finish or skip every ask with a reason (no committed `.todo.md` file).
 <!-- if delivery!=trunk -->
   Read `.agents/pstack/rules/close.md` before closing planned/unattended work or briefing/waiting on subagents.
 <!-- end -->
