@@ -72,7 +72,8 @@ export function collectImpossibleList(targetRoot) {
 
 export function snapshotMetrics(report) {
   const slowest = report.stepTimings?.slowest?.[0] ?? null;
-  const events = report.scanners?.checkAudit?.events ?? null;
+  const heaviest = report.stepTimings?.last24h?.heaviest?.[0] ?? report.stepTimings?.heaviest?.[0] ?? null;
+  const events = report.queue?.localCiEvents?.counts ?? report.scanners?.checkAudit?.events ?? null;
   const ch = report.codeHealth?.signals ?? {};
   return {
     commits: report.git?.total ?? 0,
@@ -80,10 +81,13 @@ export function snapshotMetrics(report) {
     deleteToAddPct: ch.deleteToAddPct ?? null,
     demoCount: ch.demoCount ?? null,
     distTotalMb: ch.distTotalMb ?? null,
+    executedStepHours24h: report.stepTimings?.last24h?.executedHours ?? null,
     feat: report.git?.types?.feat ?? 0,
     fix: report.git?.types?.fix ?? 0,
     fixToRefactorRatio: ch.fixToRefactorRatio ?? null,
     giantTotalCount: ch.giantTotalCount ?? null,
+    heaviestStep24h: heaviest?.step ?? null,
+    heaviestStepSec24h: heaviest?.totalSec ?? null,
     impossibleDueRerun: report.impossible?.dueRerun?.length ?? 0,
     impossibleOpen: report.impossible?.openCount ?? 0,
     knipTotal: ch.knipTotal ?? null,
@@ -161,12 +165,75 @@ export function summarizeRetroHistory(currentMetrics, history) {
     else if (cut.status === 'dropped') priorCuts.dropped.push(cut);
   }
 
+  const priorLanes = [];
+  const seenLanes = new Set();
+  for (const run of [...history].reverse()) {
+    for (const lane of Array.isArray(run.lanes) ? run.lanes : []) {
+      const key = String(lane ?? '').trim();
+      if (!key || seenLanes.has(key)) continue;
+      seenLanes.add(key);
+      priorLanes.push({ at: run.at ?? null, lane: key });
+    }
+  }
+
   return {
     deltas,
     lastRunAt: last.at ?? null,
     priorCuts,
+    priorLanes,
     priorRuns: history.length,
   };
+}
+
+const VALID_CUT_STATUSES = new Set(['deferred', 'dropped', 'executed']);
+
+export function parseCutsArg(cutsJson) {
+  if (cutsJson == null || cutsJson === '') return [];
+  let parsed;
+  try {
+    parsed = typeof cutsJson === 'string' ? JSON.parse(cutsJson) : cutsJson;
+  } catch (error) {
+    throw new Error(`Invalid --cuts JSON: ${error.message}`);
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('Invalid --cuts value: expected a JSON array of cut objects.');
+  }
+  for (const [index, cut] of parsed.entries()) {
+    if (!cut || typeof cut !== 'object' || Array.isArray(cut)) {
+      throw new Error(`Invalid --cuts[${index}]: expected an object.`);
+    }
+    if (!cut.id || typeof cut.id !== 'string') {
+      throw new Error(`Invalid --cuts[${index}]: missing string "id".`);
+    }
+    if (!VALID_CUT_STATUSES.has(cut.status)) {
+      throw new Error(
+        `Invalid --cuts[${index}].status (${JSON.stringify(cut.status)}): expected executed|deferred|dropped.`
+      );
+    }
+  }
+  return parsed;
+}
+
+export function parseLanesArg(lanesArg) {
+  if (lanesArg == null || lanesArg === '') return [];
+  if (Array.isArray(lanesArg)) {
+    return lanesArg.map((v) => String(v ?? '').trim()).filter(Boolean);
+  }
+  const raw = String(lanesArg).trim();
+  if (!raw) return [];
+  if (raw.startsWith('[')) {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(`Invalid --lanes JSON: ${error.message}`);
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error('Invalid --lanes value: expected a JSON array or comma-separated list.');
+    }
+    return parsed.map((v) => String(v ?? '').trim()).filter(Boolean);
+  }
+  return raw.split(',').map((v) => v.trim()).filter(Boolean);
 }
 
 export function appendRetroHistory(commonDir, entry) {
@@ -176,20 +243,14 @@ export function appendRetroHistory(commonDir, entry) {
   return file;
 }
 
-export function recordRetroRun(commonDir, report, cutsJson) {
-  let cuts = [];
-  if (cutsJson) {
-    try {
-      const parsed = JSON.parse(cutsJson);
-      if (Array.isArray(parsed)) cuts = parsed;
-    } catch {
-      cuts = [];
-    }
-  }
+export function recordRetroRun(commonDir, report, cutsJson, lanesArg = null) {
+  const cuts = parseCutsArg(cutsJson);
+  const lanes = parseLanesArg(lanesArg);
   return appendRetroHistory(commonDir, {
     at: report.collectedAt,
     cuts,
     days: report.days,
+    ...(lanes.length ? { lanes } : {}),
     metrics: snapshotMetrics(report),
   });
 }

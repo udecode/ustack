@@ -62,7 +62,7 @@ Lead (`Neon @xhigh`) + cross-model skeptic (`claude-fable-5-2 @high` or `gpt-6.2
 2. Record snapshot and cut statuses (`executed|deferred|dropped`) to `<git-common-dir>/retro-history.jsonl`:
 
 ```sh
-node <skill>/scripts/collect.mjs <target> --days <n> --no-scanners --record --cuts '[{"id":"<slug>","title":"<short title>","status":"executed|deferred|dropped","commit":"<sha>","reason":"<why>"}]'
+node <skill>/scripts/collect.mjs <target> --days <n> --no-scanners --record --lanes '<lane1,lane2,...>' --cuts '[{"id":"<slug>","title":"<short title>","status":"executed|deferred|dropped","commit":"<sha>","reason":"<why>"}]'
 ```
 
 3. **Post-fix convergence loop:** Once approved cuts land, re-run Stages 0 to 2 automatically with fresh unmeasured lanes until ANY stop holds:

@@ -12,9 +12,16 @@ import {
   collectOwnerPrompts,
   collectRetro,
   extractPromptsFromJsonl,
+  summarizeAutomatedPrompts,
   summarizeGitLog,
 } from './collect.mjs';
-import { appendRetroHistory, collectImpossibleList } from './history.mjs';
+import {
+  appendRetroHistory,
+  collectImpossibleList,
+  parseCutsArg,
+  parseLanesArg,
+  recordRetroRun,
+} from './history.mjs';
 
 test('cleanUserText and classifyPrompt strip wrappers and separate corrections, approvals, and automated prompts', () => {
   const wrapped = `<USER_REQUEST>
@@ -323,4 +330,80 @@ test('automatedPrompts separates T3 auto-resumes and automated briefs from human
   const auto = all.filter((e) => e.kind === 'automated');
   assert.equal(auto.length, 3);
   assert.equal(classifyPrompt('Continue where you left off. Your last turn was cut short'), 'automated');
+});
+
+test('parseCutsArg and recordRetroRun fail fast on malformed cuts and persist lane ids', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'retro-record-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+
+  assert.throws(() => parseCutsArg('{bad json'), /Invalid --cuts JSON/);
+  assert.throws(() => parseCutsArg('{}'), /expected a JSON array/);
+  assert.throws(() => parseCutsArg('[{"id":"a","status":"bogus"}]'), /expected executed\|deferred\|dropped/);
+  assert.deepEqual(parseLanesArg('build,buyer,ops'), ['build', 'buyer', 'ops']);
+  assert.deepEqual(parseLanesArg('["build","ops"]'), ['build', 'ops']);
+
+  const report = {
+    collectedAt: '2026-12-06T22:00:00.000Z',
+    days: 7,
+    git: { reverts: 0, total: 10, types: { feat: 4, fix: 6 }, worktreeCount: 2 },
+    queue: { localCiEvents: { counts: { flake: 1, green: 5, red: 2 } } },
+    stepTimings: {
+      last24h: {
+        executedHours: 4.5,
+        heaviest: [{ step: 'www', totalSec: 9000 }],
+      },
+      slowest: [{ avgSec: 120, step: 'www' }],
+    },
+  };
+  const file = recordRetroRun(
+    dir,
+    report,
+    JSON.stringify([{ commit: 'abc123', id: 'cut-a', status: 'executed', title: 'Cut A' }]),
+    ['buyer-funnel', 'build-compute']
+  );
+  const saved = JSON.parse(execFileSync('tail', ['-n', '1', file], { encoding: 'utf-8' }));
+  assert.equal(saved.cuts.length, 1);
+  assert.deepEqual(saved.lanes, ['buyer-funnel', 'build-compute']);
+  assert.equal(saved.metrics.localCiReds, 2);
+  assert.equal(saved.metrics.heaviestStep24h, 'www');
+  assert.equal(saved.metrics.executedStepHours24h, 4.5);
+});
+
+test('collectCheckTimings excludes covered cache hits, ranks heaviest by totalSec, splits run modes, and filters transport prompts', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'retro-steps-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const now = Date.now();
+  const iso = new Date(now - 60_000).toISOString();
+  writeFileSync(
+    path.join(dir, 'plate-check-steps.jsonl'),
+    [
+      JSON.stringify({ at: iso, covered: 'passed 2m ago', landing: true, step: 'www' }),
+      JSON.stringify({ at: iso, exit: 0, landing: true, seconds: 100, step: 'www' }),
+      JSON.stringify({ at: iso, exit: 0, landing: true, seconds: 120, step: 'www' }),
+      JSON.stringify({ at: iso, exit: 1, landing: false, run: '2026-12-06-ci', seconds: 20, step: 'core-audits', worktree: 'local-ci' }),
+      JSON.stringify({ at: iso, exit: 0, landing: false, run: '2026-12-06-ci', seconds: 20, step: 'core-audits', worktree: 'local-ci' }),
+    ].join('\n') + '\n'
+  );
+  const timings = collectCheckTimings(dir, now - 86_400_000, now);
+  assert.equal(timings.covered, 1);
+  assert.equal(timings.runs, 4);
+  assert.equal(timings.truncated, false);
+  assert.equal(timings.heaviest[0].step, 'www');
+  assert.equal(timings.heaviest[0].avgSec, 110);
+  assert.equal(timings.heaviest[0].totalSec, 220);
+  assert.equal(timings.heaviest[0].landRuns, 2);
+  assert.equal(timings.mostFailing[0].step, 'core-audits');
+  assert.equal(timings.mostFailing[0].failRatePct, 50);
+  assert.equal(timings.mostFailing[0].localCiFails, 1);
+  assert.equal(timings.byMode.land.runs, 2);
+  assert.equal(timings.byMode.localCi.runs, 2);
+
+  const prompts = summarizeAutomatedPrompts([
+    { at: iso, source: 'a', text: '[T3 Code: agent] SLOT_FREE [card]' },
+    { at: iso, source: 'a', text: 'Delegated task node:delegated-task:123 finished' },
+    { at: iso, source: 'b', text: 'FRICTION [tooling]: broken check' },
+  ]);
+  assert.equal(prompts.transportTotal, 2);
+  assert.equal(prompts.byTemplate.length, 1);
+  assert.equal(prompts.byTemplate[0].key, 'operator:friction(tooling)');
 });

@@ -338,10 +338,23 @@ const listRecentTranscripts = (home, sinceMs) => {
   return files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_SCAN_FILES);
 };
 
+const TRANSPORT_PROMPT_KEYS = new Set([
+  'inbox:update',
+  'operator:slot-free',
+  't3:delegated-task-result',
+]);
+
 export function summarizeAutomatedPrompts(entries) {
   const clusters = new Map();
+  let transportTotal = 0;
+  const transportByKey = {};
   for (const e of entries) {
     const key = automatedPromptKey(e.text);
+    if (TRANSPORT_PROMPT_KEYS.has(key)) {
+      transportTotal += 1;
+      transportByKey[key] = (transportByKey[key] ?? 0) + 1;
+      continue;
+    }
     const cur = clusters.get(key) ?? { count: 0, key, lastAt: null, sample: e.text.slice(0, 140), sources: new Set() };
     cur.count += 1;
     if (e.source) cur.sources.add(e.source);
@@ -355,6 +368,8 @@ export function summarizeAutomatedPrompts(entries) {
     byTemplate: byTemplate.slice(0, 12),
     repeats: byTemplate.filter((c) => c.count >= 2).slice(0, 10),
     total: entries.length,
+    transportByKey,
+    transportTotal,
     uniqueTemplates: clusters.size,
   };
 }
@@ -451,39 +466,108 @@ function collectGitYield(repoRoot, days) {
   };
 }
 
-function recordStepTiming(byStep, row) {
+const CHECK_STEPS_MAX_BYTES = 16 * 1024 * 1024;
+
+function stepRunMode(row) {
+  if (row.worktree === 'local-ci' || row.run) return 'localCi';
+  if (row.landing === true) return 'land';
+  return 'dev';
+}
+
+function recordStepTiming(bucket, row) {
   const step = row.step ?? 'unknown';
-  const cur = byStep.get(step) ?? { fails: 0, maxSec: 0, runs: 0, totalSec: 0 };
+  const mode = stepRunMode(row);
+  const cur = bucket.byStep.get(step) ?? {
+    byMode: { dev: { fails: 0, runs: 0, totalSec: 0 }, land: { fails: 0, runs: 0, totalSec: 0 }, localCi: { fails: 0, runs: 0, totalSec: 0 } },
+    covered: 0,
+    fails: 0,
+    maxSec: 0,
+    runs: 0,
+    totalSec: 0,
+  };
+  if (row.covered) {
+    cur.covered += 1;
+    bucket.covered += 1;
+    bucket.byStep.set(step, cur);
+    return;
+  }
   const sec = Number(row.seconds ?? 0) || 0;
+  const failed = Number(row.exit ?? 0) !== 0;
   cur.runs += 1;
   cur.totalSec += sec;
   if (sec > cur.maxSec) cur.maxSec = sec;
-  if (Number(row.exit ?? 0) !== 0) cur.fails += 1;
-  byStep.set(step, cur);
+  if (failed) cur.fails += 1;
+  const m = cur.byMode[mode];
+  m.runs += 1;
+  m.totalSec += sec;
+  if (failed) m.fails += 1;
+  bucket.totalSec += sec;
+  bucket.byMode[mode].runs += 1;
+  bucket.byMode[mode].totalSec += sec;
+  if (failed) bucket.byMode[mode].fails += 1;
+  bucket.byStep.set(step, cur);
 }
 
-function summarizeStepTimings(byStep) {
-  let runs = 0;
-  const rows = [...byStep.entries()].map(([step, s]) => {
-    runs += s.runs;
-    return {
-      avgSec: Math.round((s.totalSec / s.runs) * 10) / 10,
-      fails: s.fails,
-      maxSec: Math.round(s.maxSec * 10) / 10,
-      runs: s.runs,
-      step,
-    };
-  });
+function makeTimingBucket() {
   return {
-    mostFailing: rows.filter((r) => r.fails > 0).sort((a, b) => b.fails - a.fails).slice(0, 8),
-    runs,
-    slowest: [...rows].sort((a, b) => b.avgSec - a.avgSec).slice(0, 8),
+    byMode: {
+      dev: { fails: 0, runs: 0, totalSec: 0 },
+      land: { fails: 0, runs: 0, totalSec: 0 },
+      localCi: { fails: 0, runs: 0, totalSec: 0 },
+    },
+    byStep: new Map(),
+    covered: 0,
+    totalSec: 0,
   };
 }
 
-function readTailUtf8(file, maxBytes = 4 * 1024 * 1024) {
+function summarizeStepTimings(bucket) {
+  let runs = 0;
+  const rows = [];
+  for (const [step, s] of bucket.byStep.entries()) {
+    if (s.runs === 0) continue;
+    runs += s.runs;
+    rows.push({
+      avgSec: Math.round((s.totalSec / s.runs) * 10) / 10,
+      covered: s.covered,
+      failRatePct: Math.round((s.fails / s.runs) * 1000) / 10,
+      fails: s.fails,
+      landRuns: s.byMode.land.runs,
+      landSec: Math.round(s.byMode.land.totalSec),
+      localCiFails: s.byMode.localCi.fails,
+      localCiRuns: s.byMode.localCi.runs,
+      maxSec: Math.round(s.maxSec * 10) / 10,
+      runs: s.runs,
+      step,
+      totalSec: Math.round(s.totalSec),
+    });
+  }
+  const byMode = Object.fromEntries(
+    Object.entries(bucket.byMode).map(([k, v]) => [
+      k,
+      { fails: v.fails, hours: Math.round((v.totalSec / 3600) * 100) / 100, runs: v.runs, totalSec: Math.round(v.totalSec) },
+    ])
+  );
+  return {
+    byMode,
+    covered: bucket.covered,
+    executedHours: Math.round((bucket.totalSec / 3600) * 100) / 100,
+    heaviest: [...rows].sort((a, b) => b.totalSec - a.totalSec).slice(0, 8),
+    mostFailing: rows
+      .filter((r) => r.fails > 0)
+      .sort((a, b) => b.fails - a.fails || b.failRatePct - a.failRatePct)
+      .slice(0, 8),
+    runs,
+    slowest: [...rows].sort((a, b) => b.avgSec - a.avgSec).slice(0, 8),
+    totalSec: Math.round(bucket.totalSec),
+  };
+}
+
+function readTailInfo(file, maxBytes = 4 * 1024 * 1024) {
   const st = statSync(file);
-  if (st.size <= maxBytes) return readFileSync(file, 'utf-8');
+  if (st.size <= maxBytes) {
+    return { sizeBytes: st.size, text: readFileSync(file, 'utf-8'), truncated: false };
+  }
   const start = st.size - maxBytes;
   const buf = Buffer.allocUnsafe(maxBytes);
   const fd = openSync(file, 'r');
@@ -495,16 +579,27 @@ function readTailUtf8(file, maxBytes = 4 * 1024 * 1024) {
   }
   const text = buf.subarray(0, bytesRead).toString('utf-8');
   const firstNl = text.indexOf('\n');
-  return firstNl === -1 ? '' : text.slice(firstNl + 1);
+  return {
+    sizeBytes: st.size,
+    text: firstNl === -1 ? '' : text.slice(firstNl + 1),
+    truncated: true,
+  };
+}
+
+function readTailUtf8(file, maxBytes = 4 * 1024 * 1024) {
+  return readTailInfo(file, maxBytes).text;
 }
 
 export function collectCheckTimings(commonDir, sinceMs, now = Date.now()) {
   const file = path.join(commonDir, 'plate-check-steps.jsonl');
   if (!existsSync(file)) return null;
   const since24h = now - 86_400_000;
-  const byStep = new Map();
-  const byStep24h = new Map();
-  for (const line of readTailUtf8(file).split('\n')) {
+  const fullBucket = makeTimingBucket();
+  const last24hBucket = makeTimingBucket();
+  const tail = readTailInfo(file, CHECK_STEPS_MAX_BYTES);
+  let oldestMs = Number.POSITIVE_INFINITY;
+  let newestMs = Number.NEGATIVE_INFINITY;
+  for (const line of tail.text.split('\n')) {
     if (!line.trim()) continue;
     let row;
     try {
@@ -513,18 +608,36 @@ export function collectCheckTimings(commonDir, sinceMs, now = Date.now()) {
       continue;
     }
     const ts = Date.parse(row.at ?? '');
-    if (Number.isFinite(ts) && ts < sinceMs) continue;
-    recordStepTiming(byStep, row);
+    if (Number.isFinite(ts)) {
+      if (ts < oldestMs) oldestMs = ts;
+      if (ts > newestMs) newestMs = ts;
+      if (ts < sinceMs) continue;
+    }
+    recordStepTiming(fullBucket, row);
     if (Number.isFinite(ts) && ts >= since24h) {
-      recordStepTiming(byStep24h, row);
+      recordStepTiming(last24hBucket, row);
     }
   }
-  const full = summarizeStepTimings(byStep);
+  const full = summarizeStepTimings(fullBucket);
+  const windowHours =
+    Number.isFinite(oldestMs) && Number.isFinite(newestMs) && newestMs >= oldestMs
+      ? Math.round(((newestMs - oldestMs) / 3_600_000) * 10) / 10
+      : null;
   return {
-    last24h: summarizeStepTimings(byStep24h),
+    byMode: full.byMode,
+    covered: full.covered,
+    executedHours: full.executedHours,
+    heaviest: full.heaviest,
+    last24h: summarizeStepTimings(last24hBucket),
     mostFailing: full.mostFailing,
+    newestAt: Number.isFinite(newestMs) ? new Date(newestMs).toISOString() : null,
+    oldestAt: Number.isFinite(oldestMs) ? new Date(oldestMs).toISOString() : null,
     runs: full.runs,
+    sizeBytes: tail.sizeBytes,
     slowest: full.slowest,
+    totalSec: full.totalSec,
+    truncated: tail.truncated,
+    windowHours,
   };
 }
 
@@ -846,15 +959,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   let target = '.';
   let days = DEFAULT_DAYS;
   let cutsJson = null;
+  let lanesArg = null;
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--days' && args[i + 1]) days = Math.max(1, Number(args[++i]) || DEFAULT_DAYS);
     else if (args[i] === '--cuts' && args[i + 1]) cutsJson = args[++i];
+    else if (args[i] === '--lanes' && args[i + 1]) lanesArg = args[++i];
     else if (!args[i].startsWith('-')) target = args[i];
   }
   const report = collectRetro(target, { days, includeScanners: !args.includes('--no-scanners') });
   if (args.includes('--record')) {
     const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: report.target, encoding: 'utf-8' }).trim();
-    report.recordedTo = recordRetroRun(commonDir, report, cutsJson);
+    report.recordedTo = recordRetroRun(commonDir, report, cutsJson, lanesArg);
   }
   console.log(JSON.stringify(report, null, 2));
 }
