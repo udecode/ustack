@@ -436,11 +436,18 @@ function ignoredWork(main, path, { listings = new Map(), root = null, byContent 
   return { unique, overflow: seen > IGNORED_LIMIT, newest, changed };
 }
 
-function findCaches(root, depth, worktrees) {
+export function findCaches(root, depth, worktrees) {
   const others = worktrees.map((entry) => entry.path).filter((path) => path !== root);
   const found = [];
   const walk = (dir, left) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return;
+      throw error;
+    }
+    for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const path = join(dir, entry.name);
       if (others.includes(path)) continue;
@@ -1047,7 +1054,15 @@ export function scan({ repo, sessions = [], sizes = true, now = Date.now(), work
   const context = contextFor(repo, main, sessions, now);
   const items = [];
   for (const entry of context.worktrees) {
-    const { cleanLanded, verdict: [verdict, reason] } = judgeWorktree(main, entry, context);
+    let cleanLanded = false;
+    let verdict;
+    let reason;
+    try {
+      ({ cleanLanded, verdict: [verdict, reason] } = judgeWorktree(main, entry, context));
+    } catch (error) {
+      if (error?.code === 'ENOENT' || !existsSync(entry.path)) continue;
+      throw error;
+    }
     items.push({ kind: 'worktree', path: entry.path, verdict, reason, cleanLanded, bytes: sizes && existsSync(entry.path) ? sizeOf(entry.path) : null, unlinked: unlinked(entry) });
   }
   if (worktreesOnly) return { main, items };
@@ -1183,8 +1198,21 @@ export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = fals
   let removedWorktrees = 0;
   for (const item of items.filter((each) => each.verdict === 'safe' && (!cleanLandedOnly || (each.kind === 'worktree' && each.cleanLanded)))) {
     if (item.kind === 'run') {
-      const facts = runFacts(item.path, contextFor(repo, main, sessions, Date.now(), { t3Threads: cachedT3, worktrees }), run);
-      const [verdict, reason, action] = classifyRun(facts) ?? ['keep', 'nothing left to remove'];
+      let facts;
+      let verdict;
+      let reason;
+      let action;
+      try {
+        facts = runFacts(item.path, contextFor(repo, main, sessions, Date.now(), { t3Threads: cachedT3, worktrees }), run);
+        [verdict, reason, action] = classifyRun(facts) ?? ['keep', 'nothing left to remove'];
+      } catch (error) {
+        const vanished = error?.code === 'ENOENT' || !existsSync(item.path);
+        Object.assign(item, {
+          verdict: vanished ? 'keep' : 'ask',
+          reason: vanished ? 'kept at removal: already vanished' : `recheck failed: ${String(error.message).split('\n')[0]}`,
+        });
+        continue;
+      }
       if (verdict !== 'safe') {
         Object.assign(item, { verdict, reason: `kept at removal: ${reason}` });
         continue;
@@ -1216,10 +1244,21 @@ export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = fals
     }
     item.bytes = sizes ? sizeOf(item.path) : null;
     const cached = { t3Threads: cachedT3, worktrees };
-    const [verdict, reason] =
-      item.kind === 'cache'
-        ? classifyCache(cacheFacts(item.path, Date.now(), item.inMain))
-        : rejudgeWorktree(repo, main, sessions, item.path, cached, { cleanLandedOnly });
+    let verdict;
+    let reason;
+    try {
+      [verdict, reason] =
+        item.kind === 'cache'
+          ? classifyCache(cacheFacts(item.path, Date.now(), item.inMain))
+          : rejudgeWorktree(repo, main, sessions, item.path, cached, { cleanLandedOnly });
+    } catch (error) {
+      const vanished = error?.code === 'ENOENT' || !existsSync(item.path);
+      Object.assign(item, {
+        verdict: vanished ? 'keep' : 'ask',
+        reason: vanished ? 'kept at removal: already vanished' : `recheck failed: ${String(error.message).split('\n')[0]}`,
+      });
+      continue;
+    }
     if (verdict !== 'safe') {
       Object.assign(item, { verdict, reason: `kept at removal: ${reason}` });
       continue;

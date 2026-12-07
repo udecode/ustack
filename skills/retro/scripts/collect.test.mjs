@@ -9,6 +9,7 @@ import {
   classifyPrompt,
   cleanUserText,
   collectCheckTimings,
+  collectCodeHealth,
   collectOwnerPrompts,
   collectRetro,
   extractPromptsFromJsonl,
@@ -426,4 +427,28 @@ test('collectCheckTimings computes sinceLastRetro window without pre-fix outlier
   assert.equal(timings.sinceLastRetro.runs, 2);
   assert.equal(timings.sinceLastRetro.sinceAt, '2026-12-07T00:00:00.000Z');
   assert.equal(timings.sinceLastRetro.heaviest[0].avgSec, 60);
+});
+
+test('collectCodeHealth preserves workflowHealth diagnostics from health-snapshot.mjs', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'retro-workflow-health-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const scriptDir = path.join(dir, 'tooling/scripts/ceo');
+  mkdirSync(scriptDir, { recursive: true });
+  writeFileSync(
+    path.join(scriptDir, 'health-snapshot.mjs'),
+    `console.log(JSON.stringify({
+      demos: { totalDemos: 10 },
+      signals: { workflowFailedRuns: 4, workflowStartupFailures: 0 },
+      workflowHealth: { failedRuns: 4, startupFailures: 0, failures: [{ name: 'CI', conclusion: 'failure' }] }
+    }));\n`
+  );
+
+  const health = collectCodeHealth(dir, 7);
+  assert.equal(health.source, 'health-snapshot');
+  assert.equal(health.signals.workflowFailedRuns, 4);
+  assert.deepEqual(health.workflowHealth, {
+    failedRuns: 4,
+    failures: [{ conclusion: 'failure', name: 'CI' }],
+    startupFailures: 0,
+  });
 });

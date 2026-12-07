@@ -873,7 +873,7 @@ function collectSiblingScanners(targetRoot) {
   return out;
 }
 
-function collectCodeHealth(targetRoot, days) {
+export function collectCodeHealth(targetRoot, days) {
   const plateHealth = path.join(targetRoot, 'tooling/scripts/ceo/health-snapshot.mjs');
   if (existsSync(plateHealth)) {
     const res = runCmd(process.execPath, [plateHealth, '--days', String(Math.max(days, 14)), '--json'], {
@@ -897,6 +897,7 @@ function collectCodeHealth(targetRoot, days) {
             rank: r.rank,
           })),
           templateGlueTop: (parsed.templateGlue ?? []).slice(0, 8),
+          workflowHealth: parsed.workflowHealth ?? null,
         };
       }
     }

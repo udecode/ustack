@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
-import { autoCleanup, brief, deleteSafe, drainCleanup, landed, removeLanded, scan } from './scan.mjs';
+import { autoCleanup, brief, deleteSafe, drainCleanup, findCaches, landed, removeLanded, scan } from './scan.mjs';
 
 Object.assign(process.env, { CODEX_HOME: mkdtempSync(join(tmpdir(), 'cleanup-codex-')), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 
@@ -851,4 +851,39 @@ INSERT INTO orchestration_v2_projection_runs VALUES ('r-1', 't-running', 1, 'run
   assert.equal(byPath[t3Settled]?.cleanLanded, true);
   assert.equal(byPath[t3Running]?.verdict, 'keep');
   assert.match(byPath[t3Running]?.reason ?? '', /running/);
+});
+
+test('findCaches ignores ENOENT and deleteSafe continues past a concurrent vanish without aborting the queue', () => {
+  const f = fixture();
+  const remote = join(f.root, 'remote.git');
+  git(f.root, 'init', '-q', '--bare', '-b', 'next', remote);
+  git(f.main, 'remote', 'add', 'origin', remote);
+  git(f.main, 'push', '-q', 'origin', 'next');
+  git(f.main, 'remote', 'set-head', 'origin', 'next');
+
+  assert.deepEqual(findCaches(join(f.root, 'vanished-worktree', 'config'), 2, []), []);
+
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-enoent-home-')));
+  const wtRoot = join(home, '.t3', 'worktrees', 'repo');
+  mkdirSync(wtRoot, { recursive: true });
+  const wtVanished = join(wtRoot, 't3-a-vanished');
+  const wtSurviving = join(wtRoot, 't3-b-surviving');
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/a-vanished', wtVanished);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/b-surviving', wtSurviving);
+
+  // Remove the first worktree directory directly (leaving git's worktree record intact) to simulate a concurrent delete.
+  rmSync(wtVanished, { force: true, recursive: true });
+
+  const threads = [
+    { archived: false, deleted: false, settled: true, title: 'Vanished', worktreePath: wtVanished },
+    { archived: false, deleted: false, settled: true, title: 'Surviving', worktreePath: wtSurviving },
+  ];
+  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-enoent-tmp-')));
+  const env = { ...process.env, CLEANUP_T3_THREADS_JSON: JSON.stringify(threads), HOME: home, TMPDIR: elsewhere };
+
+  const drainRun = spawnSync(process.execPath, [SCAN, '--repo', f.main, '--delete', '--clean-landed-only', '--json'], { encoding: 'utf8', env });
+  assert.equal(drainRun.status, 0, drainRun.stderr);
+  const drained = JSON.parse(drainRun.stdout).removed.map((item) => item.path);
+  assert.ok(drained.includes(wtSurviving), `expected surviving worktree to be drained, got ${JSON.stringify(drained)}`);
+  assert.ok(!existsSync(wtSurviving));
 });
