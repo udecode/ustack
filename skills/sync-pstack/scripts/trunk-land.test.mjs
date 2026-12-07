@@ -151,6 +151,89 @@ test('land rebases both halves on concurrent moves, rechecks before push, and ha
   assert.match(git(companion, 'log', '-1', '--format=%B', 'next'), new RegExp(`^Lands-With: ${git(remote, 'rev-parse', 'next')}$`, 'mu'));
 });
 
+test('companion-only retry and rerun restamp Lands-With to new public HEAD while paired dual-repo retry keeps its own public half', () => {
+  const fixture = trunk();
+  const { dir, remote, clone, message, elsewhere } = fixture;
+  const { companion, side, sideElsewhere } = split(fixture);
+  git(clone, 'config', 'pstack.delivery', 'push');
+
+  // 1. Companion-only landing where public + companion move during initial check -> Lands-With names new public HEAD.
+  const once1 = join(dir, 'once1');
+  const pub1 = elsewhere('p1.txt', 'p1\n', 'feat(p1): public move 1');
+  const comp1 = sideElsewhere('c1.spec', 'c1\n', 'feat(p1): public move 1');
+  git(comp1, 'commit', '--quiet', '--amend', '-m', `feat(p1): public move 1\n\nLands-With: ${git(pub1, 'rev-parse', 'HEAD')}`);
+  writeFileSync(join(clone, 'a.spec'), 'two\n');
+  const msg1 = message('feat(priv): companion only 1\n\nWhy.');
+  const check1 = `test -e ${once1} || { touch ${once1} && git -C ${pub1} push --quiet origin HEAD:next && git -C ${comp1} push --quiet origin HEAD:next; }`;
+  const run1 = helper('land.mjs', clone, ['--message', msg1, '--check', check1]);
+  assert.equal(run1.status, 0, run1.stderr);
+  const pub1Sha = git(remote, 'rev-parse', 'next');
+  assert.equal(git(companion, 'log', '-1', '--format=%(trailers:key=Lands-With,valueonly)', 'next'), pub1Sha);
+
+  // 2. Companion-only landing where public + companion move during companion push (after Lands-With was already stamped) -> restamps to new public HEAD.
+  const once2 = join(dir, 'once2');
+  const pub2 = elsewhere('p2.txt', 'p2\n', 'feat(p2): public move 2');
+  const comp2 = sideElsewhere('c2.spec', 'c2\n', 'feat(p2): public move 2');
+  git(comp2, 'commit', '--quiet', '--amend', '-m', `feat(p2): public move 2\n\nLands-With: ${git(pub2, 'rev-parse', 'HEAD')}`);
+  const compPrePush = join(clone, '.git-private/hooks/pre-push');
+  writeFileSync(compPrePush, `#!/bin/sh\ntest -e ${once2} && exit 0\ntouch ${once2}\nenv -u GIT_DIR -u GIT_WORK_TREE git -C ${pub2} push --quiet origin HEAD:next\nenv -u GIT_DIR -u GIT_WORK_TREE git -C ${comp2} push --quiet origin HEAD:next\n`, { mode: 0o755 });
+  writeFileSync(join(clone, 'a.spec'), 'three\n');
+  const run2 = helper('land.mjs', clone, ['--message', message('feat(priv): companion only 2\n\nWhy.')]);
+  assert.equal(run2.status, 0, run2.stderr);
+  const pub2Sha = git(remote, 'rev-parse', 'next');
+  assert.notEqual(pub2Sha, pub1Sha);
+  assert.equal(git(companion, 'log', '-1', '--format=%(trailers:key=Lands-With,valueonly)', 'next'), pub2Sha);
+
+  // 3. Companion-only rerun after a failed push left stale Lands-With -> restamps to new public HEAD.
+  writeFileSync(compPrePush, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  writeFileSync(join(clone, 'a.spec'), 'four\n');
+  const failed3 = helper('land.mjs', clone, ['--message', message('feat(priv): companion only 3\n\nWhy.')]);
+  assert.equal(failed3.status, 75, failed3.stderr);
+  assert.equal(side('log', '-1', '--format=%(trailers:key=Lands-With,valueonly)'), pub2Sha);
+  const pub3 = elsewhere('p3.txt', 'p3\n', 'feat(p3): public move 3');
+  const comp3 = sideElsewhere('c3.spec', 'c3\n', 'feat(p3): public move 3');
+  git(pub3, 'push', '--quiet', 'origin', 'HEAD:next');
+  git(comp3, 'commit', '--quiet', '--amend', '-m', `feat(p3): public move 3\n\nLands-With: ${git(pub3, 'rev-parse', 'HEAD')}`);
+  git(comp3, 'push', '--quiet', 'origin', 'HEAD:next');
+  rmSync(compPrePush);
+  const rerun3 = helper('land.mjs', clone, []);
+  assert.equal(rerun3.status, 0, rerun3.stderr);
+  const pub3Sha = git(remote, 'rev-parse', 'next');
+  assert.equal(git(companion, 'log', '-1', '--format=%(trailers:key=Lands-With,valueonly)', 'next'), pub3Sha);
+
+  // 4. Dual-repo landing whose public half landed before another public+companion moved keeps its own paired public half across retry and rerun.
+  const once4 = join(dir, 'once4');
+  const pub4 = elsewhere('p4.txt', 'p4\n', 'feat(p4): concurrent public 4');
+  const comp4 = sideElsewhere('c4.spec', 'c4\n', 'feat(p4): concurrent public 4');
+  writeFileSync(compPrePush, `#!/bin/sh\ntest -e ${once4} && exit 0\ntouch ${once4}\nenv -u GIT_DIR -u GIT_WORK_TREE git -C ${pub4} pull --quiet --rebase origin next\nenv -u GIT_DIR -u GIT_WORK_TREE git -C ${pub4} push --quiet origin HEAD:next\nenv -u GIT_DIR -u GIT_WORK_TREE git -C ${comp4} commit --quiet --amend -m "feat(p4): concurrent public 4\n\nLands-With: $(env -u GIT_DIR -u GIT_WORK_TREE git -C ${pub4} rev-parse HEAD)"\nenv -u GIT_DIR -u GIT_WORK_TREE git -C ${comp4} push --quiet origin HEAD:next\n`, { mode: 0o755 });
+  writeFileSync(join(clone, 'a.txt'), 'dual4\n');
+  writeFileSync(join(clone, 'a.spec'), 'dual4\n');
+  const run4 = helper('land.mjs', clone, ['--message', message('feat(dual): paired landing 4\n\nWhy.')]);
+  assert.equal(run4.status, 0, run4.stderr);
+  const dual4PubSha = git(remote, 'log', '-1', '--format=%H', '--grep=^feat(dual): paired landing 4$', 'next');
+  const latestPub4Sha = git(remote, 'rev-parse', 'next');
+  assert.notEqual(dual4PubSha, latestPub4Sha);
+  assert.equal(git(companion, 'log', '-1', '--format=%(trailers:key=Lands-With,valueonly)', 'next'), dual4PubSha);
+
+  // 5. Dual-repo rerun (after public landed and companion push exited 75, then another public+companion moved) keeps its own paired public half.
+  writeFileSync(compPrePush, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  writeFileSync(join(clone, 'a.txt'), 'dual5\n');
+  writeFileSync(join(clone, 'a.spec'), 'dual5\n');
+  const failed5 = helper('land.mjs', clone, ['--message', message('feat(dual): paired landing 5\n\nWhy.')]);
+  assert.equal(failed5.status, 75, failed5.stderr);
+  const dual5PubSha = git(remote, 'rev-parse', 'next');
+  const pub5 = elsewhere('p5.txt', 'p5\n', 'feat(p5): concurrent public 5');
+  const comp5 = sideElsewhere('c5.spec', 'c5\n', 'feat(p5): concurrent public 5');
+  git(pub5, 'push', '--quiet', 'origin', 'HEAD:next');
+  git(comp5, 'commit', '--quiet', '--amend', '-m', `feat(p5): concurrent public 5\n\nLands-With: ${git(pub5, 'rev-parse', 'HEAD')}`);
+  git(comp5, 'push', '--quiet', 'origin', 'HEAD:next');
+  rmSync(compPrePush);
+  const rerun5 = helper('land.mjs', clone, []);
+  assert.equal(rerun5.status, 0, rerun5.stderr);
+  assert.notEqual(dual5PubSha, git(remote, 'rev-parse', 'next'));
+  assert.equal(git(companion, 'log', '-1', '--format=%(trailers:key=Lands-With,valueonly)', 'next'), dual5PubSha);
+});
+
 test('public-only task rechecks and refuses push when companion moves and breaks check during run', () => {
   const fixture = trunk();
   const { dir, remote, clone, message } = fixture;

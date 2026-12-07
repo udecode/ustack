@@ -157,7 +157,7 @@ const cmust = (...args) => {
   return run.stdout.trim();
 };
 const cupstream = `refs/remotes/origin/${branch}`;
-const PAIRED = /^Lands-With: /mu;
+const PAIRED = /^Lands-With: (\S+)$/mu;
 
 // A clean --no-commit revert leaves REVERT_HEAD behind, so only the sequencer marks a revert with commits left to apply.
 const stopped = (run) => ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'sequencer'].some((name) => existsSync(run('rev-parse', '--git-path', name).stdout.trim()));
@@ -463,28 +463,33 @@ function stageCompanion() {
   if (run.status !== 0) fail(`git add in ${pair.dir} failed: ${run.stderr.trim()}`);
 }
 
+function pairedPublic(text, subject) {
+  const sha = text.match(PAIRED)?.[1];
+  const full = sha ? git('rev-parse', '--verify', '--quiet', `${sha}^{commit}`).stdout.trim() : '';
+  if (!full || git('merge-base', '--is-ancestor', full, fetched.own).status !== 0 || git('log', '-1', '--format=%s', full).stdout.trim() !== subject) return null;
+  return cgit('log', '--format=%s', `--grep=^Lands-With: ${full}$`, fetched.theirs).stdout.split('\n').includes(subject) ? null : full;
+}
+
 async function pushCompanion(lead, publicLanded) {
-  const text = cmust('log', '-1', '--format=%B');
-  const [subject, ...rest] = text.split('\n');
-  const stamped = `${subject}\n\n${trailers(rest.join('\n').trim(), null, lead)}${PAIRED.test(text) ? '' : `\nLands-With: ${must('rev-parse', 'HEAD')}`}`;
-  if (stamped !== text) {
+  const stampWith = (sha) => {
+    const text = cmust('log', '-1', '--format=%B');
+    const [subject, ...rest] = text.split('\n');
+    const body = rest.join('\n').replace(/^Lands-With:.*$\n?/gmu, '').trim();
+    const stamped = `${subject}\n\n${trailers(body, null, lead)}\nLands-With: ${sha}`;
+    if (stamped === text) return;
     const file = join(mkdtempSync(join(tmpdir(), 'land-')), 'message');
     writeFileSync(file, `${stamped}\n`);
     cmust('commit', '--quiet', '--amend', '--only', '--file', file);
-  }
+  };
+  const initial = cmust('log', '-1', '--format=%B');
+  const pairedWith = publicLanded ? must('rev-parse', 'HEAD') : pairedPublic(initial, initial.split('\n')[0]);
+  if (pairedWith) stampWith(pairedWith);
   for (;;) {
-    if (!publicLanded && (await publicMoved())) {
-      await retry(target);
-      continue;
-    }
+    if (!publicLanded && (await publicMoved())) { await retry(target); continue; }
+    stampWith(pairedWith ?? must('rev-parse', 'HEAD'));
     const run = cgit('push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
     if (run.status === 0) break;
-    if (!MOVED.test(run.stderr)) {
-      fail(
-        `git push of the ${pair.dir} commit failed after the rest of the task landed. That commit stays local, so run land.mjs again with no --message; it rebases and checks that commit, then pushes it.\n${run.stderr.trim()}`,
-        EX_TEMPFAIL
-      );
-    }
+    if (!MOVED.test(run.stderr)) fail(`git push of the ${pair.dir} commit failed after the rest of the task landed. That commit stays local, so run land.mjs again with no --message; it rebases and checks that commit, then pushes it.\n${run.stderr.trim()}`, EX_TEMPFAIL);
     await retry(`${pair.dir}'s origin/${branch}`);
   }
   console.log(`Landed ${cmust('rev-parse', '--short', 'HEAD')} on ${pair.dir}'s origin/${branch}`);
@@ -573,6 +578,7 @@ function trailers(body, plan, lead) {
   if (session && !SESSION.test(kept)) lines.push(`Session: ${session}`);
   if (!PLAN.test(kept) && plan) lines.push(`Plan: ${plan}`);
   lines.push(`Lead: ${lead}`);
+  if (!kept) return lines.join('\n');
   const block = kept.split('\n\n').at(-1).split('\n').every((line) => TRAILER.test(line));
   return `${kept}${block ? '\n' : '\n\n'}${lines.join('\n')}`;
 }
@@ -586,13 +592,9 @@ const missingSections = (body) => PR_SECTIONS.filter((name) => sectionUntilNextH
 // The PR body file: the changed dated plan's Markdown (minus YAML frontmatter) when one plan changed, else the commit body.
 function prBody(plan, body) {
   const file = join(mkdtempSync(join(tmpdir(), 'land-')), 'body');
-  if (hasPlan(plan)) {
-    const markdown = readFileSync(plan, 'utf8').replace(/^---\n[\s\S]*?\n---\n?/u, '').trim();
-    writeFileSync(file, `${markdown}\n`);
-    return { file, attach: [] };
-  }
-  writeFileSync(file, `${body}\n`);
-  return { file, attach: [] };
+  const content = hasPlan(plan) ? readFileSync(plan, 'utf8').replace(/^---\n[\s\S]*?\n---\n?/u, '').trim() : body;
+  writeFileSync(file, `${content}\n`);
+  return file;
 }
 
 function refuseEarly({ body }, plan) {
@@ -852,7 +854,7 @@ if (mode === 'push') {
   }
   const head = forked ? `${repo('origin')[0]}:${topic}` : topic;
   const into = forked ? ['--repo', repo('upstream').join('/')] : [];
-  const pr = spawnSync('gh', ['pr', 'create', '--base', branch, '--head', head, '--title', message.subject, '--body-file', body.file, ...body.attach, ...into], { encoding: 'utf8' });
+  const pr = spawnSync('gh', ['pr', 'create', '--base', branch, '--head', head, '--title', message.subject, '--body-file', body, ...into], { encoding: 'utf8' });
   if (pr.status !== 0) fail(`gh pr create failed after pushing ${topic}: ${`${pr.stderr}${pr.stdout}`.trim()}`);
   const url = pr.stdout.trim();
   console.log(`Pushed ${topic} and opened a PR into ${branch}: ${url}`);
