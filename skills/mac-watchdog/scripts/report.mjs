@@ -49,13 +49,19 @@ for (const r of recs) {
     `${time} free=${r.freePct}% ${r.pressure} swap=${gb(r.swapUsedMB)} in=${r.swapinsMBps ?? '-'} out=${r.swapoutsMBps ?? '-'}MB/s cmpr=${gb(r.compressorMB)} gap=${r.gapS ?? '-'}s took=${r.sampleMs}ms user=${gb(r.userFootprintMB)} claudes=${r.claudes}  ${heads}`,
   );
   if (r.app) for (const l of r.app) console.log(`    app: ${l}`);
-  for (const k of r.kills ?? []) console.log(`    kill: ${k.signal} pid=${k.pid} ${gb(k.mb)} over ${gb(k.limitMB)} ${k.title ?? k.g} ${k.cmd.slice(0, 120)}`);
+  if (r.warn) console.log(`    warn: ${r.warn}`);
+  for (const k of r.kills ?? []) {
+    const why = k.reason === 'mach-ports' ? `${k.ports} ports over ${k.limitPorts}` : k.reason === 'login-items-leak' ? `${k.mb}M${k.ports != null ? `/${k.ports}p` : ''} (login-items-leak)` : `${gb(k.mb)} over ${gb(k.limitMB)}`;
+    console.log(`    kill: ${k.signal} pid=${k.pid} ${why} ${k.title ?? k.g} ${k.cmd.slice(0, 120)}`);
+  }
   if (detail) {
     for (const g of r.groups) console.log(`    group ${gb(g.mb).padStart(6)} n=${String(g.n).padStart(3)} ${label(g)} (${g.local ?? g.g}) biggest=${g.biggest}`);
     for (const b of r.big) console.log(`    big   ${gb(b.mb).padStart(6)} pid=${b.pid} age=${b.age} ${b.g} ${b.cmd.slice(0, 120)}`);
     if (r.top) {
-      console.log(`    top   ${r.top.phys}`);
-      for (const t of r.top.rows.slice(0, 6)) console.log(`    top   ${gb(t.mb).padStart(6)} +cmprs ${gb(t.cmprsMB)} pid=${t.pid} ${t.comm}`);
+      const ld = r.top.launchdPorts != null ? ` launchdPorts=${r.top.launchdPorts}` : '';
+      console.log(`    top   ${r.top.phys}${ld}`);
+      for (const t of r.top.rows.slice(0, 6)) console.log(`    top   ${gb(t.mb).padStart(6)} +cmprs ${gb(t.cmprsMB)}${t.ports != null ? ` ports=${t.ports}` : ''} pid=${t.pid} ${t.comm}`);
+      if (r.top.byPorts?.length) console.log(`    ports ${r.top.byPorts.slice(0, 5).map((p) => `${p.comm}:${p.ports}`).join(' | ')}`);
     }
   }
 }

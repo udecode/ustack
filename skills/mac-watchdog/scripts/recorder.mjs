@@ -185,9 +185,14 @@ function attribute(procs) {
   return { userFootprintMB: fpMB, procs: procs.size, claudes: claudes.size, groups: top, big };
 }
 
-// Whole-machine view from top, including root daemons the helper cannot read.
+// Whole-machine view from top, including root daemons the helper cannot read, plus Mach port counts.
+const parsePorts = (s) => {
+  const m = s?.match(/^(\d+)[+-]?$/);
+  return m ? Number(m[1]) : null;
+};
+
 function topSnapshot() {
-  const out = run('top', ['-l', '1', '-n', '15', '-o', 'mem', '-stats', 'pid,mem,cmprs,command'], 8000);
+  const out = run('top', ['-l', '1', '-n', '15', '-o', 'mem', '-stats', 'pid,mem,cmprs,ports,command'], 8000);
   const rows = [];
   let header = false;
   const toMB = (s) => {
@@ -200,11 +205,30 @@ function topSnapshot() {
       continue;
     }
     if (!header) continue;
-    const [pid, mem, cmprs, ...cmd] = line.trim().split(/\s+/);
-    if (pid) rows.push({ pid: Number(pid), mb: toMB(mem), cmprsMB: toMB(cmprs), comm: cmd.join(' ') });
+    const [pid, mem, cmprs, ports, ...cmd] = line.trim().split(/\s+/);
+    if (pid) rows.push({ pid: Number(pid), mb: toMB(mem), cmprsMB: toMB(cmprs), ports: parsePorts(ports), comm: cmd.join(' ') });
   }
   const phys = out.match(/PhysMem: (.*)/)?.[1];
-  return { phys, rows };
+
+  const portsOut = run('top', ['-l', '1', '-n', '10', '-o', 'ports', '-stats', 'pid,ports,mem,command'], 8000);
+  const byPorts = [];
+  header = false;
+  for (const line of portsOut.split('\n')) {
+    if (/^\s*PID\s/.test(line)) {
+      header = true;
+      continue;
+    }
+    if (!header) continue;
+    const [pid, ports, mem, ...cmd] = line.trim().split(/\s+/);
+    if (pid) byPorts.push({ pid: Number(pid), ports: parsePorts(ports), mb: toMB(mem), comm: cmd.join(' ') });
+  }
+  let launchdPorts = byPorts.find((r) => r.pid === 1)?.ports ?? null;
+  if (launchdPorts === null) {
+    const ldLine = run('top', ['-l', '1', '-pid', '1', '-stats', 'pid,ports'], 4000).trim().split('\n').at(-1);
+    const m = ldLine?.match(/^\s*1\s+(\d+)/);
+    if (m) launchdPorts = Number(m[1]);
+  }
+  return { phys, launchdPorts, rows, byPorts };
 }
 
 // --- Claude app stalls -----------------------------------------------------
@@ -242,18 +266,52 @@ const KILL_MB = KILL_GB === undefined ? Math.round(RAM_MB * 0.4) : Number(KILL_G
 const TERM_GRACE_MS = INTERVAL_MS / 2;
 // Apps and system programs are never signalled: Claude, Chrome and the VMs all run from app bundles.
 const PROTECTED = /\.app\/Contents\/|^\/(System|usr|bin|sbin|Library\/Apple)\//;
+// macOS 27.x LoginItems.appex leaks OSLaunchdJob monitors into PID 1 launchd on every BTM change until
+// launchd exhausts its Mach IPC port table (MACH_MSG_IPC_SPACE) and the hardware watchdog panics the Mac.
+// It is a disposable user-owned Settings pane extension that respawns cleanly when System Settings opens it.
+const LOGIN_ITEMS_EXT = /^\/System\/Library\/ExtensionKit\/Extensions\/LoginItems\.appex\/Contents\/MacOS\/LoginItems(?:\s|$)/;
+const LOGIN_ITEMS_LIMIT_MB = 256;
+const LOGIN_ITEMS_LIMIT_PORTS = 5000;
+const USER_PORTS_LIMIT = 25_000;
+const LAUNCHD_PORTS_WARN = 25_000;
+const LAUNCHD_WARN_COOLDOWN_MS = 30 * 60_000;
 const terminated = new Map();
+let lastLaunchdWarnAt = 0;
 
 function notify(text) {
   run('osascript', ['-e', `display notification ${JSON.stringify(text)} with title "mac-watchdog"`]);
 }
 
-function guard(procs) {
-  if (!(KILL_MB > 0)) return [];
+function guard(procs, topSnap) {
+  if (!(KILL_MB > 0)) return { kills: [], warn: null };
   for (const [pid, t] of terminated) if (procs.get(pid)?.cmd !== t.cmd) terminated.delete(pid);
+  const portsByPid = new Map();
+  for (const r of topSnap?.rows ?? []) if (r.ports != null) portsByPid.set(r.pid, r.ports);
+  for (const r of topSnap?.byPorts ?? []) if (r.ports != null) portsByPid.set(r.pid, r.ports);
   const kills = [];
   for (const p of procs.values()) {
-    if (p.fpMB < KILL_MB || p.pid === process.pid || !p.cmd || PROTECTED.test(p.cmd)) continue;
+    if (p.pid === process.pid || !p.cmd) continue;
+    const ports = portsByPid.get(p.pid) ?? null;
+    const isLoginItems = LOGIN_ITEMS_EXT.test(p.cmd);
+    let reason = null;
+    let limitMB = KILL_MB;
+    let limitPorts = null;
+    if (isLoginItems) {
+      if (p.fpMB >= LOGIN_ITEMS_LIMIT_MB || (ports !== null && ports >= LOGIN_ITEMS_LIMIT_PORTS)) {
+        reason = 'login-items-leak';
+        limitMB = LOGIN_ITEMS_LIMIT_MB;
+        limitPorts = LOGIN_ITEMS_LIMIT_PORTS;
+      }
+    } else if (!PROTECTED.test(p.cmd)) {
+      if (p.fpMB >= KILL_MB) {
+        reason = 'memory';
+      } else if (ports !== null && ports >= USER_PORTS_LIMIT) {
+        reason = 'mach-ports';
+        limitMB = null;
+        limitPorts = USER_PORTS_LIMIT;
+      }
+    }
+    if (!reason) continue;
     const t = terminated.get(p.pid);
     if (t && Date.now() - t.at < TERM_GRACE_MS) continue;
     const signal = t ? 'SIGKILL' : 'SIGTERM';
@@ -265,10 +323,43 @@ function guard(procs) {
     if (!t) terminated.set(p.pid, { at: Date.now(), cmd: p.cmd });
     const g = groupOf(procs, p.pid, new Map());
     const s = g.startsWith('cli:') ? sessionNames().get(g.slice(4)) : null;
-    kills.push({ pid: p.pid, signal, mb: p.fpMB, limitMB: KILL_MB, age: p.age, g, title: s?.title, local: s?.local, cwd: s?.cwd, cmd: p.cmd.slice(0, 400) });
-    if (!t) notify(`Stopped ${p.comm} at ${(p.fpMB / 1024).toFixed(0)} GB${s?.title ? ` from "${s.title}"` : ''}. Details: ${join(LOG_DIR, 'kills.jsonl')}`);
+    const entry = {
+      pid: p.pid,
+      signal,
+      reason,
+      mb: p.fpMB,
+      ...(limitMB != null ? { limitMB } : {}),
+      ...(ports != null ? { ports } : {}),
+      ...(limitPorts != null ? { limitPorts } : {}),
+      ...(topSnap?.launchdPorts != null ? { launchdPorts: topSnap.launchdPorts } : {}),
+      age: p.age,
+      g,
+      title: s?.title,
+      local: s?.local,
+      cwd: s?.cwd,
+      cmd: p.cmd.slice(0, 400),
+    };
+    kills.push(entry);
+    if (!t) {
+      const detail =
+        reason === 'login-items-leak'
+          ? `Stopped leaking LoginItems (${p.fpMB} MB${ports != null ? `, ${ports} ports` : ''}) to protect launchd.`
+          : reason === 'mach-ports'
+            ? `Stopped ${p.comm} at ${ports} Mach ports${s?.title ? ` from "${s.title}"` : ''}.`
+            : `Stopped ${p.comm} at ${(p.fpMB / 1024).toFixed(0)} GB${s?.title ? ` from "${s.title}"` : ''}.`;
+      notify(`${detail} Details: ${join(LOG_DIR, 'kills.jsonl')}`);
+    }
   }
-  return kills;
+  let warn = null;
+  if (topSnap?.launchdPorts != null && topSnap.launchdPorts >= LAUNCHD_PORTS_WARN) {
+    const topHolder = (topSnap.byPorts ?? []).find((r) => r.pid !== 1);
+    warn = `launchd ports=${topSnap.launchdPorts} (limit ${LAUNCHD_PORTS_WARN})${topHolder ? ` top=${topHolder.comm}:${topHolder.ports}` : ''}`;
+    if (Date.now() - lastLaunchdWarnAt >= LAUNCHD_WARN_COOLDOWN_MS) {
+      lastLaunchdWarnAt = Date.now();
+      notify(`launchd holds ${topSnap.launchdPorts} Mach ports (baseline ~5k). Top: ${topHolder ? `${topHolder.comm} (${topHolder.ports})` : 'unknown'}.`);
+    }
+  }
+  return { kills, warn };
 }
 
 // --- loop ------------------------------------------------------------------
@@ -303,12 +394,14 @@ function sample() {
   rec.compressorMB = Math.round((vm.cmpOccupied * PAGE) / MB);
   const procs = processes();
   Object.assign(rec, attribute(procs));
-  const kills = guard(procs);
+  const topSnap = tick % TOP_EVERY === 0 ? topSnapshot() : null;
+  if (topSnap) rec.top = topSnap;
+  const { kills, warn } = guard(procs, topSnap);
   if (kills.length) {
     rec.kills = kills;
     appendFileSync(join(LOG_DIR, 'kills.jsonl'), kills.map((k) => `${JSON.stringify({ t: rec.t, ...k })}\n`).join(''));
   }
-  if (tick % TOP_EVERY === 0) rec.top = topSnapshot();
+  if (warn) rec.warn = warn;
   const stalls = appStalls();
   if (stalls.length) rec.app = stalls;
   rec.sampleMs = Date.now() - started;
