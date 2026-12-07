@@ -407,3 +407,23 @@ test('collectCheckTimings excludes covered cache hits, ranks heaviest by totalSe
   assert.equal(prompts.byTemplate.length, 1);
   assert.equal(prompts.byTemplate[0].key, 'operator:friction(tooling)');
 });
+
+test('collectCheckTimings computes sinceLastRetro window without pre-fix outliers', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'retro-since-last-'));
+  const now = Date.parse('2026-12-07T12:00:00Z');
+  const lastRetroMs = Date.parse('2026-12-07T00:00:00Z');
+  writeFileSync(
+    path.join(dir, 'plate-check-steps.jsonl'),
+    [
+      JSON.stringify({ at: '2026-12-06T20:00:00Z', exit: 'interrupted', seconds: 3500, step: 'test-slow-tooling-ops' }),
+      JSON.stringify({ at: '2026-12-07T08:00:00Z', exit: 0, seconds: 50, step: 'test-slow-tooling-ops' }),
+      JSON.stringify({ at: '2026-12-07T10:00:00Z', exit: 0, seconds: 70, step: 'test-slow-tooling-ops' }),
+    ].join('\n') + '\n'
+  );
+  const timings = collectCheckTimings(dir, now - 7 * 86_400_000, now, lastRetroMs);
+  assert.equal(timings.runs, 3);
+  assert.equal(timings.heaviest[0].avgSec, 1206.7);
+  assert.equal(timings.sinceLastRetro.runs, 2);
+  assert.equal(timings.sinceLastRetro.sinceAt, '2026-12-07T00:00:00.000Z');
+  assert.equal(timings.sinceLastRetro.heaviest[0].avgSec, 60);
+});

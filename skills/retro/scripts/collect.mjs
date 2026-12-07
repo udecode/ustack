@@ -590,12 +590,19 @@ function readTailUtf8(file, maxBytes = 4 * 1024 * 1024) {
   return readTailInfo(file, maxBytes).text;
 }
 
-export function collectCheckTimings(commonDir, sinceMs, now = Date.now()) {
+export function collectCheckTimings(
+  commonDir,
+  sinceMs,
+  now = Date.now(),
+  sinceLastRetroMs = null
+) {
   const file = path.join(commonDir, 'plate-check-steps.jsonl');
   if (!existsSync(file)) return null;
   const since24h = now - 86_400_000;
   const fullBucket = makeTimingBucket();
   const last24hBucket = makeTimingBucket();
+  const sinceLastRetroBucket =
+    Number.isFinite(sinceLastRetroMs) ? makeTimingBucket() : null;
   const tail = readTailInfo(file, CHECK_STEPS_MAX_BYTES);
   let oldestMs = Number.POSITIVE_INFINITY;
   let newestMs = Number.NEGATIVE_INFINITY;
@@ -617,6 +624,9 @@ export function collectCheckTimings(commonDir, sinceMs, now = Date.now()) {
     if (Number.isFinite(ts) && ts >= since24h) {
       recordStepTiming(last24hBucket, row);
     }
+    if (sinceLastRetroBucket && Number.isFinite(ts) && ts >= sinceLastRetroMs) {
+      recordStepTiming(sinceLastRetroBucket, row);
+    }
   }
   const full = summarizeStepTimings(fullBucket);
   const windowHours =
@@ -633,6 +643,12 @@ export function collectCheckTimings(commonDir, sinceMs, now = Date.now()) {
     newestAt: Number.isFinite(newestMs) ? new Date(newestMs).toISOString() : null,
     oldestAt: Number.isFinite(oldestMs) ? new Date(oldestMs).toISOString() : null,
     runs: full.runs,
+    sinceLastRetro: sinceLastRetroBucket
+      ? {
+          ...summarizeStepTimings(sinceLastRetroBucket),
+          sinceAt: new Date(sinceLastRetroMs).toISOString(),
+        }
+      : null,
     sizeBytes: tail.sizeBytes,
     slowest: full.slowest,
     totalSec: full.totalSec,
@@ -930,6 +946,8 @@ export function collectRetro(
   const promptData = collectOwnerPrompts(mainRoot, { home, sinceMs });
   const { automated: automatedPrompts, ...ownerPrompts } = promptData;
   const queue = includeExternal ? collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) : {};
+  const priorHistory = readRetroHistory(commonDir);
+  const lastRetroMs = Date.parse(priorHistory.at(-1)?.at ?? '');
   const report = {
     automatedPrompts: {
       ...automatedPrompts,
@@ -946,11 +964,16 @@ export function collectRetro(
     ownerPrompts,
     queue,
     scanners: includeScanners ? collectSiblingScanners(resolved) : {},
-    stepTimings: collectCheckTimings(commonDir, sinceMs),
+    stepTimings: collectCheckTimings(
+      commonDir,
+      sinceMs,
+      Date.now(),
+      Number.isFinite(lastRetroMs) ? lastRetroMs : null
+    ),
     target: resolved,
   };
   const metrics = snapshotMetrics(report);
-  report.history = summarizeRetroHistory(metrics, readRetroHistory(commonDir));
+  report.history = summarizeRetroHistory(metrics, priorHistory);
   return report;
 }
 
