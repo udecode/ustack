@@ -13,6 +13,7 @@ import {
   collectOwnerPrompts,
   collectRetro,
   extractPromptsFromJsonl,
+  findStalledClaims,
   summarizeAutomatedPrompts,
   summarizeGitLog,
 } from './collect.mjs';
@@ -451,4 +452,29 @@ test('collectCodeHealth preserves workflowHealth diagnostics from health-snapsho
     failures: [{ conclusion: 'failure', name: 'CI' }],
     startupFailures: 0,
   });
+});
+
+test('findStalledClaims flags silent claimed running threads while ignoring active children, pinned threads, and terminal runs', () => {
+  const now = Date.parse('2026-12-07T18:00:00.000Z');
+  const claims = {
+    't-active': 'triage:core',
+    't-child-active': 'video:film',
+    't-done': 'triage:done',
+    't-pinned': 'operator',
+    't-stalled': 'triage:ui',
+  };
+  const threads = [
+    { latestRunId: 'r-1', pinned: false, providerInstanceId: 'KI', status: 'running', threadId: 't-stalled', title: 'Triage fix ui', updatedAt: '2026-12-07T11:05:00.000Z' },
+    { latestRunId: 'r-2', pinned: false, providerInstanceId: 'GU', status: 'running', threadId: 't-active', title: 'Triage fix core', updatedAt: '2026-12-07T17:40:00.000Z' },
+    { latestRunId: 'r-3', pinned: true, providerInstanceId: 'GU', status: 'running', threadId: 't-pinned', title: 'operator', updatedAt: '2026-12-07T10:00:00.000Z' },
+    { latestRunId: 'r-4', pinned: false, providerInstanceId: 'GU', status: 'completed', threadId: 't-done', title: 'Done', updatedAt: '2026-12-07T10:00:00.000Z' },
+    { latestRunId: 'r-5', pinned: false, providerInstanceId: 'GU', status: 'running', threadId: 't-child-active', title: 'Parent with live child', updatedAt: '2026-12-07T15:00:00.000Z' },
+    { parentThreadId: 't-child-active', status: 'running', threadId: 't-child-1', title: 'Child', updatedAt: '2026-12-07T17:50:00.000Z' },
+  ];
+  const stalled = findStalledClaims(threads, claims, now);
+  assert.equal(stalled.length, 1);
+  assert.equal(stalled[0].threadId, 't-stalled');
+  assert.equal(stalled[0].claim, 'triage:ui');
+  assert.equal(stalled[0].silentMinutes, 415);
+  assert.equal(stalled[0].latestRunId, 'r-1');
 });

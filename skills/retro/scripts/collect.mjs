@@ -723,6 +723,44 @@ function summarizeAutomatedThreads(threads, sinceMs) {
   };
 }
 
+export const STALLED_CLAIM_MS = 60 * 60 * 1000;
+
+export function findStalledClaims(threads, claims, nowMs = Date.now(), thresholdMs = STALLED_CLAIM_MS) {
+  if (!Array.isArray(threads) || !claims || typeof claims !== 'object') return [];
+  const childActivityByParent = new Map();
+  for (const thread of threads) {
+    if (!thread?.parentThreadId) continue;
+    const ms = Date.parse(thread.updatedAt ?? '');
+    if (!Number.isFinite(ms)) continue;
+    const prev = childActivityByParent.get(thread.parentThreadId) ?? 0;
+    if (ms > prev) childActivityByParent.set(thread.parentThreadId, ms);
+  }
+  const stalled = [];
+  for (const thread of threads) {
+    if (!thread || thread.parentThreadId || thread.archived || thread.pinned) continue;
+    const claim = claims[thread.threadId];
+    if (!claim) continue;
+    if (thread.status !== 'running' && thread.status !== 'starting') continue;
+    const selfMs = Date.parse(thread.updatedAt ?? '');
+    if (!Number.isFinite(selfMs)) continue;
+    const latestMs = Math.max(selfMs, childActivityByParent.get(thread.threadId) ?? 0);
+    const silentMs = nowMs - latestMs;
+    if (silentMs < thresholdMs) continue;
+    stalled.push({
+      claim,
+      latestRunId: thread.latestRunId ?? null,
+      pendingBackgroundTasks: Array.isArray(thread.pendingBackgroundTasks) ? thread.pendingBackgroundTasks.length : 0,
+      provider: thread.providerInstanceId ?? 'unknown',
+      silentMinutes: Math.round(silentMs / 60_000),
+      status: thread.status,
+      threadId: thread.threadId,
+      title: thread.title ?? '',
+      updatedAt: thread.updatedAt,
+    });
+  }
+  return stalled.sort((a, b) => b.silentMinutes - a.silentMinutes);
+}
+
 function collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) {
   const out = {};
   const dispatchScript = path.join(mainRoot, 'tooling/scripts/dispatch.mjs');
@@ -756,9 +794,9 @@ function collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) {
   const t3Res = runCmd('t3', ['thread', 'list', '--project', mainRoot, '--json']);
   const t3Parsed = t3Res.ok ? parseJsonSafe(t3Res.stdout) : null;
   if (t3Parsed) {
-    const top = (Array.isArray(t3Parsed) ? t3Parsed : (t3Parsed.threads ?? [])).filter(
-      (t) => !t.parentThreadId && !t.archived
-    );
+    const allThreads = Array.isArray(t3Parsed) ? t3Parsed : (t3Parsed.threads ?? []);
+    const dispatchClaims = readJsonSafe(path.join(commonDir, 'plate-local-ci/dispatch-claims.json')) ?? {};
+    const top = allThreads.filter((t) => !t.parentThreadId && !t.archived);
     const activeByProvider = {};
     for (const t of top) {
       if (['running', 'waiting', 'queued'].includes(t.status)) {
@@ -768,7 +806,7 @@ function collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) {
     }
     out.threads = {
       activeByProvider,
-      automated: summarizeAutomatedThreads(Array.isArray(t3Parsed) ? t3Parsed : (t3Parsed.threads ?? []), sinceMs),
+      automated: summarizeAutomatedThreads(allThreads, sinceMs),
       highItemThreads: top
         .filter((t) => !t.settled && t.status !== 'completed' && (t.itemCount ?? 0) >= 500)
         .sort((a, b) => (b.itemCount ?? 0) - (a.itemCount ?? 0))
@@ -778,6 +816,7 @@ function collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) {
         .filter((t) => !t.settled && (t.title ?? '').trimStart().startsWith('🟠'))
         .map((t) => t.title),
       runningCount: top.filter((t) => ['running', 'waiting', 'queued'].includes(t.status)).length,
+      stalledClaims: findStalledClaims(allThreads, dispatchClaims),
     };
   }
   const localCiEvents = collectLocalCiEvents(commonDir, sinceMs);
