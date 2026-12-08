@@ -909,13 +909,15 @@ function pruneMergedBranchesInRepo(main, gitPrefix, baseRef) {
   let deleted = 0;
   for (let i = 0; i < merged.length; i += 100) {
     const chunk = merged.slice(i, i + 100);
+    // `--merged baseRef` already proved reachability from baseRef; `-D` avoids false
+    // refusals when the checkout's local HEAD is stale behind origin/next.
     try {
-      git(main, [...gitPrefix, 'branch', '-d', ...chunk]);
+      git(main, [...gitPrefix, 'branch', '-D', ...chunk]);
       deleted += chunk.length;
     } catch {
       for (const name of chunk) {
         try {
-          git(main, [...gitPrefix, 'branch', '-d', name]);
+          git(main, [...gitPrefix, 'branch', '-D', name]);
           deleted += 1;
         } catch {}
       }

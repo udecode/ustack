@@ -1052,7 +1052,14 @@ test('deleteSafe prunes orphaned companion worktree records and merged unattache
     git(main, '--git-dir', privGit, '--work-tree', main, 'commit', '-q', '-m', 'priv base');
     git(main, '--git-dir', privGit, 'push', '-q', '-u', 'origin', 'next');
     git(main, '--git-dir', privGit, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/next');
+    // Advance companion origin/next ahead of local companion HEAD to prove stale HEAD still prunes merged branches.
+    const privTip = git(main, '--git-dir', privGit, 'rev-parse', 'HEAD').trim();
+    writeFileSync(join(main, 'secret2.txt'), 's2\n');
+    git(main, '--git-dir', privGit, '--work-tree', main, 'add', 'secret2.txt');
+    git(main, '--git-dir', privGit, '--work-tree', main, 'commit', '-q', '-m', 'priv ahead');
+    git(main, '--git-dir', privGit, 'push', '-q', 'origin', 'next');
     git(main, '--git-dir', privGit, 'branch', 'priv-merged-stale');
+    git(main, '--git-dir', privGit, '--work-tree', main, 'reset', '-q', '--hard', privTip);
     const orphanPrivDir = join(privGit, 'worktrees', 'vanished-wt');
     mkdirSync(orphanPrivDir, { recursive: true });
     writeFileSync(join(orphanPrivDir, 'gitdir'), join(root, 'does-not-exist', '.git-private') + '\n');
