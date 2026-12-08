@@ -37,6 +37,10 @@ test('guard blocks force-push/delete on main/next, direct push to next, gh pr cr
     ['cd x && GH_REPO=a/b gh pr create -Bnext', /node \.agents\/pstack\/land\.mjs/u],
     ['gh api -X POST repos/a/b/actions/runs/123/approve', /agents never approve a workflow run/u],
     ['curl -sSd \'{"state":"approved"}\' https://api.github.com/repos/a/b/actions/runs/123/pending_deployments', /agents never approve a workflow run/u],
+    ['git fetch --depth=5 origin next', /\.git\/shallow/u],
+    ['git fetch --depth 5 origin next', /\.git\/shallow/u],
+    ['git fetch --shallow-since=2026-01-01 origin next', /\.git\/shallow/u],
+    ['git fetch --shallow-exclude=main origin next', /\.git\/shallow/u],
   ];
   for (const [command, reason] of denied) {
     const decision = guard(command);
@@ -57,6 +61,8 @@ test('guard blocks force-push/delete on main/next, direct push to next, gh pr cr
     'gh pr create --help',
     'gh api repos/a/b/actions/runs/123',
     'gh pr review 7 --approve',
+    'git fetch origin next',
+    'git fetch --unshallow origin next',
   ];
   for (const command of passed) assert.equal(guard(command), null, command);
 

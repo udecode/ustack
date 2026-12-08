@@ -20,6 +20,7 @@ const PUSH_VAL = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--
 const PREFIXES = new Set(['sudo', 'env', 'command', 'builtin', 'exec', 'nohup', 'time', 'timeout', '!', 'if', 'then', 'elif', 'else', 'do']);
 const RUN_APPROVAL = /actions\/runs\/.*?\/(?:approve|pending_deployments)\b/u;
 const MOVES = new Set(['checkout', 'switch', 'reset', 'merge', 'rebase']);
+const SHALLOW_FETCH = /^--(?:depth|shallow-since|shallow-exclude)(?:=|$)/u;
 
 let agyHook = false;
 const allow = () => {
@@ -219,6 +220,15 @@ function opensPr(words, branch, dir) {
   return base === null || base.replace(/^refs\/heads\//u, '') === branch;
 }
 
+function shallowFetchDenial(words, cwd) {
+  const call = parseGit(words, cwd);
+  if (call?.sub !== 'fetch' || otherRepo(call.dir)) return null;
+  const hit = call.args.find((w) => SHALLOW_FETCH.test(w));
+  return hit
+    ? `git fetch ${hit} writes .git/shallow into the shared repository and breaks history across worktrees. Run git fetch without shallow flags.`
+    : null;
+}
+
 function companionDenial(words, cwd, companion) {
   const call = parseGit(words, cwd);
   if (!call || !companion?.dir || (call.sub !== 'clean' && !MOVES.has(call.sub))) return null;
@@ -296,6 +306,7 @@ for (const raw of splitCommands(command)) {
     if (existsSync(next)) dir = next;
     continue;
   }
+  lost ??= shallowFetchDenial(words, dir);
   lost ??= companionDenial(words, dir, config.companion);
   const push = checkPush(words, dir);
   for (const target of push?.targets ?? []) {

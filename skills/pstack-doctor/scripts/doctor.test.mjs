@@ -541,3 +541,60 @@ test('facts, transcript, transcriptTail and lastTypedAt discover and audit Gemin
   assert.match(tail, /tools: read_file, run_command/u);
   assert.match(tail, /compacted/u);
 });
+
+test('due --hook flags >=3 unlogged delegate_task review rounds while ignoring Delegated task wakeups and resetting on real owner messages', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'doctor-unlogged-review-'));
+  const repo = join(home, 'repo');
+  mkdirSync(repo, { recursive: true });
+  execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+  execFileSync('git', ['-C', repo, '-c', 'user.email=d@e.com', '-c', 'user.name=d', 'commit', '-q', '--allow-empty', '-m', 'init']);
+
+  const transcriptPath = join(home, 'transcript.jsonl');
+  const reviewCall = (step, at, title) =>
+    JSON.stringify({
+      step_index: step,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: at,
+      tool_calls: [{ name: 'call_mcp_tool', args: { ToolName: 'delegate_task', Arguments: JSON.stringify({ role: 'review', title }) } }],
+    });
+  const wake = (step, at, id) =>
+    JSON.stringify({
+      step_index: step,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: at,
+      content: `<USER_REQUEST>\nDelegated task node:delegated-task:${id} [completed]:\nNEEDS FIX\n</USER_REQUEST>`,
+    });
+  const baseLines = [
+    JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-08T16:00:00Z', content: '<USER_REQUEST>\nok go\n</USER_REQUEST>' }),
+    reviewCall(1, '2026-12-08T16:10:00Z', 'Round 1'),
+    wake(2, '2026-12-08T16:15:00Z', 'r1'),
+    reviewCall(3, '2026-12-08T16:20:00Z', 'Round 2'),
+    wake(4, '2026-12-08T16:25:00Z', 'r2'),
+  ];
+  writeFileSync(transcriptPath, `${baseLines.join('\n')}\n`);
+  const env = { HOME: home, PSTACK_DOCTOR_HOME: join(home, 'doctor') };
+  const payload = JSON.stringify({ hookEventName: 'AfterAgent', transcriptPath, cwd: repo, fullyIdle: true });
+
+  // 2 rounds stays under cap.
+  assert.deepEqual(JSON.parse(await due(['--hook'], env, payload)), {});
+
+  // 3rd round triggers Stop hook even with zero .decisions.tsv rows and Delegated task wakeups in between.
+  writeFileSync(transcriptPath, `${[...baseLines, reviewCall(5, '2026-12-08T16:30:00Z', 'Round 3')].join('\n')}\n`);
+  const blocked = JSON.parse(await due(['--hook'], env, payload));
+  assert.equal(blocked.decision, 'continue');
+  assert.match(blocked.reason, /3 unlogged delegate_task review rounds/u);
+
+  // Real owner message resets the counter.
+  writeFileSync(
+    transcriptPath,
+    `${[
+      ...baseLines,
+      reviewCall(5, '2026-12-08T16:30:00Z', 'Round 3'),
+      JSON.stringify({ step_index: 6, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-08T16:40:00Z', content: '<USER_REQUEST>\nkeep going\n</USER_REQUEST>' }),
+      reviewCall(7, '2026-12-08T16:45:00Z', 'Round 4'),
+    ].join('\n')}\n`
+  );
+  assert.deepEqual(JSON.parse(await due(['--hook'], env, payload)), {});
+});

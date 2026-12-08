@@ -657,9 +657,14 @@ const REFUSAL = /^The user doesn't want to proceed with this tool use\.[\s\S]*?t
 // What the owner typed in a transcript event, or null for tool results, reminders and notices from other sessions.
 // Claude Code records a message typed while a turn runs as a queued command, and words typed to refuse a tool call in
 // that call's result.
+const DELEGATED_TASK_WAKE = /^\s*Delegated task node:delegated-task:/u;
+const DELEGATE_TOOL = /(?:^|__)delegate_task$/u;
+const UNLOGGED_REVIEW_CAP = 3;
+
 const typedText = (event) => {
   if (event.type === 'USER_INPUT' && event.source === 'USER_EXPLICIT' && typeof event.content === 'string') {
-    return ownWords(event.content.match(AGY_USER_REQUEST)?.[1] ?? event.content);
+    const raw = event.content.match(AGY_USER_REQUEST)?.[1] ?? event.content;
+    return DELEGATED_TASK_WAKE.test(raw) ? null : ownWords(raw);
   }
   if (event.type === 'event_msg' && event.payload?.type === 'user_message') return ownWords(String(event.payload.message ?? ''));
   if (event.attachment?.type === 'queued_command') return event.attachment.origin?.kind === 'human' ? ownWords(textOf(event.attachment.prompt)) : null;
@@ -735,7 +740,7 @@ const APPEND = /\.decisions\.tsv\b/u;
 const APPENDED = /Appended (?:a row|(\d+) rows) to (.+?\.tsv)\./gu;
 const CALL_IDS = /"(?:tool_use_id|call_id)":"([^"]+)"/gu;
 const TYPED_LINE = /"type":"user"|"role":"user"|"type":"user_message"|"type":"USER_INPUT"/u;
-const MAY_MATTER = /\.decisions\.tsv|Appended |AskUserQuestion|ask_question|"queued_command"|request_user_input|send_user_message_question_reply|"answers"|the user said:/u;
+const MAY_MATTER = /\.decisions\.tsv|Appended |AskUserQuestion|ask_question|"queued_command"|request_user_input|send_user_message_question_reply|"answers"|the user said:|delegate_task/u;
 const QUESTION_REPLY = /<send_user_message_question_reply>([\s\S]*?)<\/send_user_message_question_reply>/gu;
 const AGY_USER_REQUEST = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/u;
 // Claude Code puts this in a card's answer when the owner wrote a message instead.
@@ -764,10 +769,15 @@ async function sessionOf(path) {
   const writes = [];
   const said = [];
   const shown = [];
+  const reviewRounds = [];
   let cwd = null;
   let lastAppend = null;
   const hear = (at, text) => {
-    if (typeof text === 'string' && text.trim() && !UNANSWERED.test(text)) said.push({ at, text: plain(text) });
+    if (typeof text === 'string' && text.trim() && !UNANSWERED.test(text) && !DELEGATED_TASK_WAKE.test(text)) said.push({ at, text: plain(text) });
+  };
+  const noteReview = (at) => {
+    const prev = reviewRounds.at(-1);
+    if (!prev || Math.abs(Date.parse(at) - Date.parse(prev)) > 10_000) reviewRounds.push(at);
   };
   const show = (at, texts) => shown.push(...texts.map((text) => ({ at, text: plain(text) })));
   const opens = (id, at) => {
@@ -783,22 +793,29 @@ async function sessionOf(path) {
     cwd ??= (event.type === 'session_meta' ? event.payload?.cwd : event.cwd) ?? null;
     const at = event.timestamp ?? event.created_at;
     if (!at) continue;
+    let hasReviewUse = false;
     for (const part of Array.isArray(event.message?.content) ? event.message.content : []) {
       if (part.type === 'tool_use' && part.name === 'Bash' && APPEND.test(part.input?.command ?? '')) opens(part.id, at);
       if (part.type === 'tool_use' && part.name === 'AskUserQuestion') show(at, cardTexts(part.input?.questions));
+      if (part.type === 'tool_use' && DELEGATE_TOOL.test(part.name ?? '') && part.input?.role === 'review') hasReviewUse = true;
       if (part.type === 'tool_result' && calls.has(part.tool_use_id)) writes.push({ from: calls.get(part.tool_use_id), to: at, out: textOf(part.content) });
     }
+    if (hasReviewUse) reviewRounds.push(at);
     if (event.type === 'PLANNER_RESPONSE' && Array.isArray(event.tool_calls)) {
+      let hasAgyReview = false;
       for (const [index, call] of event.tool_calls.entries()) {
         if (call?.name === 'run_command' && APPEND.test(String(agyArg(call.args?.CommandLine) ?? ''))) opens(`agy:${event.step_index ?? at}:${index}`, at);
         if (call?.name === 'ask_question') show(at, cardTexts(agyArg(call.args?.questions)));
+        if (call?.name === 'call_mcp_tool' && agyArg(call.args?.ToolName) === 'delegate_task' && agyArg(call.args?.Arguments)?.role === 'review') hasAgyReview = true;
       }
+      if (hasAgyReview) reviewRounds.push(at);
     }
     if (event.type === 'GENERIC' && typeof event.content === 'string' && lastAppend && event.content.includes('Appended ')) {
       writes.push({ from: lastAppend, to: at, out: event.content });
     }
     if (event.type === 'USER_INPUT' && event.source === 'USER_EXPLICIT' && typeof event.content === 'string') {
-      hear(at, ownWords(event.content.match(AGY_USER_REQUEST)?.[1] ?? event.content));
+      const raw = event.content.match(AGY_USER_REQUEST)?.[1] ?? event.content;
+      if (!DELEGATED_TASK_WAKE.test(raw)) hear(at, ownWords(raw));
     }
     hear(at, typedText(event));
     const card = event.toolUseResult;
@@ -807,6 +824,7 @@ async function sessionOf(path) {
     if (/^(?:custom_tool_call|function_call)$/u.test(item?.type ?? '')) {
       const input = String(item.input ?? item.arguments ?? '');
       if (APPEND.test(input)) opens(item.call_id, at);
+      if (DELEGATE_TOOL.test(item.name ?? '') && parsed(input)?.role === 'review') noteReview(at);
       const questions = parsed(input)?.questions;
       if (Array.isArray(questions)) {
         cards.add(item.call_id);
@@ -827,7 +845,7 @@ async function sessionOf(path) {
       if (typeof reply?.question === 'string') show(at, [reply.question]);
     }
   }
-  return { cwd, writes, said, shown };
+  return { cwd, writes, said, shown, reviewRounds };
 }
 
 // The log's path as its caller typed it, absolute or relative to wherever the command ran.
@@ -896,7 +914,9 @@ export async function due(args, env, input) {
   const none = 'No stalled round and no second-plan stop answered without the owner in the rows this session logged.';
   const session = await sessionOf(path);
   const printed = session.writes.flatMap((write) => [...write.out.matchAll(APPENDED)].map((match) => ({ from: write.from, to: write.to, count: Number(match[1] ?? 1), log: match[2] })));
-  if (!printed.length) return hook ? emptyHook : none;
+  const lastOwnerAt = session.said.at(-1)?.at ?? null;
+  const unloggedReviews = session.reviewRounds.filter((at) => !lastOwnerAt || at > lastOwnerAt);
+  if (!printed.length && unloggedReviews.length < UNLOGGED_REVIEW_CAP) return hook ? emptyHook : none;
   // Claude Code's project dir names the main checkout even for a session in a worktree, and the payload's cwd follows
   // the session's cd, so the folder the transcript starts in comes first.
   const exists = (dir) => Boolean(dir) && existsSync(dir);
@@ -907,12 +927,25 @@ export async function due(args, env, input) {
   const writes = printed.map((write) => ({ ...write, key: printedKey(write.log, keys, dirs) })).filter((write) => write.key);
   const logs = mergedLogs(all.filter((log) => writes.some((write) => write.key === logKey(log, dirs))), dirs);
   const ours = ownRows(logs, writes);
-  const findings = logs.flatMap((log) => [
-    ...stalledRounds(log.rows)
-      .filter((round) => round.rows.some((row) => ours.has(row)))
-      .map((round) => ({ log, round: true, key: `${log.key} ${round.at} ${round.scope} round ${round.number}`, line: stallLine(round, log.path) })),
-    ...unsaidAnswers(log.rows, ours, session.said, session.shown).map(({ row, quotes }) => ({ log, key: `${log.key} ${row.at} answer ${row.decision}`, line: `the second-plan stop logged in ${stemOf(log.path)} at ${row.at.slice(0, 16)} quotes "${quotes.join('", "')}", which the owner never typed or picked before it` })),
-  ]);
+  const loggedReviewSinceOwner = [...ours].some((row) => row.phase === 'panel' && (!lastOwnerAt || row.at >= lastOwnerAt));
+  const findings = [
+    ...logs.flatMap((log) => [
+      ...stalledRounds(log.rows)
+        .filter((round) => round.rows.some((row) => ours.has(row)))
+        .map((round) => ({ log, round: true, key: `${log.key} ${round.at} ${round.scope} round ${round.number}`, line: stallLine(round, log.path) })),
+      ...unsaidAnswers(log.rows, ours, session.said, session.shown).map(({ row, quotes }) => ({ log, key: `${log.key} ${row.at} answer ${row.decision}`, line: `the second-plan stop logged in ${stemOf(log.path)} at ${row.at.slice(0, 16)} quotes "${quotes.join('", "')}", which the owner never typed or picked before it` })),
+    ]),
+    ...(unloggedReviews.length >= UNLOGGED_REVIEW_CAP && !loggedReviewSinceOwner
+      ? [
+          {
+            log: null,
+            round: true,
+            key: `unlogged-review ${lastOwnerAt ?? 'start'} round ${unloggedReviews.length}`,
+            line: `${unloggedReviews.length} unlogged delegate_task review rounds ran since the last owner message (latest at ${unloggedReviews.at(-1).slice(0, 16)}) without logging to .decisions.tsv`,
+          },
+        ]
+      : []),
+  ];
   if (!hook) return findings.length ? findings.map((finding) => `- ${finding.line}`).join('\n') : none;
   const seen = join(doctorHome(env), 'due');
   const markerOf = (finding) => join(seen, createHash('sha1').update(`${main} ${finding.key}`).digest('hex'));
@@ -920,7 +953,7 @@ export async function due(args, env, input) {
   if (!unseen.length) return emptyHook;
   const every = mergedLogs(all, dirs);
   const superseded = (await Promise.all(dirs.map(supersededIn))).flat();
-  const plansOf = new Map(unseen.map((finding) => [finding, topicWithChains(new Set([stemOf(finding.log.path)]), every, dirs, roots, superseded).plans.map((plan) => plan.stem)]));
+  const plansOf = new Map(unseen.map((finding) => [finding, finding.log ? topicWithChains(new Set([stemOf(finding.log.path)]), every, dirs, roots, superseded).plans.map((plan) => plan.stem) : []]));
   mkdirSync(seen, { recursive: true });
   const fresh = unseen.filter((finding) => claimed(markerOf(finding), finding.key));
   if (!fresh.length) return emptyHook;

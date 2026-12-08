@@ -19,7 +19,7 @@
   Commit and push the repair to that head branch.
 <!-- end -->
 <!-- end -->
-  Ignore unrelated diffs and never reset work you did not write. Reset proof cases in a fresh detached worktree; never run `git stash` (shared across worktrees).
+  Ignore unrelated diffs and never reset work you did not write. Reset proof cases in a fresh detached worktree; never run `git stash` or `git fetch --depth` (shared across worktrees).
 <!-- if delivery!=trunk -->
   Remove only worktrees this run created, landed task worktrees, or `cleanup`-safe ones.
 <!-- end -->
