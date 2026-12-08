@@ -14,7 +14,7 @@
 // safe. It writes its report to ~/Library/Logs/cleanup-daily/ and posts a
 // notification with the space freed and the rows left to decide.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
@@ -102,7 +102,25 @@ function run(folder) {
   return scan.status ?? 1;
 }
 
+const DAILY_HOUR = 5;
+const DAILY_MINUTE = 30;
+
+export function dailyReportName(now = new Date()) {
+  return `${now.toISOString().slice(0, 10)}.txt`;
+}
+
+export function isDailyReportDue(logsDir = LOGS, now = new Date()) {
+  const afterDailySchedule =
+    now.getHours() > DAILY_HOUR ||
+    (now.getHours() === DAILY_HOUR && now.getMinutes() >= DAILY_MINUTE);
+  if (!afterDailySchedule) return false;
+  return !existsSync(join(logsDir, dailyReportName(now)));
+}
+
 function drain(folder) {
+  if (isDailyReportDue(LOGS)) {
+    return run(folder);
+  }
   const sessionsFile = join(tmpdir(), `cleanup-drain-sessions-${process.pid}.json`);
   writeFileSync(sessionsFile, JSON.stringify(desktopSessions()));
   const scan = spawnSync(process.execPath, [SCAN, '--repos', folder, '--delete', '--clean-landed-only', '--sessions', sessionsFile], { encoding: 'utf8', maxBuffer: 1024 ** 3 });

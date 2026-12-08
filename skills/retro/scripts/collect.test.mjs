@@ -404,11 +404,16 @@ test('collectCheckTimings excludes covered cache hits, ranks heaviest by totalSe
   const prompts = summarizeAutomatedPrompts([
     { at: iso, source: 'a', text: '[T3 Code: agent] SLOT_FREE [card]' },
     { at: iso, source: 'a', text: 'Delegated task node:delegated-task:123 finished' },
+    { at: iso, source: 'a', text: 'Context handoff (full_thread_summary): Provider context handoff. Thread: mcp:123' },
     { at: iso, source: 'b', text: 'FRICTION [tooling]: broken check' },
+    { at: iso, source: 'c', text: '[T3 Code: agent] Act as the implementation sub-agent for this task. Local CI found step `lint` failing' },
   ]);
-  assert.equal(prompts.transportTotal, 2);
-  assert.equal(prompts.byTemplate.length, 1);
-  assert.equal(prompts.byTemplate[0].key, 'operator:friction(tooling)');
+  assert.equal(prompts.transportTotal, 3);
+  assert.equal(prompts.transportByKey['t3:context-handoff'], 1);
+  assert.deepEqual(
+    prompts.byTemplate.map((entry) => entry.key),
+    ['local-ci:fix(lint)', 'operator:friction(tooling)']
+  );
 });
 
 test('collectCheckTimings computes sinceLastRetro window without pre-fix outliers', () => {

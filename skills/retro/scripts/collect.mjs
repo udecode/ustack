@@ -27,7 +27,7 @@ const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const CMD_TIMEOUT_MS = 20_000;
 
 const AUTO_PROMPT_RE =
-  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|review) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
+  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|research|review|design|test|general) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
 const TRIVIAL_REPLY_RE =
   /^(?:go|ok|y|yes|no|n|sure|continue|proceed|done|thanks|thx|ok go|go all|yes go|looks good|lgtm|(?:ok\s+)?[/$]retro(?:\s+\S+)?)[.!?]*$/iu;
 const CORRECTION_RE =
@@ -145,9 +145,14 @@ function collectAssistantPrefixes(text, runtime, prefixes) {
 }
 
 export function automatedPromptKey(text) {
-  const s = String(text ?? '')
+  let s = String(text ?? '')
     .trim()
     .replace(/^\[T3 Code:[^\]]*\]\s*/iu, '');
+  if (/^Context handoff \(/iu.test(s)) return 't3:context-handoff';
+  s = s.replace(
+    /^Act as the (?:implementation|research|review|design|test|general) sub-agent for this task\.\s*/iu,
+    ''
+  );
   if (/^Continue where you left off\.\s+Your last turn was cut short/iu.test(s)) return 't3:auto-resume';
   if (/^SLOT_FREE\b/iu.test(s)) return 'operator:slot-free';
   if (/^INBOX_UPDATE\b/iu.test(s)) return 'inbox:update';
@@ -342,6 +347,7 @@ const listRecentTranscripts = (home, sinceMs) => {
 const TRANSPORT_PROMPT_KEYS = new Set([
   'inbox:update',
   'operator:slot-free',
+  't3:context-handoff',
   't3:delegated-task-result',
 ]);
 
