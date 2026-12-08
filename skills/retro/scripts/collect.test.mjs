@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import {
+  automatedPromptKey,
   classifyPrompt,
   cleanUserText,
   collectCheckTimings,
@@ -16,6 +17,7 @@ import {
   findStalledClaims,
   summarizeAutomatedPrompts,
   summarizeGitLog,
+  summarizeOwnerRepeatThemes,
 } from './collect.mjs';
 import {
   appendRetroHistory,
@@ -496,8 +498,12 @@ test('collectProductSignals reports missing parity ledgers, native selects, READ
   );
   mkdirSync(path.join(dir, 'private-apps/potion/.plate-ui-sync'), { recursive: true });
   writeFileSync(path.join(dir, 'private-apps/potion/.plate-ui-sync/last-sync.json'), '{}');
-  mkdirSync(path.join(dir, 'private-apps/potion/src'), { recursive: true });
+  mkdirSync(path.join(dir, 'private-apps/potion/src/registry/ui'), { recursive: true });
   writeFileSync(path.join(dir, 'private-apps/potion/src/app.tsx'), 'export const App = () => <div />;\n');
+  writeFileSync(
+    path.join(dir, 'private-apps/potion/src/registry/ui/calendar.tsx'),
+    "import * as CalendarPrimitive from '@ui-sdk/react/calendar';\nexport const Calendar = () => <select />;\n"
+  );
 
   mkdirSync(path.join(dir, 'private-apps/agent/src/components'), { recursive: true });
   writeFileSync(
@@ -553,4 +559,29 @@ test('collectProductSignals reports missing parity ledgers, native selects, READ
   assert.equal(retro.mode, 'product');
   assert.deepEqual(retro.scanners, {});
   assert.deepEqual(retro.product, product);
+});
+
+test('automatedPromptKey collapses pstack brief paths and summarizeOwnerRepeatThemes clusters repeated steering', () => {
+  assert.equal(
+    automatedPromptKey('[T3 Code: agent] Act as the review sub-agent for this task. Read and follow `/Users/zbeyens/.t3/worktrees/plate/t3-abc/docs/plans/artifacts/x/brief.md`'),
+    'pstack:subagent-brief'
+  );
+  assert.equal(
+    automatedPromptKey('Read /Users/zbeyens/.gemini/config/plugins/pstack/skills/poteto-mode/workflows/panel.md'),
+    'pstack:subagent-brief'
+  );
+  const themes = summarizeOwnerRepeatThemes([
+    { kind: 'correction', text: 'anything else we did miss?' },
+    { kind: 'request', text: 'rebase then $retro' },
+    { kind: 'correction', text: 'ok so we first miss a no-prose gate for landings' },
+    { kind: 'correction', text: 'dont forget we dont want to slow down dev for each landing - seconds not minutes' },
+    { kind: 'approval', text: 'go all' },
+  ]);
+  assert.deepEqual(
+    themes.map((t) => ({ count: t.count, theme: t.theme })),
+    [
+      { count: 2, theme: 'gate-not-prose-fast-land' },
+      { count: 2, theme: 'manual-convergence-loop' },
+    ]
+  );
 });

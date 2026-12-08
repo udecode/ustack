@@ -23,6 +23,7 @@ const SKILLS_ROOT = path.resolve(HERE, '../..');
 const DEFAULT_DAYS = 7;
 const MAX_PROMPTS = 40;
 const MAX_SCAN_FILES = 160;
+const MAX_SUBAGENT_SCAN_FILES = 160;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const CMD_TIMEOUT_MS = 20_000;
 
@@ -173,6 +174,9 @@ export function automatedPromptKey(text) {
     return step ? `local-ci:fix(${step})` : 'local-ci:fix';
   }
   if (/^Read [^\s]+\/\.agents\/skills\/operator\/SKILL\.md/iu.test(s)) return 'operator:watch-start';
+  if (/^Read (?:and (?:follow|execute)\b[^/`]* )?`?\/[^\s`]+\/(?:docs\/plans\/artifacts|pstack\/skills\/poteto-mode|providers\/antigravity)\//iu.test(s)) {
+    return 'pstack:subagent-brief';
+  }
   if (/^Process (?:queued or )?code-drifted/iu.test(s)) return 'triage:drift-or-queue';
   if (/^Judge zbot friction/iu.test(s)) return 'zbot:friction-judge';
   const skillRun = s.match(/^Run `(verdict|triage|hygiene)\b([^`]*)`/iu);
@@ -341,8 +345,47 @@ const listRecentTranscripts = (home, sinceMs) => {
     walk(codexSessions);
   }
 
-  return files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_SCAN_FILES);
+  return files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 };
+
+const SUBAGENT_TRANSCRIPT_HEAD_RE =
+  /Act as the (?:implementation|research|review|design|test|general) sub-agent for this task\.|You are an ephemeral (?:aswap|operator|pinned-\w+) |Read (?:and (?:follow|execute) )?`?\/[^\s`]+\/(?:docs\/plans\/artifacts|pstack\/skills\/poteto-mode|providers\/antigravity)\//u;
+
+const OWNER_REPEAT_THEMES = [
+  {
+    re: /\b(?:did(?:n't| we)? miss|anything else|you sure all|still red|keep red|next \$retro|\$retro next|rebase then \$retro|are we #1)\b/iu,
+    theme: 'manual-convergence-loop',
+  },
+  {
+    re: /\b(?:no-prose|improve the gate|gates? for|slow down dev|for each landing|seconds\b.*\bminutes)\b/iu,
+    theme: 'gate-not-prose-fast-land',
+  },
+  {
+    re: /\b(?:not my taste|be delusional|keep it simple|too verbose|first principles|monkeypatch|harsh honest)\b/iu,
+    theme: 'taste-and-simplicity-pushback',
+  },
+  {
+    re: /\b(?:got stuck|logged out|keychain|fix for next time)\b/iu,
+    theme: 'recurring-ops-friction',
+  },
+];
+
+export function summarizeOwnerRepeatThemes(entries) {
+  const buckets = new Map();
+  for (const entry of entries) {
+    if (entry.kind !== 'correction' && entry.kind !== 'request') continue;
+    for (const { re, theme } of OWNER_REPEAT_THEMES) {
+      if (!re.test(entry.text)) continue;
+      const cur = buckets.get(theme) ?? { count: 0, samples: [], theme };
+      cur.count += 1;
+      if (cur.samples.length < 3) cur.samples.push(entry.text.slice(0, 140));
+      buckets.set(theme, cur);
+    }
+  }
+  return [...buckets.values()]
+    .filter((b) => b.count >= 2)
+    .sort((a, b) => b.count - a.count || a.theme.localeCompare(b.theme));
+}
 
 const TRANSPORT_PROMPT_KEYS = new Set([
   'inbox:update',
@@ -391,14 +434,27 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
   const matched = [];
   const assistantPrefixes = new Set();
 
+  let humanScanned = 0;
+  let autoScanned = 0;
+
   for (const { file, runtime } of transcripts) {
+    if (humanScanned >= MAX_SCAN_FILES && autoScanned >= MAX_SUBAGENT_SCAN_FILES) break;
     let text;
     try {
       text = readFileSync(file, 'utf-8');
     } catch {
       continue;
     }
-    if (!matcher.test(file) && !matcher.test(text.slice(0, 12_000))) continue;
+    const head = text.slice(0, 12_000);
+    if (!matcher.test(file) && !matcher.test(head)) continue;
+    const isSubagent = SUBAGENT_TRANSCRIPT_HEAD_RE.test(head);
+    if (isSubagent) {
+      if (autoScanned >= MAX_SUBAGENT_SCAN_FILES) continue;
+      autoScanned += 1;
+    } else {
+      if (humanScanned >= MAX_SCAN_FILES) continue;
+      humanScanned += 1;
+    }
     matched.push({ file, runtime, text });
     collectAssistantPrefixes(text, runtime, assistantPrefixes);
   }
@@ -425,6 +481,7 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
     matchedTranscripts: matched.length,
     recentCorrections: all.filter((e) => e.kind === 'correction').slice(0, MAX_PROMPTS),
     recentRequests: all.filter((e) => e.kind === 'request').slice(0, 20),
+    repeatThemes: summarizeOwnerRepeatThemes(all),
   };
 }
 

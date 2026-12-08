@@ -34,9 +34,7 @@ In **`/retro product` mode** (`--product`), Stage 0 skips ops scanners and adds 
 - **2 Live Dogfooding Lanes (`Neon @high`, read-only repo, `/tmp` cleaned up):** (a) cold stranger install + docs/README truth check; (b) live flagship app browser driving across desktop and mobile.
 - **2 Fact-Mining Lanes (`Hydrogen @medium`):** (c) public API/export/registry dependency ergonomics; (d) external GitHub issue clusters and cross-browser/mobile E2E gaps.
 
-In default factory mode, inspect telemetry, 14d `git log --stat` heat, owner corrections, and past lanes (`retro-history.jsonl`), then choose **3 to 4 dynamic lanes**:
-- **2 to 3 Hot-Zone Miners** on active drift/churn areas (core/bridges/knip/dist, registry/templates/demos, relapse/CI/tests/plans, or tooling/skills/overrides).
-- **1 to 2 Fresh "Unmeasured Lane" Miners** on domains with zero recent coverage (buyer install funnel, mobile/device UX, build/Vercel cost, security/supply-chain, docs/AI-skill accuracy, prompt/token waste, or pstack overrides).
+In default factory mode, inspect telemetry, 14d heat, `ownerPrompts.repeatThemes`, and past lanes, then pick **3 to 4 dynamic lanes** (2–3 hot zones + 1–2 fresh unmeasured domains, always auditing top repeated owner steering for a shrink-only gate or loop fix instead of prose).
 
 ## Stage 1: Parallel Read-Only Fact Miners
 
@@ -69,7 +67,4 @@ Lead (`Neon @xhigh`) + cross-model skeptic (`claude-fable-5-2 @high` or `gpt-6.2
 node <skill>/scripts/collect.mjs <target> --days <n> --no-scanners --record --lanes '<lane1,lane2,...>' --cuts '[{"id":"<slug>","title":"<short title>","status":"executed|deferred|dropped","commit":"<sha>","reason":"<why>"}]'
 ```
 
-3. **Post-fix convergence loop:** Once approved cuts land, re-run Stages 0 to 2 automatically with fresh unmeasured lanes until ANY stop holds:
-   - **Threshold reached:** `0` `P0`/`P1` findings survive Stage 2 and no cut meets the leverage bar (`>= 20%` subtraction/simplification, new mechanical gate, or owner-level unlock).
-   - **Owner vision call:** Surviving high-leverage items are irreversible Bucket B bets awaiting owner reply.
-   - **Round cap:** `3` consecutive autonomous rounds without a fresh owner check-in.
+3. **Post-fix convergence loop (mandatory, never stop on Stage 0 alone):** Once approved cuts land, run a fresh Stage 0–2 pass on unmeasured lanes (and an adversarial Pass 2 gap hunt on high-stakes security/perf/UX cuts) until: (a) `0` `P0`/`P1` and `0` `>= 20%` cuts survive Stage 2, (b) surviving items need an owner Bucket B call, or (c) `3` autonomous rounds hit the cap.

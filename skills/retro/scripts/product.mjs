@@ -4,6 +4,7 @@ import path from 'node:path';
 const NATIVE_SELECT_RE = /<(?:select|NativeSelect)(?=[\s/>])/gu;
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 const NATIVE_SELECT_DEF_RE = /(?:^|\/)native-select\.[cm]?[jt]sx?$/u;
+const UPSTREAM_CALENDAR_RE = /(?:^|\/)registry\/(?:bases\/[^/]+\/)?ui\/calendar\.[cm]?[jt]sx?$/u;
 
 const readJsonSafe = (file) => {
   if (!existsSync(file)) return null;
@@ -75,6 +76,9 @@ export function collectFlagshipAppSignals(targetRoot) {
     for (const file of walkSourceFiles(path.join(appRoot, 'src'))) {
       if (TEST_FILE_RE.test(file) || NATIVE_SELECT_DEF_RE.test(file)) continue;
       const text = readFileSync(file, 'utf-8');
+      if (UPSTREAM_CALENDAR_RE.test(file) && text.includes('@ui-sdk/react/calendar')) {
+        continue;
+      }
       const matches = text.match(NATIVE_SELECT_RE);
       if (matches && matches.length > 0) {
         appSelectCount += matches.length;
