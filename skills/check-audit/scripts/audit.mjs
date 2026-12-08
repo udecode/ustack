@@ -421,15 +421,31 @@ function scanLandingAndChecks(root) {
   let landSteps = 0;
   let auditSteps = 0;
   let heavyLandSteps = [];
-  for (const candidate of ['tooling/scripts/check.mjs', 'scripts/check.mjs']) {
-    const full = path.join(root, candidate);
-    if (existsSync(full)) {
-      checkFile = candidate;
-      const text = readFileSync(full, 'utf-8');
-      landSteps = (text.match(/\bland:\s*true\b/gu) ?? []).length;
-      auditSteps = (text.match(/\baudit:\s*true\b|\boptIn:\s*['"]--audit['"]/gu) ?? []).length;
-      heavyLandSteps = extractHeavyLandSteps(text);
-      break;
+  const splitCheckDir = path.join(root, 'tooling/scripts/check');
+  const splitStepFiles = existsSync(splitCheckDir)
+    ? readdirSync(splitCheckDir)
+        .filter((name) => /^steps-.*\.mjs$/u.test(name) && name !== 'steps-formal.mjs')
+        .sort((a, b) => a.localeCompare(b))
+    : [];
+  if (splitStepFiles.length > 0) {
+    checkFile = 'tooling/scripts/check/steps.mjs';
+    const text = splitStepFiles
+      .map((name) => readFileSync(path.join(splitCheckDir, name), 'utf-8'))
+      .join('\n');
+    landSteps = (text.match(/\bland:\s*true\b/gu) ?? []).length;
+    auditSteps = (text.match(/\baudit:\s*true\b|\boptIn:\s*['"]--audit['"]/gu) ?? []).length;
+    heavyLandSteps = extractHeavyLandSteps(text);
+  } else {
+    for (const candidate of ['tooling/scripts/check.mjs', 'scripts/check.mjs']) {
+      const full = path.join(root, candidate);
+      if (existsSync(full)) {
+        checkFile = candidate;
+        const text = readFileSync(full, 'utf-8');
+        landSteps = (text.match(/\bland:\s*true\b/gu) ?? []).length;
+        auditSteps = (text.match(/\baudit:\s*true\b|\boptIn:\s*['"]--audit['"]/gu) ?? []).length;
+        heavyLandSteps = extractHeavyLandSteps(text);
+        break;
+      }
     }
   }
 

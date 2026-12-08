@@ -547,6 +547,9 @@ function validate(config) {
   if (config.freshEnv !== undefined && (!Array.isArray(config.freshEnv) || config.freshEnv.some((assignment) => typeof assignment !== 'string' || !/^[A-Za-z_]\w*=/u.test(assignment)))) {
     throw new Error('freshEnv must be a list of NAME=value assignments');
   }
+  if (config.postLand !== undefined && (!Array.isArray(config.postLand) || config.postLand.some((cmd) => typeof cmd !== 'string' || !cmd.trim()))) {
+    throw new Error('postLand must be a list of non-empty shell commands');
+  }
   const paths = config.reviewPaths;
   if (
     paths !== undefined &&

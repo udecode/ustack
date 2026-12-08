@@ -493,15 +493,15 @@ test('collectProductSignals reports missing parity ledgers, native selects, READ
 
   mkdirSync(path.join(dir, 'docs/plans/topics'), { recursive: true });
   writeFileSync(
-    path.join(dir, 'docs/plans/topics/potion-parity.md'),
-    '# Potion parity\n\n**Status:** `active`\n'
+    path.join(dir, 'docs/plans/topics/space-parity.md'),
+    '# Space parity\n\n**Status:** `active`\n'
   );
-  mkdirSync(path.join(dir, 'private-apps/potion/.plate-ui-sync'), { recursive: true });
-  writeFileSync(path.join(dir, 'private-apps/potion/.plate-ui-sync/last-sync.json'), '{}');
-  mkdirSync(path.join(dir, 'private-apps/potion/src/registry/ui'), { recursive: true });
-  writeFileSync(path.join(dir, 'private-apps/potion/src/app.tsx'), 'export const App = () => <div />;\n');
+  mkdirSync(path.join(dir, 'private-apps/space/.plate-ui-sync'), { recursive: true });
+  writeFileSync(path.join(dir, 'private-apps/space/.plate-ui-sync/last-sync.json'), '{}');
+  mkdirSync(path.join(dir, 'private-apps/space/src/registry/ui'), { recursive: true });
+  writeFileSync(path.join(dir, 'private-apps/space/src/app.tsx'), 'export const App = () => <div />;\n');
   writeFileSync(
-    path.join(dir, 'private-apps/potion/src/registry/ui/calendar.tsx'),
+    path.join(dir, 'private-apps/space/src/registry/ui/calendar.tsx'),
     "import * as CalendarPrimitive from '@ui-sdk/react/calendar';\nexport const Calendar = () => <select />;\n"
   );
 

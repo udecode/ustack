@@ -918,44 +918,49 @@ function checkRepoSpecificGuards(root, addFinding) {
     }
   }
 
-  // 20. ai-model-picker-parity (Potion client catalog vs server free allowlist)
-  const potionAiConfigRel =
-    'private-apps/potion/src/registry/components/editor/ai-config.ts';
-  const potionAiModelsRel = 'private-apps/potion/src/server/ai-models.ts';
-  if (
-    existsSync(path.join(root, potionAiConfigRel)) &&
-    existsSync(path.join(root, potionAiModelsRel))
-  ) {
-    const configText = stripCodeComments(
-      readFileSync(path.join(root, potionAiConfigRel), 'utf-8')
-    );
-    const modelsText = stripCodeComments(
-      readFileSync(path.join(root, potionAiModelsRel), 'utf-8')
-    );
-    const freeSetMatch = modelsText.match(
-      /ALLOWED_FREE_AI_MODELS[^=]*=\s*new\s+Set\s*\(\s*\[([\s\S]*?)\]\s*\)/u
-    );
-    if (freeSetMatch) {
+  // 20. ai-model-picker-parity (app client catalog vs server free allowlist)
+  for (const appsDir of ['private-apps', 'apps']) {
+    const appsAbs = path.join(root, appsDir);
+    if (!existsSync(appsAbs)) continue;
+    for (const entry of readdirSync(appsAbs, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const appAiConfigRel = `${appsDir}/${entry.name}/src/registry/components/editor/ai-config.ts`;
+      const appAiModelsRel = `${appsDir}/${entry.name}/src/server/ai-models.ts`;
+      if (
+        !existsSync(path.join(root, appAiConfigRel)) ||
+        !existsSync(path.join(root, appAiModelsRel))
+      ) {
+        continue;
+      }
+      const configText = stripCodeComments(
+        readFileSync(path.join(root, appAiConfigRel), 'utf-8')
+      );
+      const modelsText = stripCodeComments(
+        readFileSync(path.join(root, appAiModelsRel), 'utf-8')
+      );
+      const freeSetMatch = modelsText.match(
+        /ALLOWED_FREE_AI_MODELS[^=]*=\s*new\s+Set\s*\(\s*\[([\s\S]*?)\]\s*\)/u
+      );
+      if (!freeSetMatch) continue;
       const freeModels = new Set(
         [...freeSetMatch[1].matchAll(/['"]([^'"]+)['"]/gu)].map((m) => m[1])
       );
       const catalogMatch = configText.match(
         /AI_MODEL_CATALOG[^=]*=\s*\[([\s\S]*?)\];/u
       );
-      if (catalogMatch) {
-        const entries = catalogMatch[1].match(/\{[^{}]*\}/gu) ?? [];
-        for (const entry of entries) {
-          const gwMatch = entry.match(/gatewayModelId\s*:\s*['"]([^'"]+)['"]/u);
-          if (!gwMatch) continue;
-          const modelId = gwMatch[1];
-          const isAdminOnly = /\badminOnly\s*:\s*true\b/u.test(entry);
-          if (!freeModels.has(modelId) && !isAdminOnly) {
-            addFinding(
-              'ai-model-picker-parity',
-              potionAiConfigRel,
-              `Model "${modelId}" is not in ALLOWED_FREE_AI_MODELS and must set adminOnly: true`
-            );
-          }
+      if (!catalogMatch) continue;
+      const entries = catalogMatch[1].match(/\{[^{}]*\}/gu) ?? [];
+      for (const item of entries) {
+        const gwMatch = item.match(/gatewayModelId\s*:\s*['"]([^'"]+)['"]/u);
+        if (!gwMatch) continue;
+        const modelId = gwMatch[1];
+        const isAdminOnly = /\badminOnly\s*:\s*true\b/u.test(item);
+        if (!freeModels.has(modelId) && !isAdminOnly) {
+          addFinding(
+            'ai-model-picker-parity',
+            appAiConfigRel,
+            `Model "${modelId}" is not in ALLOWED_FREE_AI_MODELS and must set adminOnly: true`
+          );
         }
       }
     }

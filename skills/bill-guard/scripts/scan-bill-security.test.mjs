@@ -49,9 +49,9 @@ test('rules 1-4: Cloudflare wrangler guards (workers_dev, observability sampling
     );
     write(
       root,
-      'private-apps/potion/wrangler.jsonc',
+      'private-apps/space/wrangler.jsonc',
       `{
-        "name": "potion",
+        "name": "space",
         "account_id": "acct-1",
         "workers_dev": false,
         "observability": { "enabled": true, "head_sampling_rate": 0.5 },
@@ -83,9 +83,9 @@ test('rules 1-4: Cloudflare wrangler guards (workers_dev, observability sampling
     );
     write(
       root,
-      'private-apps/potion/wrangler.jsonc',
+      'private-apps/space/wrangler.jsonc',
       `{
-        "name": "potion",
+        "name": "space",
         "account_id": "acct-1",
         "workers_dev": false,
         "observability": { "enabled": true, "head_sampling_rate": 0.05 },
@@ -269,7 +269,7 @@ test('rules 12-13: Upstash ratelimit hardening and IPv6 /64 masking', () => {
     );
     write(
       root,
-      'private-apps/potion/src/server/ratelimit.ts',
+      'private-apps/space/src/server/ratelimit.ts',
       `import { Ratelimit } from '@upstash/ratelimit';
       export const rl = new Ratelimit({ analytics: false, prefix: '@plate/ratelimit' });
       export const ok = (res: { reason?: string }) => res.reason === 'timeout';`
@@ -296,9 +296,9 @@ test('rules 12-13: Upstash ratelimit hardening and IPv6 /64 masking', () => {
     );
     write(
       root,
-      'private-apps/potion/src/server/ratelimit.ts',
+      'private-apps/space/src/server/ratelimit.ts',
       `import { Ratelimit } from '@upstash/ratelimit';
-      export const rl = new Ratelimit({ analytics: false, prefix: '@potion/ratelimit' });
+      export const rl = new Ratelimit({ analytics: false, prefix: '@space/ratelimit' });
       export const ok = (res: { reason?: string }) => res.reason === 'timeout';`
     );
 
@@ -414,8 +414,8 @@ test('.bill-guard.json suppresses active allowlisted findings and fails on expir
   withTempRepo((root) => {
     write(
       root,
-      'private-apps/potion/wrangler.jsonc',
-      `{ "name": "potion", "limits": { "cpu_ms": 500 } }`
+      'private-apps/space/wrangler.jsonc',
+      `{ "name": "space", "limits": { "cpu_ms": 500 } }`
     );
     write(
       root,
@@ -424,7 +424,7 @@ test('.bill-guard.json suppresses active allowlisted findings and fails on expir
         allow: [
           {
             expires: '2026-12-31',
-            file: 'private-apps/potion/wrangler.jsonc',
+            file: 'private-apps/space/wrangler.jsonc',
             reason: 'Pending custom domain migration',
             rule: 'cf-workers-dev',
           },
@@ -451,22 +451,22 @@ test('rules 19-24: AI error redaction, model picker parity, files/download limit
   withTempRepo((root) => {
     write(
       root,
-      'private-apps/potion/src/server/ai.ts',
+      'private-apps/space/src/server/ai.ts',
       `export async function x() { return Response.json({ error: error instanceof Error ? error.message : 'fail' }, { status: 500 }); }\n`
     );
     write(
       root,
-      'private-apps/potion/src/server/ai-models.ts',
+      'private-apps/space/src/server/ai-models.ts',
       `export const isAiDisabled = () => process.env.AI_DISABLED === '1';\nexport const ALLOWED_FREE_AI_MODELS = new Set(['google/gemini-4-hydrogen']);\n`
     );
     write(
       root,
-      'private-apps/potion/src/registry/components/editor/ai-config.ts',
+      'private-apps/space/src/registry/components/editor/ai-config.ts',
       `export const AI_MODEL_CATALOG = [{ gatewayModelId: 'anthropic/claude-opus-5.5', id: 'anthropic/claude-opus-5.5', label: 'Opus' }];\n`
     );
     write(
       root,
-      'private-apps/potion/src/server/files.ts',
+      'private-apps/space/src/server/files.ts',
       `export async function h(req: Request) { if (req.method === 'GET') { await checkRatelimit(req, null, 'public'); } }\n`
     );
     write(
@@ -500,17 +500,17 @@ test('rules 19-24: AI error redaction, model picker parity, files/download limit
 
     write(
       root,
-      'private-apps/potion/src/server/ai.ts',
+      'private-apps/space/src/server/ai.ts',
       `export async function x() { return Response.json({ error: 'AI copilot failed' }, { status: 500 }); }\n`
     );
     write(
       root,
-      'private-apps/potion/src/registry/components/editor/ai-config.ts',
+      'private-apps/space/src/registry/components/editor/ai-config.ts',
       `export const AI_MODEL_CATALOG = [{ adminOnly: true, gatewayModelId: 'anthropic/claude-opus-5.5', id: 'anthropic/claude-opus-5.5', label: 'Opus' }];\n`
     );
     write(
       root,
-      'private-apps/potion/src/server/files.ts',
+      'private-apps/space/src/server/files.ts',
       `export async function h(req: Request) { if (req.method === 'GET') { await checkRatelimit(req, null, 'files/download'); } }\n`
     );
     write(

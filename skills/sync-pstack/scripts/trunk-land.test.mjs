@@ -505,3 +505,30 @@ test('land preserves mtimes of unchanged blobs across rebase and bumps merged fi
   assert.equal(git(clone, 'status', '--porcelain'), '');
   assert.equal(statSync(join(clone, 'nested/file.txt')).mtimeMs, oldMs);
 });
+
+test('land runs configured postLand commands after push and skips them on --dry', async () => {
+  const { dir, clone, message } = trunk();
+  git(clone, 'config', 'pstack.delivery', 'push');
+  const marker = join(dir, 'post-land-ran');
+  const configPath = join(clone, '.agents/pstack.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.postLand = [`echo landed >> ${JSON.stringify(marker)}`];
+  writeFileSync(configPath, JSON.stringify(config));
+  git(clone, 'commit', '--quiet', '-am', 'add postLand hook');
+  git(clone, 'push', '--quiet', 'origin', 'HEAD:next');
+  git(clone, 'fetch', '--quiet', 'origin');
+
+  writeFileSync(join(clone, 'a.txt'), 'post-land\n');
+  const dry = helper('land.mjs', clone, ['--message', message(GOOD), '--dry']);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(existsSync(marker), false);
+
+  const run = helper('land.mjs', clone, ['--message', message(GOOD)]);
+  assert.equal(run.status, 0, run.stderr);
+  const deadline = Date.now() + 5000;
+  while (!existsSync(marker) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(existsSync(marker), true, 'postLand command should run after push');
+  assert.equal(readFileSync(marker, 'utf8').trim(), 'landed');
+});

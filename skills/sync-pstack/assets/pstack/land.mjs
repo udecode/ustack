@@ -110,7 +110,7 @@ process.chdir(must('rev-parse', '--show-toplevel'));
 const helpersDir = relative(realpathSync(process.cwd()), realpathSync(dirname(fileURLToPath(import.meta.url))));
 const common = must('rev-parse', '--path-format=absolute', '--git-common-dir');
 const config = JSON.parse(readFileSync('.agents/pstack.json', 'utf8'));
-const { branch, protected: guarded, lintFix, plans = 'docs/plans', companion, generated = [], freshEnv = [], landChecks = [] } = config;
+const { branch, protected: guarded, lintFix, plans = 'docs/plans', companion, generated = [], freshEnv = [], landChecks = [], postLand = [] } = config;
 checks.splice(0, checks.length, ...new Set([...landChecks, ...checks]));
 const fresh = freshEnv.find((assignment) => {
   const at = assignment.indexOf('=');
@@ -834,6 +834,10 @@ if (mode === 'push') {
   const scanScript = join(dirname(common), '.agents', 'skills', 'cleanup', 'scripts', 'scan.mjs');
   if (existsSync(scanScript)) {
     try { spawn(process.execPath, [scanScript, '--drain', '--repo', dirname(common)], { cwd: dirname(common), detached: true, stdio: 'ignore' }).unref(); } catch {}
+  }
+  for (const command of Array.isArray(postLand) ? postLand : []) {
+    if (typeof command !== 'string' || !command.trim()) continue;
+    try { spawn('sh', ['-c', command], { cwd: process.cwd(), detached: true, stdio: 'ignore' }).unref(); } catch {}
   }
 } else {
   const slug = message.subject.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 50);
