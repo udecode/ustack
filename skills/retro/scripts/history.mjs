@@ -210,6 +210,16 @@ export function parseCutsArg(cutsJson) {
         `Invalid --cuts[${index}].status (${JSON.stringify(cut.status)}): expected executed|deferred|dropped.`
       );
     }
+    if (cut.resolvesThemes !== undefined) {
+      if (
+        !Array.isArray(cut.resolvesThemes) ||
+        cut.resolvesThemes.some((theme) => typeof theme !== 'string' || !theme.trim())
+      ) {
+        throw new Error(
+          `Invalid --cuts[${index}].resolvesThemes: expected an array of non-empty strings.`
+        );
+      }
+    }
   }
   return parsed;
 }
@@ -243,6 +253,27 @@ export function appendRetroHistory(commonDir, entry) {
   return file;
 }
 
+function snapshotOwnerRepeatThemes(report, cuts) {
+  const themes = Array.isArray(report.ownerPrompts?.repeatThemes)
+    ? report.ownerPrompts.repeatThemes
+    : [];
+  const resolved = new Set();
+  for (const cut of cuts) {
+    if (cut.status !== 'executed') continue;
+    resolved.add(cut.id);
+    if (Array.isArray(cut.resolvesThemes)) {
+      for (const theme of cut.resolvesThemes) resolved.add(theme.trim());
+    }
+  }
+  return themes
+    .filter((t) => t && typeof t.theme === 'string' && t.theme)
+    .map((t) => ({
+      count: t.count,
+      id: t.theme,
+      resolved: resolved.has(t.theme),
+    }));
+}
+
 export function recordRetroRun(commonDir, report, cutsJson, lanesArg = null) {
   const cuts = parseCutsArg(cutsJson);
   const lanes = parseLanesArg(lanesArg);
@@ -252,5 +283,6 @@ export function recordRetroRun(commonDir, report, cutsJson, lanesArg = null) {
     days: report.days,
     ...(lanes.length ? { lanes } : {}),
     metrics: snapshotMetrics(report),
+    ownerRepeatThemes: snapshotOwnerRepeatThemes(report, cuts),
   });
 }

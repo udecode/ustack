@@ -16,7 +16,7 @@
 // and runs checks in their own process group with PSTACK_LAND_CHECK=1.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -181,13 +181,8 @@ let moves = 0;
 let declines = 0;
 let outages = 0;
 
-const takeCores = () => {
-  share ??= reserve(LAND_WORKERS, 'land.mjs', { first: true });
-};
-const dropCores = () => {
-  share?.();
-  share = null;
-};
+const takeCores = () => { share ??= reserve(LAND_WORKERS, 'land.mjs', { first: true }); };
+const dropCores = () => { share?.(); share = null; };
 
 function waitOut(tries, note) {
   const wait = OUTAGE_WAITS[tries];
@@ -493,6 +488,7 @@ async function pushCompanion(lead, publicLanded) {
     await retry(`${pair.dir}'s origin/${branch}`);
   }
   console.log(`Landed ${cmust('rev-parse', '--short', 'HEAD')} on ${pair.dir}'s origin/${branch}`);
+  return cmust('rev-parse', 'HEAD');
 }
 
 // The owner and name of a remote's repository, from its URL's last two path parts.
@@ -758,12 +754,7 @@ async function check(rebased = false) {
   }
   for (const command of checks) {
     const run = await runCheck(command);
-    if (run.stopped) {
-      fail(
-        `land.mjs stopped ${command} at ${DEADLINE / 60_000} minutes into the run. ${RECHECK_LOCAL}`,
-        EX_TEMPFAIL
-      );
-    }
+    if (run.stopped) fail(`land.mjs stopped ${command} at ${DEADLINE / 60_000} minutes into the run. ${RECHECK_LOCAL}`, EX_TEMPFAIL);
     if (run.status === 0) continue;
     const late = await lateCompanionHalf();
     if (late) {
@@ -781,10 +772,7 @@ async function check(rebased = false) {
 
 async function retry(where) {
   if (moves >= RETRIES || elapsed() >= DEADLINE) {
-    fail(
-      `${where} moved, and ${moves >= RETRIES ? `it had moved ${RETRIES} times already while land.mjs checked` : `the run has reached ${DEADLINE / 60_000} minutes`}. ${RECHECK_LOCAL}`,
-      EX_TEMPFAIL
-    );
+    fail(`${where} moved, and ${moves >= RETRIES ? `it had moved ${RETRIES} times already while land.mjs checked` : `the run has reached ${DEADLINE / 60_000} minutes`}. ${RECHECK_LOCAL}`, EX_TEMPFAIL);
   }
   moves += 1;
   console.log(`${where} moved; rebasing and pushing again (retry ${moves} of ${RETRIES})`);
@@ -820,10 +808,7 @@ if (mode === 'push') {
     } else if (declined && waitOut(declines, `GitHub declined the push to ${branch} with an empty GH006; pushing again`)) {
       declines += 1;
     } else if (declined) {
-      fail(
-        `GitHub declined the push to ${branch} with an empty GH006 ${declines === 0 ? 'once' : `${declines + 1} times`}, over the ${Math.round(elapsed() / 60_000)} minutes land.mjs has run. ${keptLocal}\n${run.stderr.trim()}`,
-        EX_TEMPFAIL
-      );
+      fail(`GitHub declined the push to ${branch} with an empty GH006 ${declines === 0 ? 'once' : `${declines + 1} times`}, over the ${Math.round(elapsed() / 60_000)} minutes land.mjs has run. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
     } else if (TRANSIENT.test(run.stderr)) {
       if (waitOutOutage(`git push origin HEAD:${branch}`)) continue;
       fail(`git push origin HEAD:${branch} still failed on the connection or with a server error. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
@@ -831,11 +816,21 @@ if (mode === 'push') {
       fail(`git push origin HEAD:${branch} failed: ${run.stderr.trim()}`);
     }
   }
+  const pushedSha = landing.own ? must('rev-parse', 'HEAD') : null;
   if (landing.own) {
     console.log(`Landed ${must('rev-parse', '--short', 'HEAD')} on origin/${branch}: ${message.subject}`);
     landing.own = false;
   }
-  if (landing.theirs) await pushCompanion(lead, pushesPublic);
+  const pushedPrivateSha = landing.theirs ? await pushCompanion(lead, pushesPublic) : null;
+  if (pushesPublic || landing.theirs) {
+    try {
+      const log = join(common, 'pstack-landings.jsonl');
+      appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), branch, sha: pushedSha, worktree: basename(process.cwd()), privateSha: pushedPrivateSha ?? null })}\n`);
+      if (statSync(log).size > 2 * 1024 * 1024) {
+        writeFileSync(log, `${readFileSync(log, 'utf8').trimEnd().split('\n').slice(-2000).join('\n')}\n`);
+      }
+    } catch {}
+  }
   const scanScript = join(dirname(common), '.agents', 'skills', 'cleanup', 'scripts', 'scan.mjs');
   if (existsSync(scanScript)) {
     try { spawn(process.execPath, [scanScript, '--drain', '--repo', dirname(common)], { cwd: dirname(common), detached: true, stdio: 'ignore' }).unref(); } catch {}

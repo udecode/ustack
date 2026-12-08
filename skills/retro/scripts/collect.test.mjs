@@ -585,3 +585,70 @@ test('automatedPromptKey collapses pstack brief paths and summarizeOwnerRepeatTh
     ]
   );
 });
+
+test('recordRetroRun persists ownerRepeatThemes and validates resolvesThemes on cuts', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'retro-themes-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+
+  assert.throws(
+    () => parseCutsArg('[{"id":"c1","status":"executed","resolvesThemes":"bad"}]'),
+    /resolvesThemes: expected an array of non-empty strings/
+  );
+  assert.throws(
+    () => parseCutsArg('[{"id":"c1","status":"executed","resolvesThemes":["ok","  "]}]'),
+    /resolvesThemes: expected an array of non-empty strings/
+  );
+  assert.throws(
+    () => parseCutsArg('[{"id":"c1","status":"executed","resolvesThemes":[42]}]'),
+    /resolvesThemes: expected an array of non-empty strings/
+  );
+
+  const report = {
+    collectedAt: '2026-12-08T10:00:00.000Z',
+    days: 7,
+    git: { reverts: 0, total: 3, types: { feat: 1, fix: 2 }, worktreeCount: 1 },
+    ownerPrompts: {
+      counts: { correction: 4 },
+      repeatThemes: [
+        { count: 3, samples: ['no prose gate'], theme: 'gate-not-prose-fast-land' },
+        { count: 2, samples: ['manual loop'], theme: 'manual-convergence-loop' },
+        { count: 2, samples: ['stale claim'], theme: 'stalled-claims' },
+      ],
+    },
+  };
+
+  const file = recordRetroRun(
+    dir,
+    report,
+    JSON.stringify([
+      {
+        commit: 'aaa1111',
+        id: 'add-prose-ratchet',
+        resolvesThemes: ['gate-not-prose-fast-land'],
+        status: 'executed',
+        title: 'Add prose ratchet',
+      },
+      {
+        commit: 'bbb2222',
+        id: 'manual-convergence-loop',
+        status: 'executed',
+        title: 'Automate convergence',
+      },
+      {
+        id: 'defer-stalled',
+        reason: 'next sprint',
+        resolvesThemes: ['stalled-claims'],
+        status: 'deferred',
+        title: 'Defer stalled claims',
+      },
+    ])
+  );
+
+  const saved = JSON.parse(execFileSync('tail', ['-n', '1', file], { encoding: 'utf-8' }));
+  assert.deepEqual(saved.cuts[0].resolvesThemes, ['gate-not-prose-fast-land']);
+  assert.deepEqual(saved.ownerRepeatThemes, [
+    { count: 3, id: 'gate-not-prose-fast-land', resolved: true },
+    { count: 2, id: 'manual-convergence-loop', resolved: true },
+    { count: 2, id: 'stalled-claims', resolved: false },
+  ]);
+});

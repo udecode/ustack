@@ -9,16 +9,16 @@ metadata:
 
 # Retro (out-of-the-loop third-eye factory & codebase audit)
 
-Automated loops (`/ceo`, CI fixers, hygiene) optimize inside existing rules; they rarely question premises or spot unmeasured rot. `/retro` is the manual meta-audit with dynamic lanes, strict fact-vs-judgment model separation, retro self-auditing, a visual health dashboard, and a post-fix convergence loop until findings drop below threshold.
+Automated loops (`/ceo`, CI fixers, hygiene) optimize inside existing rules and miss premise rot. `/retro` runs dynamic lanes, strict fact-vs-judgment separation, self-audit, a visual dashboard, and a post-fix convergence loop until findings drop below threshold.
 
-Stay read-only until the owner picks cuts. Never schedule `/retro` in an automated loop.
+Stay read-only until the owner picks cuts. Never run `/retro` on a blind cron; only trigger on 0-token anomaly tripwires (auto-land Sol-gated Bucket A, max 2 convergence rounds; route Bucket B to Owner Inbox as `bold-bet`). Keep manual `/retro` and `/retro product` out-of-the-loop.
 
 ## Model-tier law
 
-- `gemini-4-hydrogen @medium`: read-only **fact mining only** (counts, git/log/disk extraction). Never use Hydrogen for any act (zero judgment, cuts, coding, or reviews).
+- `gemini-4-hydrogen @medium`: read-only **fact mining only** (counts, git/log/disk). Never use Hydrogen for judgment, cuts, coding, or reviews.
 - `gemini-4-neon @medium`: trivial acts (narrow config/doc/mechanical edits).
 - `gemini-4-neon @high`: default for coding, worktree cuts, and reviews.
-- `gemini-4-neon @xhigh` + cross-model skeptic (`claude-fable-5-2 @high` / `gpt-6.2-sol @xhigh`): all `/retro` lane selection, judging, adversarial checks, Third-Eye cuts, and retro self-audit.
+- `gemini-4-neon @xhigh` + cross-model skeptic (`claude-fable-5-2 @high` / `gpt-6.2-sol @xhigh`): lane selection, judging, adversarial checks, Third-Eye cuts, self-audit.
 
 ## Stage 0: Telemetry + Dynamic Lanes (never static)
 
@@ -28,13 +28,13 @@ Run once (`--days 7` default; add `--product` for `/retro product`):
 node <skill>/scripts/collect.mjs <target> [--product] [--days 7] [--json]
 ```
 
-Gathers owner corrections, automated prompt churn, git yield, `codeHealth` (via `tooling/scripts/ceo/health-snapshot.mjs` when present, else git fallback), launchd glue, check timings, `impossible.tsv`, sibling scanners (`skill-audit`, `check-audit`, `pstack-doctor`), and `retro-history.jsonl` deltas.
+Gathers owner corrections, automated churn, git yield, `codeHealth` (`tooling/scripts/ceo/health-snapshot.mjs` or git fallback), launchd glue, check timings, `impossible.tsv`, scanners (`skill-audit`, `check-audit`, `pstack-doctor`), and `retro-history.jsonl` deltas.
 
 In **`/retro product` mode** (`--product`), Stage 0 skips ops scanners and adds `product` signals: flagship app parity ledgers, UI-sync state, native `<select>` hits, published package README export drift, and Playwright mobile coverage. Target the GA production surface (do not flag pre-GA beta URL/channel splits as P0/P1), reuse existing triage/claims instead of opening a second bug backlog, and pick **3 to 4 product lanes**:
 - **2 Live Dogfooding Lanes (`Neon @high`, read-only repo, `/tmp` cleaned up):** (a) cold stranger install + docs/README truth check; (b) live flagship app browser driving across desktop and mobile.
 - **2 Fact-Mining Lanes (`Hydrogen @medium`):** (c) public API/export/registry dependency ergonomics; (d) external GitHub issue clusters and cross-browser/mobile E2E gaps.
 
-In default factory mode, inspect telemetry, 14d heat, `ownerPrompts.repeatThemes`, and past lanes, then pick **3 to 4 dynamic lanes** (2–3 hot zones + 1–2 fresh unmeasured domains, always auditing top repeated owner steering for a shrink-only gate or loop fix instead of prose).
+In factory mode, inspect telemetry, 14d heat, `ownerPrompts.repeatThemes`, and past lanes; pick **3 to 4 dynamic lanes** (2-3 hot zones + 1-2 unmeasured domains, always auditing top repeated owner steering for a shrink-only gate or loop fix over prose).
 
 ## Stage 1: Parallel Read-Only Fact Miners
 
@@ -52,7 +52,7 @@ Lead (`Neon @xhigh`) + cross-model skeptic (`claude-fable-5-2 @high` or `gpt-6.2
 
 ## Stage 3: Dashboard + 2-Bucket Owner Menu
 
-1. When `tooling/scripts/ceo/health-snapshot.mjs` exists, refresh `docs/team/factory-health.html`, verify a compact theme-native view (`height <= 2000`) via `html_preview`, and show it inline via `html_render` (never restate the page in prose).
+1. If `health-snapshot.mjs` exists, refresh `docs/team/factory-health.html`, verify compact view (`height <= 2000`) via `html_preview`, and render via `html_render` (do not restate in prose).
 2. Lead with a 1-sentence blunt verdict + key deltas, then **at most 6 items** in two buckets:
    - **Bucket A: Missing Mechanical Gates, Auto-`/ceo` & `/retro` Self-Upgrades**
    - **Bucket B: Bold "Third-Eye" Cuts & Bets**
@@ -64,7 +64,7 @@ Lead (`Neon @xhigh`) + cross-model skeptic (`claude-fable-5-2 @high` or `gpt-6.2
 2. Record snapshot and cut statuses (`executed|deferred|dropped`) to `<git-common-dir>/retro-history.jsonl`:
 
 ```sh
-node <skill>/scripts/collect.mjs <target> --days <n> --no-scanners --record --lanes '<lane1,lane2,...>' --cuts '[{"id":"<slug>","title":"<short title>","status":"executed|deferred|dropped","commit":"<sha>","reason":"<why>"}]'
+node <skill>/scripts/collect.mjs <target> --days <n> --no-scanners --record --lanes '<lane1,lane2,...>' --cuts '[{"id":"<slug>","title":"<short title>","status":"executed|deferred|dropped","commit":"<sha>","reason":"<why>","resolvesThemes":["<theme>"]}]'
 ```
 
-3. **Post-fix convergence loop (mandatory, never stop on Stage 0 alone):** Once approved cuts land, run a fresh Stage 0–2 pass on unmeasured lanes (and an adversarial Pass 2 gap hunt on high-stakes security/perf/UX cuts) until: (a) `0` `P0`/`P1` and `0` `>= 20%` cuts survive Stage 2, (b) surviving items need an owner Bucket B call, or (c) `3` autonomous rounds hit the cap.
+3. **Post-fix convergence loop (mandatory, never stop on Stage 0 alone):** Once approved cuts land, run a fresh Stage 0-2 pass on unmeasured lanes (and an adversarial Pass 2 gap hunt on high-stakes security/perf/UX cuts) until: (a) `0` `P0`/`P1` and `0` `>= 20%` cuts survive Stage 2, (b) surviving items need an owner Bucket B call, or (c) `3` autonomous rounds hit the cap.
