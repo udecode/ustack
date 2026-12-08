@@ -24,6 +24,7 @@ import {
   parseLanesArg,
   recordRetroRun,
 } from './history.mjs';
+import { collectProductSignals } from './product.mjs';
 
 test('cleanUserText and classifyPrompt strip wrappers and separate corrections, approvals, and automated prompts', () => {
   const wrapped = `<USER_REQUEST>
@@ -477,4 +478,74 @@ test('findStalledClaims flags silent claimed running threads while ignoring acti
   assert.equal(stalled[0].claim, 'triage:ui');
   assert.equal(stalled[0].silentMinutes, 415);
   assert.equal(stalled[0].latestRunId, 'r-1');
+});
+
+test('collectProductSignals reports missing parity ledgers, native selects, README export drift, and missing mobile Playwright projects', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'retro-product-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+
+  mkdirSync(path.join(dir, 'docs/plans/topics'), { recursive: true });
+  writeFileSync(
+    path.join(dir, 'docs/plans/topics/potion-parity.md'),
+    '# Potion parity\n\n**Status:** `active`\n'
+  );
+  mkdirSync(path.join(dir, 'private-apps/potion/.plate-ui-sync'), { recursive: true });
+  writeFileSync(path.join(dir, 'private-apps/potion/.plate-ui-sync/last-sync.json'), '{}');
+  mkdirSync(path.join(dir, 'private-apps/potion/src'), { recursive: true });
+  writeFileSync(path.join(dir, 'private-apps/potion/src/app.tsx'), 'export const App = () => <div />;\n');
+
+  mkdirSync(path.join(dir, 'private-apps/agent/src/components'), { recursive: true });
+  writeFileSync(
+    path.join(dir, 'private-apps/agent/src/components/model.tsx'),
+    'export const Picker = () => <NativeSelect><option>x</option></NativeSelect>;\n'
+  );
+  writeFileSync(
+    path.join(dir, 'private-apps/agent/src/components/native-select.tsx'),
+    'export const NativeSelect = () => <select />;\n'
+  );
+
+  mkdirSync(path.join(dir, 'packages/demo-pkg/dist'), { recursive: true });
+  writeFileSync(
+    path.join(dir, 'packages/demo-pkg/package.json'),
+    JSON.stringify({
+      exports: { '.': './dist/index.js', './react': './dist/react.js' },
+      name: 'demo-pkg',
+      version: '1.0.0',
+    })
+  );
+  writeFileSync(
+    path.join(dir, 'packages/demo-pkg/dist/index.d.ts'),
+    'export declare function createEditor(): void;\n'
+  );
+  writeFileSync(
+    path.join(dir, 'packages/demo-pkg/README.md'),
+    "```ts\nimport { createEditor, missingThing } from 'demo-pkg';\nimport 'demo-pkg/react';\nimport 'demo-pkg/ghost';\n```\n"
+  );
+
+  mkdirSync(path.join(dir, 'apps/www'), { recursive: true });
+  writeFileSync(
+    path.join(dir, 'apps/www/playwright.config.ts'),
+    "export default { projects: [{ name: 'chromium' }, { name: 'webkit' }] };\n"
+  );
+  mkdirSync(path.join(dir, 'apps/plite'), { recursive: true });
+  writeFileSync(
+    path.join(dir, 'apps/plite/playwright.config.ts'),
+    "export default { projects: [{ name: 'chromium' }, { name: 'mobile' }] };\n"
+  );
+
+  const product = collectProductSignals(dir);
+  assert.deepEqual(product.flagshipApps.missingParityLedgers, ['agent']);
+  assert.deepEqual(product.flagshipApps.missingUiSync, ['agent']);
+  assert.deepEqual(product.flagshipApps.nativeSelectHits, [
+    { app: 'agent', count: 1, file: 'private-apps/agent/src/components/model.tsx' },
+  ]);
+  assert.equal(product.readmeExports.packagesWithDrift.length, 1);
+  assert.deepEqual(product.readmeExports.packagesWithDrift[0].missingSubpaths, ['demo-pkg/ghost']);
+  assert.deepEqual(product.readmeExports.packagesWithDrift[0].missingNamedImports, ['missingThing']);
+  assert.deepEqual(product.browserProjects.missingMobileConfigs, ['apps/www/playwright.config.ts']);
+
+  const retro = collectRetro(dir, { includeExternal: false, product: true });
+  assert.equal(retro.mode, 'product');
+  assert.deepEqual(retro.scanners, {});
+  assert.deepEqual(retro.product, product);
 });

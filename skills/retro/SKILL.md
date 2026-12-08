@@ -1,7 +1,7 @@
 ---
 name: retro
-description: Run an out-of-the-loop third-eye factory & codebase health audit (dynamic fact-only miners, Neon xhigh + cross-model judges, retro self-audit, interactive dashboard, and post-fix convergence loop) to catch bloat, missing gates, churn, and bold 50%+ cuts auto-/ceo misses. Use manually for /retro, /factory-audit, "how is the queue / progress going? hhf", or "are we over-engineering?".
-argument-hint: "[--days <n>] [<target-repo>]"
+description: Run an out-of-the-loop third-eye factory, codebase, or shipped-product audit (dynamic fact/dogfooding miners, Neon xhigh + cross-model judges, retro self-audit, interactive dashboard, and post-fix convergence loop) to catch bloat, missing gates, live UX/install breaks, and bold 50%+ cuts auto-/ceo misses. Use manually for /retro, /retro product, /factory-audit, "how is the queue / progress going? hhf", or "are we over-engineering?".
+argument-hint: "[product] [--days <n>] [<target-repo>]"
 metadata:
   source: udecode/ustack
   source-path: skills/retro
@@ -22,15 +22,19 @@ Stay read-only until the owner picks cuts. Never schedule `/retro` in an automat
 
 ## Stage 0: Telemetry + Dynamic Lanes (never static)
 
-Run once (`--days 7` default):
+Run once (`--days 7` default; add `--product` for `/retro product`):
 
 ```sh
-node <skill>/scripts/collect.mjs <target> [--days 7] [--json]
+node <skill>/scripts/collect.mjs <target> [--product] [--days 7] [--json]
 ```
 
 Gathers owner corrections, automated prompt churn, git yield, `codeHealth` (via `tooling/scripts/ceo/health-snapshot.mjs` when present, else git fallback), launchd glue, check timings, `impossible.tsv`, sibling scanners (`skill-audit`, `check-audit`, `pstack-doctor`), and `retro-history.jsonl` deltas.
 
-Inspect telemetry, 14d `git log --stat` heat, owner corrections, and past lanes (`retro-history.jsonl`), then choose **3 to 4 dynamic lanes**:
+In **`/retro product` mode** (`--product`), Stage 0 skips ops scanners and adds `product` signals: flagship app parity ledgers, UI-sync state, native `<select>` hits, published package README export drift, and Playwright mobile coverage. Target the GA production surface (do not flag pre-GA beta URL/channel splits as P0/P1), reuse existing triage/claims instead of opening a second bug backlog, and pick **3 to 4 product lanes**:
+- **2 Live Dogfooding Lanes (`Neon @high`, read-only repo, `/tmp` cleaned up):** (a) cold stranger install + docs/README truth check; (b) live flagship app browser driving across desktop and mobile.
+- **2 Fact-Mining Lanes (`Hydrogen @medium`):** (c) public API/export/registry dependency ergonomics; (d) external GitHub issue clusters and cross-browser/mobile E2E gaps.
+
+In default factory mode, inspect telemetry, 14d `git log --stat` heat, owner corrections, and past lanes (`retro-history.jsonl`), then choose **3 to 4 dynamic lanes**:
 - **2 to 3 Hot-Zone Miners** on active drift/churn areas (core/bridges/knip/dist, registry/templates/demos, relapse/CI/tests/plans, or tooling/skills/overrides).
 - **1 to 2 Fresh "Unmeasured Lane" Miners** on domains with zero recent coverage (buyer install funnel, mobile/device UX, build/Vercel cost, security/supply-chain, docs/AI-skill accuracy, prompt/token waste, or pstack overrides).
 

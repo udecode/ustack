@@ -16,6 +16,7 @@ import {
   snapshotMetrics,
   summarizeRetroHistory,
 } from './history.mjs';
+import { collectProductSignals } from './product.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILLS_ROOT = path.resolve(HERE, '../..');
@@ -966,7 +967,13 @@ export function collectCodeHealth(targetRoot, days) {
 
 export function collectRetro(
   targetArg = '.',
-  { days = DEFAULT_DAYS, home = homedir(), includeExternal = true, includeScanners = true } = {}
+  {
+    days = DEFAULT_DAYS,
+    home = homedir(),
+    includeExternal = true,
+    includeScanners = true,
+    product = false,
+  } = {}
 ) {
   const resolved = path.resolve(targetArg);
   let mainRoot = resolved;
@@ -1001,9 +1008,11 @@ export function collectRetro(
     impossible: collectImpossibleList(resolved),
     launchAgents: includeExternal ? collectLaunchAgents(mainRoot, home) : [],
     mainRoot,
+    mode: product ? 'product' : 'factory',
     ownerPrompts,
+    ...(product ? { product: collectProductSignals(resolved) } : {}),
     queue,
-    scanners: includeScanners ? collectSiblingScanners(resolved) : {},
+    scanners: includeScanners && !product ? collectSiblingScanners(resolved) : {},
     stepTimings: collectCheckTimings(
       commonDir,
       sinceMs,
@@ -1029,7 +1038,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     else if (args[i] === '--lanes' && args[i + 1]) lanesArg = args[++i];
     else if (!args[i].startsWith('-')) target = args[i];
   }
-  const report = collectRetro(target, { days, includeScanners: !args.includes('--no-scanners') });
+  const product = args.includes('--product');
+  const report = collectRetro(target, {
+    days,
+    includeScanners: !product && !args.includes('--no-scanners'),
+    product,
+  });
   if (args.includes('--record')) {
     const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: report.target, encoding: 'utf-8' }).trim();
     report.recordedTo = recordRetroRun(commonDir, report, cutsJson, lanesArg);
