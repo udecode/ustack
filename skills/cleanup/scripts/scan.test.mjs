@@ -913,6 +913,7 @@ test('dated run containers (local-ci/YYYY-MM-DD) expire old uncited days while p
   const oldCited = mkDay('2026-11-18', 10);
   const oldActiveRed = mkDay('2026-11-19', 10);
   const oldDeployRed = mkDay('2026-11-20', 10);
+  const oldPerfRed = mkDay('2026-11-23', 10);
   const oldStateHeld = mkDay('2026-11-21', 10);
   const oldProcessHeld = mkDay('2026-11-22', 10);
   const quietWithinWeek = mkDay('2026-12-05', 3);
@@ -943,6 +944,7 @@ test('dated run containers (local-ci/YYYY-MM-DD) expire old uncited days while p
     { at: '2026-11-17T12:00:00.000Z', kind: 'red', log: `${oldClearedRed}/2026-11-17T1200-abc-ci.log`, step: 'lint' },
     { at: '2026-11-17T13:00:00.000Z', kind: 'passed', step: 'lint' },
     { at: '2026-11-20T12:00:00.000Z', kind: 'red', log: `${oldDeployRed}/2026-11-20T1200-abc-ci.log`, step: 'deploy-potion' },
+    { at: '2026-11-23T12:00:00.000Z', kind: 'red', log: `${oldPerfRed}/2026-11-23T1200-abc-ci.log`, step: 'cross-editor-perf-gate' },
     { at: '2026-11-20T13:00:00.000Z', kind: 'green', log: `${freshLogOnly}/2026-12-07T1200-abc-ci.log` },
     { at: '2026-11-19T12:00:00.000Z', kind: 'red', log: `${oldActiveRed}/2026-11-19T1200-abc-ci.log`, step: 'test' },
   ];
@@ -974,11 +976,21 @@ test('dated run containers (local-ci/YYYY-MM-DD) expire old uncited days while p
     assert.deepEqual(runMap(), { [freshWithBuild]: 'keep', [normalOld]: 'safe expire' });
     writeFileSync(join(ciStateDir, 'state.json'), goodState);
 
+    // Unsearchable plate-local-ci directory (0o400 / 0o000) fails closed instead of treating files as missing.
+    for (const mode of [0o400, 0o000]) {
+      chmodSync(ciStateDir, mode);
+      try {
+        assert.deepEqual(runMap(), { [freshWithBuild]: 'keep', [normalOld]: 'safe expire' });
+      } finally {
+        chmodSync(ciStateDir, 0o755);
+      }
+    }
+
     deleteSafe({ repo: f.main, sessions: f.sessions });
     assert.ok(!existsSync(oldUncited), 'old uncited local-ci day removed');
     assert.ok(!existsSync(oldClearedRed), 'old local-ci day with cleared red removed');
     assert.ok(!existsSync(normalOld), 'normal old non-dated run folder removed');
-    for (const kept of [oldCited, oldActiveRed, oldDeployRed, oldStateHeld, oldProcessHeld, quietWithinWeek, freshLogOnly, freshWithBuild, looseFile]) {
+    for (const kept of [oldCited, oldActiveRed, oldDeployRed, oldPerfRed, oldStateHeld, oldProcessHeld, quietWithinWeek, freshLogOnly, freshWithBuild, looseFile]) {
       assert.ok(existsSync(kept), `expected ${kept} to be preserved`);
     }
   } finally {

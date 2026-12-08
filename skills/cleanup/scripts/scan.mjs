@@ -916,6 +916,15 @@ function recordLocalCiEntry(entry, days, paths) {
   }
 }
 
+function probeFsPath(path) {
+  try {
+    statSync(path);
+    return 'present';
+  } catch (error) {
+    return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' ? 'missing' : 'error';
+  }
+}
+
 // Local CI stores run state and active red/flake events under
 // <git-common-dir>/plate-local-ci/. Fail closed if those files exist and cannot
 // be read so active red evidence is never pruned.
@@ -929,11 +938,20 @@ function localCiProtected(main) {
     return { all: false, days, paths };
   }
   const ciDir = join(commonDir, 'plate-local-ci');
-  if (!existsSync(ciDir)) return { all: false, days, paths };
+  const ciDirProbe = probeFsPath(ciDir);
+  if (ciDirProbe === 'missing') return { all: false, days, paths };
+  if (ciDirProbe === 'error') return { all: true, days, paths };
+  try {
+    readdirSync(ciDir);
+  } catch {
+    return { all: true, days, paths };
+  }
 
   let state = null;
   const statePath = join(ciDir, 'state.json');
-  if (existsSync(statePath)) {
+  const stateProbe = probeFsPath(statePath);
+  if (stateProbe === 'error') return { all: true, days, paths };
+  if (stateProbe === 'present') {
     try {
       state = JSON.parse(readFileSync(statePath, 'utf8'));
     } catch {
@@ -948,7 +966,9 @@ function localCiProtected(main) {
   }
 
   const eventsPath = join(ciDir, 'events.jsonl');
-  if (existsSync(eventsPath)) {
+  const eventsProbe = probeFsPath(eventsPath);
+  if (eventsProbe === 'error') return { all: true, days, paths };
+  if (eventsProbe === 'present') {
     let raw;
     try {
       raw = readFileSync(eventsPath, 'utf8');
@@ -972,7 +992,9 @@ function localCiProtected(main) {
       const step = typeof ev.step === 'string' ? ev.step : '';
       if (ev.kind === 'green') {
         for (const key of active.keys()) {
-          if (!key.startsWith('deploy-') && !key.startsWith('sync-template-') && key !== 'perf') active.delete(key);
+          if (!key.startsWith('deploy-') && !key.startsWith('sync-template-') && key !== 'perf' && key !== 'cross-editor-perf-gate') {
+            active.delete(key);
+          }
         }
       } else if (ev.kind === 'passed') {
         active.delete(step);
