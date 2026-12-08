@@ -59,11 +59,13 @@
 // env file of a checkout points at, as databases.mjs says, and --delete drops
 // the safe ones.
 // In a pstack project the scan also judges each run folder in
-// <plans>/artifacts/, and in any checkout each folder in an ignored .tmp/:
+// <plans>/artifacts/ (or each YYYY-MM-DD subfolder of a dated container such as
+// local-ci, leaving loose sibling files and active plate-local-ci state/red
+// evidence alone), and in any checkout each folder in an ignored .tmp/:
 // --delete strips its installs and builds once nothing wrote it for a day and
-// deletes it once nothing wrote it for a week, unless the ledger or a decision
-// log changed that week names it or a clone in it holds commits no remote has
-// or git cannot list its commits.
+// deletes it once nothing wrote it for a week, unless the ledger, a decision
+// log changed that week, or active plate-local-ci state names it or a clone in
+// it holds commits no remote has or git cannot list its commits.
 // Before deleting it, --delete saves each clone's uncommitted changes as a
 // patch, as it does for a worktree.
 // --brief prints one line, or nothing, counting the unlocked agent worktrees and
@@ -854,6 +856,10 @@ function saveUnreached(main, entry, file, name) {
 }
 
 const RUN_BUILDS = /^(node_modules|\.turbo|\.next(-.*)?)$/u;
+const DATED_RUN = /^\d{4}-\d{2}-\d{2}$/u;
+const DAY_PREFIX = /^(\d{4}-\d{2}-\d{2})/u;
+const DAY_SEGMENT = /(?:^|\/)(\d{4}-\d{2}-\d{2})(?:\/|$)/u;
+const LOCAL_CI_RUN_KINDS = new Set(['red', 'flake', 'passed', 'green', 'broken']);
 
 const ignoresTmp = (main) => {
   try {
@@ -864,21 +870,161 @@ const ignoresTmp = (main) => {
   }
 };
 
+const isAncestor = (cwd, ancestor, descendant) => {
+  try {
+    execFileSync('git', ['--no-optional-locks', 'merge-base', '--is-ancestor', ancestor, descendant], { cwd, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+function datedRunChildren(dir) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries.filter((entry) => entry.isDirectory() && DATED_RUN.test(entry.name)).map((entry) => join(dir, entry.name));
+}
+
+function expandRunDir(dir, expandDated) {
+  if (!expandDated) return [dir];
+  const dated = datedRunChildren(dir);
+  if (dated.length > 0) return dated;
+  return basename(dir) === 'local-ci' ? [] : [dir];
+}
+
+function recordLocalCiRef(value, days, paths) {
+  if (typeof value !== 'string' || !value) return;
+  const prefix = DAY_PREFIX.exec(value);
+  if (prefix) days.add(prefix[1]);
+  const segment = DAY_SEGMENT.exec(value);
+  if (segment) days.add(segment[1]);
+  if (value.includes('/')) paths.push(value);
+}
+
+function recordLocalCiEntry(entry, days, paths) {
+  if (typeof entry === 'string') {
+    recordLocalCiRef(entry, days, paths);
+    return;
+  }
+  if (!entry || typeof entry !== 'object') return;
+  for (const field of ['log', 'logPath', 'path', 'day', 'at', 'redSince', 'lastRun', 'lastRunAt']) {
+    recordLocalCiRef(entry[field], days, paths);
+  }
+}
+
+// Local CI stores run state and active red/flake events under
+// <git-common-dir>/plate-local-ci/. Fail closed if those files exist and cannot
+// be read so active red evidence is never pruned.
+function localCiProtected(main) {
+  const days = new Set();
+  const paths = [];
+  let commonDir;
+  try {
+    commonDir = git(main, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  } catch {
+    return { all: false, days, paths };
+  }
+  const ciDir = join(commonDir, 'plate-local-ci');
+  if (!existsSync(ciDir)) return { all: false, days, paths };
+
+  let state = null;
+  const statePath = join(ciDir, 'state.json');
+  if (existsSync(statePath)) {
+    try {
+      state = JSON.parse(readFileSync(statePath, 'utf8'));
+    } catch {
+      return { all: true, days, paths };
+    }
+    if (state && typeof state === 'object') {
+      for (const field of ['lastRun', 'lastRunAt', 'fullDay']) recordLocalCiRef(state[field], days, paths);
+      recordLocalCiEntry(state.perf, days, paths);
+      const reds = Array.isArray(state.reds) ? state.reds : state.reds && typeof state.reds === 'object' ? Object.values(state.reds) : [];
+      for (const red of reds) recordLocalCiEntry(red, days, paths);
+    }
+  }
+
+  const eventsPath = join(ciDir, 'events.jsonl');
+  if (existsSync(eventsPath)) {
+    let raw;
+    try {
+      raw = readFileSync(eventsPath, 'utf8');
+    } catch {
+      return { all: true, days, paths };
+    }
+    const active = new Map();
+    let latestRun = null;
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let ev;
+      try {
+        ev = JSON.parse(trimmed);
+      } catch {
+        for (const match of trimmed.matchAll(/local-ci\/(\d{4}-\d{2}-\d{2})/gu)) days.add(match[1]);
+        continue;
+      }
+      if (!ev || typeof ev !== 'object' || ev.dry || ev.offNext || !LOCAL_CI_RUN_KINDS.has(ev.kind)) continue;
+      latestRun = ev;
+      const step = typeof ev.step === 'string' ? ev.step : '';
+      if (ev.kind === 'green') {
+        for (const key of active.keys()) {
+          if (!key.startsWith('deploy-') && !key.startsWith('sync-template-') && key !== 'perf') active.delete(key);
+        }
+      } else if (ev.kind === 'passed') {
+        active.delete(step);
+      } else if (ev.kind === 'red' || ev.kind === 'flake') {
+        active.set(step, ev);
+      }
+    }
+    const passed = state?.passed && typeof state.passed === 'object' ? state.passed : {};
+    for (const [step, ev] of [...active]) {
+      const passedTip = passed[step];
+      if (passedTip && ev.tip && passedTip !== ev.tip && isAncestor(main, ev.tip, passedTip)) {
+        active.delete(step);
+      }
+    }
+    for (const ev of active.values()) recordLocalCiEntry(ev, days, paths);
+    if (latestRun?.kind === 'broken') recordLocalCiEntry(latestRun, days, paths);
+  }
+
+  return { all: false, days, paths };
+}
+
 // The run folders sit in the main checkout so they outlive the worktrees that
 // write them. The suggested-task ledger beside them names the ones an open
 // task still reads, and a decision log changed this week names the ones a new
-// row may still cite as proof.
+// row may still cite as proof. Containers holding YYYY-MM-DD subfolders are
+// judged per day so rolling log directories expire old days without touching
+// loose sibling files or active local-ci evidence.
 function runFolders(main, now) {
   const root = runRoot(main);
   const roots = [root, ignoresTmp(main) ? '.tmp' : null].filter((each) => each && existsSync(join(main, each)));
-  const folders = roots.flatMap((each) => readdirSync(join(main, each), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join(main, each, entry.name)));
-  if (!roots.includes(root)) return { main, folders, cited: '' };
+  const folders = roots.flatMap((each) =>
+    readdirSync(join(main, each), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .flatMap((entry) => expandRunDir(join(main, each, entry.name), each === root))
+  );
+  if (!roots.includes(root)) return { main, root, folders, cited: '', localCi: null };
   const dir = join(main, root);
   const ledgers = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.tsv')).map((entry) => join(dir, entry.name));
   const plans = join(main, dirname(root));
   const logs = readdirSync(plans).filter((name) => name.endsWith('.decisions.tsv')).map((name) => join(plans, name)).filter((path) => now - (statOrNull(path)?.mtimeMs ?? 0) < WEEK * HOUR);
   const cited = [...ledgers, ...logs].map((path) => readFileSync(path, 'utf8')).join('\n');
-  return { main, folders, cited };
+  return { main, root, folders, cited, localCi: localCiProtected(main) };
+}
+
+function isCitedRun(path, run) {
+  const rel = relative(run.main, path);
+  if (run.cited.includes(rel)) return true;
+  const { localCi } = run;
+  if (!localCi) return false;
+  if (localCi.paths.some((ref) => ref.includes(rel))) return true;
+  const inLocalCi = Boolean(run.root) && dirname(rel) === join(run.root, 'local-ci');
+  return inLocalCi && (localCi.all || localCi.days.has(basename(path)));
 }
 
 // Files only, because removing an install changes its parent folder's mtime.
@@ -911,7 +1057,7 @@ function runFacts(path, context, run) {
   const { builds, newest, repos } = runWalk(path);
   return {
     builds,
-    cited: run.cited.includes(relative(run.main, path)),
+    cited: isCitedRun(path, run),
     hoursQuiet: (context.now - newest) / HOUR,
     nested: nestedIn(path, context.worktrees),
     processes: context.cwds === null ? null : context.cwds.filter((cwd) => within(cwd, path)).length,

@@ -887,3 +887,112 @@ test('findCaches ignores ENOENT and deleteSafe continues past a concurrent vanis
   assert.ok(drained.includes(wtSurviving), `expected surviving worktree to be drained, got ${JSON.stringify(drained)}`);
   assert.ok(!existsSync(wtSurviving));
 });
+
+test('dated run containers (local-ci/YYYY-MM-DD) expire old uncited days while preserving fresh, cited, active-red, state-held, process-held, and loose sibling files', async (t) => {
+  const f = pstackFixture();
+  const runs = join(f.main, 'docs', 'plans', 'artifacts');
+  const localCi = join(runs, 'local-ci');
+  const ciStateDir = join(f.main, '.git', 'plate-local-ci');
+  mkdirSync(localCi, { recursive: true });
+  mkdirSync(ciStateDir, { recursive: true });
+
+  const mkDay = (day, daysOld, { withBuild = false } = {}) => {
+    const dir = join(localCi, day);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${day}T1200-abc-ci.log`), 'log\n');
+    if (withBuild) {
+      mkdirSync(join(dir, '.next', 'cache'), { recursive: true });
+      writeFileSync(join(dir, '.next', 'cache', 'x'), '1\n');
+    }
+    ageTree(dir, daysOld);
+    return dir;
+  };
+
+  const oldUncited = mkDay('2026-11-16', 10);
+  const oldClearedRed = mkDay('2026-11-17', 10);
+  const oldCited = mkDay('2026-11-18', 10);
+  const oldActiveRed = mkDay('2026-11-19', 10);
+  const oldDeployRed = mkDay('2026-11-20', 10);
+  const oldStateHeld = mkDay('2026-11-21', 10);
+  const oldProcessHeld = mkDay('2026-11-22', 10);
+  const quietWithinWeek = mkDay('2026-12-05', 3);
+  const freshLogOnly = mkDay('2026-12-07', 0);
+  const freshWithBuild = mkDay('2026-12-08', 0, { withBuild: true });
+
+  const looseFile = join(localCi, 'auto-resume-verdicts.json');
+  writeFileSync(looseFile, '{"ok":true}\n');
+  age(looseFile, 10);
+
+  // Normal non-dated run folder beside local-ci retains exact existing behavior.
+  const normalOld = join(runs, 'normal-old');
+  mkdirSync(normalOld, { recursive: true });
+  writeFileSync(join(normalOld, 'proof.log'), 'done\n');
+  ageTree(normalOld, 10);
+
+  writeFileSync(join(runs, 'suggested-tasks.decisions.tsv'), `chip\tt1\tLog: ${oldCited}/2026-11-18T1200-abc-ci.log\t\toffered\n`);
+  writeFileSync(
+    join(ciStateDir, 'state.json'),
+    JSON.stringify({
+      fullDay: '2026-11-21',
+      lastRun: '2026-12-08T1200-abc-ci',
+      lastRunAt: '2026-12-08T12:00:00.000Z',
+      passed: {},
+    })
+  );
+  const events = [
+    { at: '2026-11-17T12:00:00.000Z', kind: 'red', log: `${oldClearedRed}/2026-11-17T1200-abc-ci.log`, step: 'lint' },
+    { at: '2026-11-17T13:00:00.000Z', kind: 'passed', step: 'lint' },
+    { at: '2026-11-20T12:00:00.000Z', kind: 'red', log: `${oldDeployRed}/2026-11-20T1200-abc-ci.log`, step: 'deploy-potion' },
+    { at: '2026-11-20T13:00:00.000Z', kind: 'green', log: `${freshLogOnly}/2026-12-07T1200-abc-ci.log` },
+    { at: '2026-11-19T12:00:00.000Z', kind: 'red', log: `${oldActiveRed}/2026-11-19T1200-abc-ci.log`, step: 'test' },
+  ];
+  writeFileSync(join(ciStateDir, 'events.jsonl'), `${events.map((ev) => JSON.stringify(ev)).join('\n')}\n`);
+
+  const proc = spawn('tail', ['-f', '/dev/null'], { cwd: oldProcessHeld, stdio: 'ignore' });
+  realLsof(t, proc.pid);
+  await new Promise((done) => setTimeout(done, 200));
+
+  try {
+    const runMap = () =>
+      Object.fromEntries(
+        scan({ repo: f.main, sessions: f.sessions, sizes: false })
+          .items.filter((i) => i.kind === 'run')
+          .map((i) => [i.path, `${i.verdict} ${i.action ?? ''}`.trim()])
+      );
+
+    assert.deepEqual(runMap(), {
+      [freshWithBuild]: 'keep',
+      [normalOld]: 'safe expire',
+      [oldClearedRed]: 'safe expire',
+      [oldProcessHeld]: 'keep',
+      [oldUncited]: 'safe expire',
+    });
+
+    // Corrupt state.json fails closed for all local-ci dated dirs without affecting normal runs.
+    const goodState = readFileSync(join(ciStateDir, 'state.json'), 'utf8');
+    writeFileSync(join(ciStateDir, 'state.json'), '{corrupt');
+    assert.deepEqual(runMap(), { [freshWithBuild]: 'keep', [normalOld]: 'safe expire' });
+    writeFileSync(join(ciStateDir, 'state.json'), goodState);
+
+    deleteSafe({ repo: f.main, sessions: f.sessions });
+    assert.ok(!existsSync(oldUncited), 'old uncited local-ci day removed');
+    assert.ok(!existsSync(oldClearedRed), 'old local-ci day with cleared red removed');
+    assert.ok(!existsSync(normalOld), 'normal old non-dated run folder removed');
+    for (const kept of [oldCited, oldActiveRed, oldDeployRed, oldStateHeld, oldProcessHeld, quietWithinWeek, freshLogOnly, freshWithBuild, looseFile]) {
+      assert.ok(existsSync(kept), `expected ${kept} to be preserved`);
+    }
+  } finally {
+    proc.kill();
+  }
+
+  // Container named local-ci with no dated children never expires loose sibling files.
+  const fEmpty = pstackFixture();
+  const emptyLocalCi = join(fEmpty.main, 'docs', 'plans', 'artifacts', 'local-ci');
+  mkdirSync(emptyLocalCi, { recursive: true });
+  const onlyLoose = join(emptyLocalCi, 'auto-resume-verdicts.json');
+  writeFileSync(onlyLoose, '{}\n');
+  ageTree(emptyLocalCi, 10);
+  assert.deepEqual(scan({ repo: fEmpty.main, sessions: fEmpty.sessions, sizes: false }).items.filter((i) => i.kind === 'run'), []);
+  deleteSafe({ repo: fEmpty.main, sessions: fEmpty.sessions });
+  assert.ok(existsSync(onlyLoose));
+});
