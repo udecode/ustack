@@ -7,7 +7,7 @@ import test from 'node:test';
 import { capEffort, claudeSessionRun, EFFORTS } from '../../sync-pstack/assets/pstack/lead.mjs';
 import { eventOf } from './lib/event.mjs';
 import { codeHash, hookCommand, nextHeal, withHook, withoutHook } from './lib/install.mjs';
-import { projectOf, readClaudeLevel, readRollout } from './lib/io.mjs';
+import { projectOf, readActiveCliAccount, readClaudeLevel, readRollout } from './lib/io.mjs';
 import { incidentsOf, keyOf, menuBoardOf, petOf, planBoard, reduce, shippedToday, SUMMARY_KEY, stepOf } from './lib/model.mjs';
 import { createClient, deliver, emptyPhone } from './lib/phone.mjs';
 import { levelRowOf, pstackSectionOf, readPstack } from './lib/pstack.mjs';
@@ -755,4 +755,15 @@ test('the menubar gets one Mac alert per finished turn, and none while backgroun
   reduce(sessions, hook('codex', 'UserPromptSubmit', 90, { runtime: 'codex' }));
   reduce(sessions, hook('codex', 'Stop', 91, { runtime: 'codex' }));
   assert.deepEqual(menu(92).alerts.map(({ kind }) => kind), ['failed']);
+});
+
+test('readActiveCliAccount reads local sequence.json and falls back to .claude.json without spawning cswap', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pulse-cli-acct-'));
+  const seq = join(dir, 'sequence.json');
+  const cfg = join(dir, '.claude.json');
+  assert.equal(readActiveCliAccount({ sequencePath: seq, claudeConfigPath: cfg }), null);
+  writeFileSync(cfg, JSON.stringify({ oauthAccount: { emailAddress: 'fallback@udecode.dev' } }));
+  assert.equal(readActiveCliAccount({ sequencePath: seq, claudeConfigPath: cfg }), 'fallback@udecode.dev');
+  writeFileSync(seq, JSON.stringify({ activeAccountNumber: 5, accounts: { 5: { email: 'zbeyens@udecode.dev' } } }));
+  assert.equal(readActiveCliAccount({ sequencePath: seq, claudeConfigPath: cfg }), 'zbeyens@udecode.dev');
 });

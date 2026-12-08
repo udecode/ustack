@@ -128,7 +128,23 @@ function alive(pid) {
   }
 }
 
-// cc-same takes about five seconds, so the account lookup runs as children and never blocks a tick.
+const CSWAP_SEQUENCE = join(homedir(), '.claude-swap-backup/sequence.json');
+const CLAUDE_GLOBAL_CONFIG = join(homedir(), '.claude.json');
+
+// Read the active CLI account from local metadata instead of spawning `cswap list --json`
+// (which takes Claude Code's `.oauth_refresh.lock` and gets SIGTERM'd by the 10s timeout,
+// orphaning lock directories on disk and hammering the usage endpoint).
+export function readActiveCliAccount({ sequencePath = CSWAP_SEQUENCE, claudeConfigPath = CLAUDE_GLOBAL_CONFIG } = {}) {
+  const sequence = readJson(sequencePath, null);
+  const activeNum = sequence?.activeAccountNumber;
+  const seqEmail = activeNum != null ? sequence?.accounts?.[String(activeNum)]?.email : null;
+  if (typeof seqEmail === 'string' && seqEmail.trim()) return seqEmail.trim();
+  const globalConfig = readJson(claudeConfigPath, null);
+  const configEmail = globalConfig?.oauthAccount?.emailAddress;
+  return typeof configEmail === 'string' && configEmail.trim() ? configEmail.trim() : null;
+}
+
+// cc-same takes about five seconds, so the desktop lookup runs as a child and never blocks a tick.
 export async function accounts() {
   const json = (cmd, args) =>
     new Promise((resolve) => {
@@ -140,10 +156,10 @@ export async function accounts() {
         }
       });
     });
-  const [desktop, cli] = await Promise.all([json('cc-same', ['accounts', '--json']), json('cswap', ['list', '--json'])]);
+  const desktop = await json('cc-same', ['accounts', '--json']);
   return {
     desktop: desktop?.accounts?.find((account) => account.signedIn)?.email ?? null,
-    cli: cli?.accounts?.find((account) => account.number === cli.activeAccountNumber)?.email ?? null,
+    cli: readActiveCliAccount(),
   };
 }
 
