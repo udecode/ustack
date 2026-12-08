@@ -816,21 +816,21 @@ if (mode === 'push') {
       fail(`git push origin HEAD:${branch} failed: ${run.stderr.trim()}`);
     }
   }
-  const pushedSha = landing.own ? must('rev-parse', 'HEAD') : null;
-  if (landing.own) {
-    console.log(`Landed ${must('rev-parse', '--short', 'HEAD')} on origin/${branch}: ${message.subject}`);
-    landing.own = false;
-  }
-  const pushedPrivateSha = landing.theirs ? await pushCompanion(lead, pushesPublic) : null;
-  if (pushesPublic || landing.theirs) {
+  const logLanding = (sha, privateSha) => {
     try {
       const log = join(common, 'pstack-landings.jsonl');
-      appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), branch, sha: pushedSha, worktree: basename(process.cwd()), privateSha: pushedPrivateSha ?? null })}\n`);
+      appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), branch, sha, worktree: basename(process.cwd()), privateSha })}\n`);
       if (statSync(log).size > 2 * 1024 * 1024) {
         writeFileSync(log, `${readFileSync(log, 'utf8').trimEnd().split('\n').slice(-2000).join('\n')}\n`);
       }
     } catch {}
+  };
+  if (landing.own) {
+    console.log(`Landed ${must('rev-parse', '--short', 'HEAD')} on origin/${branch}: ${message.subject}`);
+    logLanding(must('rev-parse', 'HEAD'), null);
+    landing.own = false;
   }
+  if (landing.theirs) logLanding(null, await pushCompanion(lead, pushesPublic));
   const scanScript = join(dirname(common), '.agents', 'skills', 'cleanup', 'scripts', 'scan.mjs');
   if (existsSync(scanScript)) {
     try { spawn(process.execPath, [scanScript, '--drain', '--repo', dirname(common)], { cwd: dirname(common), detached: true, stdio: 'ignore' }).unref(); } catch {}
