@@ -8,6 +8,8 @@
   4. Failing-first unit test (`pstack:tdd`) only when boundary repro is impractical, landing together with the fix.
   Skip expensive/unclear unit tests and prove at runtime; refactors pin only uncovered behavior.
 <!-- # adds -->
+- **Landing speed.** Keep sync `land: true` checks and `landChecks` fast (`<= 5s` static, lint, config, or AST scans). Put builds, full test suites, browser/E2E runs, and benchmarks in async Local CI (`land: false`) or on-demand `--audit`; never turn `no-prose` or `correct` rules into multi-minute landing blockers.
+<!-- # adds -->
 - **Separate grader.** Never weaken or delete an E2E, boundary, or invariant assertion unless the user-facing contract explicitly changed with cited evidence.
 <!-- # adds -->
 - **Shape.** Drive through real production entry points, never test-only exports. One test per failure mode (`principle-test-behavior-not-implementation`); cut duplicates. Never test source text, copy, unpromised constants, fixtures, mocks, internal call order, or library internals; no snapshots, exhaustive matrices, or wall-clock bounds outside benchmarks.

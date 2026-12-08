@@ -10,7 +10,7 @@ metadata:
 
 Test-pruning core adapted from openclaw's `test-audit` skill (MIT, OpenClaw Foundation; see [LICENSE](LICENSE)).
 
-Read `AGENTS.md` and `.agents/pstack/rules/tests.md` first. Stay read-only when asked only for candidates or gaps, and skip third-party skills or vendor code. `skill-audit` owns agent prose (skills, playbooks, `AGENTS.md`); `check-audit` owns everything executable that tests, gates, or slows down delivery.
+Read `AGENTS.md` and `.agents/pstack/rules/tests.md` first. Stay read-only when asked only for candidates or gaps; skip vendor code. `skill-audit` owns agent prose; `check-audit` owns executable tests, gates, hooks, and scripts.
 
 ## Run the scanner
 
@@ -18,11 +18,11 @@ Read `AGENTS.md` and `.agents/pstack/rules/tests.md` first. Stay read-only when 
 node <skill>/scripts/audit.mjs <target> [--json] [--events <path>]
 ```
 
-Reports `landChecks` and `always: true` generators, `check.mjs` `land` step counts, large baseline files, hook parity and missing-script references across `.agents/hooks.json`, `.claude/settings.json`, and `.codex/hooks.json`, oversized or zero-caller scripts under `tooling/scripts/` or `scripts/`, and recent Local CI `events.jsonl` red/flake counts.
+Reports `landChecks`, `always: true` generators, `check.mjs` `land` step counts and `heavyLandSteps`, large baselines, hook parity and missing scripts (`.agents/hooks.json`, `.claude/settings.json`, `.codex/hooks.json`), oversized/orphan scripts, and recent Local CI `events.jsonl` red/flake counts.
 
 ## Default bar
 
-Internal, helper, and post-hoc unit tests, slow land checks, and micro-scripts are guilty until they guard a real user defect that E2E, public boundary, type, lint, or zero-baseline invariant checks miss. Keep a test only when breaking public behavior fails it and refactoring internals keeps it passing (`principle-test-behavior-not-implementation`).
+Internal, helper, and post-hoc unit tests, slow land checks, and micro-scripts must justify themselves against a real user defect missed by E2E, boundary, type, lint, or zero-baseline invariants. Keep a test only when breaking public behavior fails it and internal refactors keep it green (`principle-test-behavior-not-implementation`).
 
 ## Hard safety net
 
@@ -44,27 +44,26 @@ Reserve targeted scratch mutant or refactor checks only for genuinely uncertain 
 
 ## Pass 2: Landing speed
 
-Audit what blocks every `land.mjs` run (`landChecks`, `land: true` steps in `check.mjs`, and `generated` entries with `always: true`):
+Audit `landChecks`, `land: true` steps (`heavyLandSteps`), and `always: true` generators:
 
-- Measure wall-clock time and real failure-catch rate per landing step.
-- Demote slow, rarely tripped, or broad-blast steps from `land` to post-landing Local CI or on-demand `--audit`.
-- Remove `always: true` regeneration on outputs that only change when specific sources change.
+- Keep sync land checks `<= 5s`; demote builds, test suites, browser/E2E runs, and broad checks to Local CI (`land: false`) or `--audit`.
+- Remove `always: true` on outputs tied to specific source files.
 
 ## Pass 3: Local CI and baselines
 
-Audit `check.mjs`, CI workflows, and baseline files against recent failure history (`events.jsonl` or CI logs):
+Audit `check.mjs`, CI workflows, and baselines against `events.jsonl` or CI logs:
 
-- Rank steps by red count, flake rate, and time-to-green; fix root causes of chronic flakes or cut checks that only produce noise.
-- Demote multi-hundred-line known-bad baseline sweeps out of blocking CI into on-demand audit commands.
-- Fold static invariants into types or lint rules and delete redundant micro-scripts.
+- Rank steps by red count, flake rate, and runtime; fix chronic flakes or cut noisy checks.
+- Demote huge known-bad baseline sweeps out of blocking CI to `--audit`.
+- Fold static invariants into types/lint and delete redundant micro-scripts.
 
 ## Pass 4: Scripts and gate hooks
 
-Audit `tooling/scripts/`, `scripts/`, and runtime hook configs (`.agents/hooks.json`, `.claude/settings.json`, `.codex/hooks.json`):
+Audit `tooling/scripts/`, `scripts/`, and runtime hook configs:
 
-- Delete zero-caller orphan scripts, retired-runtime helpers, and Stop hooks that fire after `land.mjs` has already pushed commits.
-- Move land-time invariants into `landChecks` over `git diff <base>..HEAD` instead of parsing per-runtime JSONL transcripts in Stop hooks.
-- Close hook parity gaps across active agent runtimes and flag oversized single-purpose scripts (`>= 600` lines) for simplification.
+- Delete zero-caller orphans, retired-runtime helpers, and post-land Stop hooks.
+- Move land-time invariants into `landChecks` over `git diff <base>..HEAD` instead of parsing JSONL transcripts in Stop hooks.
+- Close hook parity gaps across runtimes and simplify oversized scripts (`>= 600` lines).
 
 ## Pass 5: Oracle calibrations and mutation gaps
 

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { auditRepo } from './audit.mjs';
+import { auditRepo, formatText } from './audit.mjs';
 
 const write = (root, rel, content) => {
   const full = path.join(root, rel);
@@ -128,6 +128,73 @@ test('auditRepo reports landing, hooks, scripts, baselines, and events', () => {
     ]);
     assert.deepEqual(result.events.counts, { flake: 1, green: 1, other: 0, red: 1 });
     assert.deepEqual(result.events.topFailingSteps, [{ count: 2, step: 'lint' }]);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('auditRepo flags heavy or unscoped land: true steps and ignores fast affected static checks', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'check-audit-heavy-'));
+  try {
+    write(
+      root,
+      'tooling/scripts/check.mjs',
+      `const steps = [
+  {
+    name: 'fast-static',
+    land: true,
+    run: 'node tooling/scripts/check-foo.mjs',
+    affected: (files) => files.some((f) => f.endsWith('.ts')),
+  },
+  {
+    name: 'slow-tests',
+    land: true,
+    run: 'bun test',
+    affected: source,
+  },
+  {
+    name: 'slow-build',
+    land: true,
+    run: 'pnpm --filter app vite build',
+    affected: (files) => {
+      return files.some((f) => f.startsWith('apps/'));
+    },
+  },
+  {
+    name: 'unscoped-static',
+    land: true,
+    run: 'node tooling/scripts/check-bar.mjs',
+  },
+  {
+    name: 'async-tests',
+    land: false,
+    run: 'bun test && playwright test',
+  },
+];
+`
+    );
+
+    const result = auditRepo(root);
+    const byName = Object.fromEntries(
+      result.landing.heavyLandSteps.map((step) => [step.name, step])
+    );
+
+    assert.equal(result.landing.landSteps, 4);
+    assert.deepEqual(
+      result.landing.heavyLandSteps.map((step) => step.name),
+      ['slow-tests', 'slow-build', 'unscoped-static']
+    );
+    assert.equal('fast-static' in byName, false);
+    assert.equal('async-tests' in byName, false);
+    assert.deepEqual(byName['slow-tests'].reasons, ['heavy command (bun test)']);
+    assert.deepEqual(byName['slow-build'].reasons, ['heavy command (vite build)']);
+    assert.deepEqual(byName['unscoped-static'].reasons, ['missing affected']);
+
+    const text = formatText(result);
+    assert.match(text, /heavy land steps \(3\):/);
+    assert.match(text, /slow-tests/);
+    assert.match(text, /slow-build/);
+    assert.doesNotMatch(text, /fast-static/);
   } finally {
     rmSync(root, { force: true, recursive: true });
   }

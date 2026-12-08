@@ -1,0 +1,941 @@
+#!/usr/bin/env node
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SKIP_DIRS = new Set([
+  '.agents',
+  '.cache',
+  '.changeset',
+  '.git',
+  '.git-private',
+  '.next',
+  '.open-next',
+  '.source',
+  '.turbo',
+  '.vercel',
+  '.wrangler',
+  '__registry__',
+  '__tests__',
+  'assets',
+  'benchmarks',
+  'build',
+  'components',
+  'content',
+  'coverage',
+  'dist',
+  'docs',
+  'drizzle',
+  'drizzle-workspace',
+  'e2e',
+  'fixtures',
+  'migrations',
+  'node_modules',
+  'out',
+  'packages',
+  'playwright-report',
+  'public',
+  'registry',
+  'scripts',
+  'static',
+  'templates',
+  'test-results',
+  'tests',
+  'tooling',
+]);
+
+const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?)$/u;
+const TEST_OR_DTS_RE = /(?:\.(?:test|spec)\.[^.]+|\.d\.[cm]?ts)$/u;
+const NEXT_CONFIG_RE = /^next\.config\.(?:ts|mjs|js)$/u;
+const AI_GUARD_NAMES = new Set([
+  'ai-models.ts',
+  'ai-route-guard.ts',
+  'bill-protection.ts',
+]);
+
+function toPosix(rel) {
+  return rel.split(path.sep).join('/');
+}
+
+function getAppScope(rel) {
+  const parts = rel.split('/');
+  if (parts[0] === 'api') return 'api';
+  if ((parts[0] === 'private-apps' || parts[0] === 'apps') && parts[1]) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  return '<root>';
+}
+
+export function parseJsonc(text) {
+  let out = '';
+  let i = 0;
+  let inString = false;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < text.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      const nl = text.indexOf('\n', i + 2);
+      i = nl === -1 ? text.length : nl;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+
+  // Strip trailing commas outside strings.
+  let cleaned = '';
+  inString = false;
+  for (let j = 0; j < out.length; j += 1) {
+    const ch = out[j];
+    if (inString) {
+      cleaned += ch;
+      if (ch === '\\' && j + 1 < out.length) {
+        cleaned += out[j + 1];
+        j += 1;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let k = j + 1;
+      while (k < out.length && /\s/u.test(out[k])) k += 1;
+      if (out[k] === '}' || out[k] === ']') continue;
+    }
+    cleaned += ch;
+  }
+
+  return JSON.parse(cleaned);
+}
+
+function stripCodeComments(text) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < text.length) {
+        const c = text[i];
+        out += c;
+        if (c === '\\' && i + 1 < text.length) {
+          out += text[i + 1];
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      const nl = text.indexOf('\n', i + 2);
+      i = nl === -1 ? text.length : nl;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function extractBalancedObject(text, openBraceIdx) {
+  if (openBraceIdx < 0 || text[openBraceIdx] !== '{') return null;
+  let depth = 0;
+  let i = openBraceIdx;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (text[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(openBraceIdx, i + 1);
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function collectFiles(root) {
+  const wranglerFiles = [];
+  const vercelFiles = [];
+  const nextConfigFiles = [];
+  const workflowFiles = [];
+  const codeFiles = [];
+  const aiGuardFiles = [];
+
+  const workflowsDir = path.join(root, '.github/workflows');
+  if (existsSync(workflowsDir)) {
+    for (const entry of readdirSync(workflowsDir, { withFileTypes: true })) {
+      if (entry.isFile() && /\.ya?ml$/u.test(entry.name)) {
+        workflowFiles.push(toPosix(path.join('.github/workflows', entry.name)));
+      }
+    }
+  }
+
+  function walk(dir) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const name = entry.name;
+      const full = path.join(dir, name);
+      if (entry.isDirectory()) {
+        if (
+          SKIP_DIRS.has(name) ||
+          name.startsWith('.next-') ||
+          name.startsWith('.source-')
+        ) {
+          continue;
+        }
+        if (name === '.github') continue;
+        walk(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const rel = toPosix(path.relative(root, full));
+      if (name === 'wrangler.jsonc' || name === 'wrangler.json') {
+        wranglerFiles.push(rel);
+      } else if (name === 'vercel.json') {
+        vercelFiles.push(rel);
+      } else if (NEXT_CONFIG_RE.test(name)) {
+        nextConfigFiles.push(rel);
+      } else if (CODE_FILE_RE.test(name) && !TEST_OR_DTS_RE.test(name)) {
+        codeFiles.push(rel);
+        if (AI_GUARD_NAMES.has(name)) aiGuardFiles.push(rel);
+      }
+    }
+  }
+
+  walk(root);
+
+  // Shallow scan of packages/* for infra configs in non-Plate monorepos.
+  const packagesDir = path.join(root, 'packages');
+  if (existsSync(packagesDir)) {
+    for (const pkg of readdirSync(packagesDir, { withFileTypes: true })) {
+      if (!pkg.isDirectory()) continue;
+      const pkgDir = path.join(packagesDir, pkg.name);
+      for (const candidate of ['wrangler.jsonc', 'wrangler.json']) {
+        if (existsSync(path.join(pkgDir, candidate))) {
+          wranglerFiles.push(toPosix(path.join('packages', pkg.name, candidate)));
+        }
+      }
+    }
+  }
+
+  return {
+    aiGuardFiles: aiGuardFiles.sort(),
+    codeFiles: codeFiles.sort(),
+    nextConfigFiles: nextConfigFiles.sort(),
+    vercelFiles: vercelFiles.sort(),
+    workflowFiles: workflowFiles.sort(),
+    wranglerFiles: wranglerFiles.sort(),
+  };
+}
+
+function loadAllowlist(root, extraAllow, nowDate) {
+  const todayIso = nowDate.toISOString().slice(0, 10);
+  const rawEntries = [];
+  const configPath = path.join(root, '.bill-guard.json');
+  const allowFindings = [];
+
+  if (existsSync(configPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(configPath, 'utf-8'));
+      if (Array.isArray(parsed?.allow)) {
+        for (const item of parsed.allow) {
+          rawEntries.push({ ...item, _source: '.bill-guard.json' });
+        }
+      }
+    } catch (error) {
+      allowFindings.push({
+        file: '.bill-guard.json',
+        message: `Invalid JSON in .bill-guard.json: ${error.message}`,
+        rule: 'allowlist-expired',
+      });
+    }
+  }
+
+  if (Array.isArray(extraAllow)) {
+    for (const item of extraAllow) {
+      rawEntries.push({ ...item, _source: 'options.allow' });
+    }
+  }
+
+  const active = [];
+  for (const entry of rawEntries) {
+    const expires = typeof entry?.expires === 'string' ? entry.expires.trim() : '';
+    const validDate = /^\d{4}-\d{2}-\d{2}$/u.test(expires) && !Number.isNaN(Date.parse(`${expires}T00:00:00Z`));
+    if (!validDate || expires < todayIso) {
+      allowFindings.push({
+        file: entry._source,
+        message: `Allowlist entry for ${entry?.rule ?? '(missing rule)'} (${entry?.file ?? '*'}) is ${validDate ? `expired (${expires} < ${todayIso})` : 'missing a valid YYYY-MM-DD expires date'}`,
+        rule: 'allowlist-expired',
+      });
+      continue;
+    }
+    active.push({
+      expires,
+      file: entry.file ? toPosix(entry.file) : null,
+      reason: entry.reason ?? '',
+      rule: entry.rule,
+    });
+  }
+
+  return { active, allowFindings };
+}
+
+function checkWranglerFiles(root, wranglerFiles, addFinding) {
+  const namespaces = [];
+
+  for (const rel of wranglerFiles) {
+    let parsed;
+    try {
+      parsed = parseJsonc(readFileSync(path.join(root, rel), 'utf-8'));
+    } catch (error) {
+      addFinding('cf-workers-dev', rel, `Failed to parse ${rel}: ${error.message}`);
+      continue;
+    }
+
+    // 1. cf-workers-dev
+    if (parsed.workers_dev !== false) {
+      addFinding('cf-workers-dev', rel, 'wrangler config must set "workers_dev": false');
+    }
+
+    // 2. cf-observability-sampling
+    const obs = parsed.observability;
+    const obsEnabled = obs === true || (obs && typeof obs === 'object' && obs.enabled === true);
+    if (obsEnabled) {
+      const rate = typeof obs === 'object' ? obs.head_sampling_rate : undefined;
+      if (typeof rate !== 'number' || Number.isNaN(rate) || rate < 0 || rate > 0.1) {
+        addFinding(
+          'cf-observability-sampling',
+          rel,
+          `observability enabled requires head_sampling_rate <= 0.1 (found ${rate ?? 'unset'})`
+        );
+      }
+    }
+
+    // 3. cf-cpu-limit
+    const cpuMs = parsed.limits?.cpu_ms;
+    if (typeof cpuMs !== 'number' || Number.isNaN(cpuMs) || cpuMs <= 0 || cpuMs > 1000) {
+      addFinding(
+        'cf-cpu-limit',
+        rel,
+        `limits.cpu_ms must be set and <= 1000 (found ${cpuMs ?? 'unset'})`
+      );
+    }
+
+    // Collect ratelimit namespace_ids for rule 4
+    const accountId = typeof parsed.account_id === 'string' && parsed.account_id.trim()
+      ? parsed.account_id.trim()
+      : null;
+    if (Array.isArray(parsed.ratelimits)) {
+      for (const rl of parsed.ratelimits) {
+        if (rl?.namespace_id !== undefined && rl?.namespace_id !== null) {
+          namespaces.push({
+            accountId,
+            file: rel,
+            name: rl.name ?? '(unnamed)',
+            namespaceId: String(rl.namespace_id),
+          });
+        }
+      }
+    }
+  }
+
+  // 4. cf-namespace-collision
+  const reported = new Set();
+  for (let i = 0; i < namespaces.length; i += 1) {
+    for (let j = i + 1; j < namespaces.length; j += 1) {
+      const a = namespaces[i];
+      const b = namespaces[j];
+      if (a.namespaceId !== b.namespaceId) continue;
+      if (a.accountId && b.accountId && a.accountId !== b.accountId) continue;
+      const key = `${a.namespaceId}:${b.file}:${b.name}`;
+      if (reported.has(key)) continue;
+      reported.add(key);
+      addFinding(
+        'cf-namespace-collision',
+        b.file,
+        `Duplicate ratelimit namespace_id "${b.namespaceId}" (${b.name}) collides with ${a.file} (${a.name})`
+      );
+    }
+  }
+}
+
+function checkNextAndVercel(root, nextConfigFiles, vercelFiles, addFinding) {
+  // 7. vercel-image-opt
+  for (const rel of nextConfigFiles) {
+    const stripped = stripCodeComments(readFileSync(path.join(root, rel), 'utf-8'));
+    if (/\boutput\s*:\s*['"]export['"]/u.test(stripped)) continue;
+    if (!/\bunoptimized\s*:\s*true\b/u.test(stripped)) {
+      addFinding('vercel-image-opt', rel, 'Deployed next.config must set images.unoptimized: true');
+    }
+    const remoteMatch = stripped.match(/\bremotePatterns\s*:\s*\[([^\]]*)\]/su);
+    if (remoteMatch && remoteMatch[1].trim().length > 0) {
+      addFinding('vercel-image-opt', rel, 'Deployed next.config must not declare external images.remotePatterns');
+    }
+  }
+
+  // 9. Detect deploy.yml running vercel deploy on main
+  const deployYmlPath = path.join(root, '.github/workflows/deploy.yml');
+  let hasMainVercelDeploy = false;
+  if (existsSync(deployYmlPath)) {
+    const deployText = readFileSync(deployYmlPath, 'utf-8');
+    hasMainVercelDeploy =
+      /\bvercel\s+deploy\b/u.test(deployText) &&
+      /(?:branches\s*:[\s\S]{0,200}\bmain\b|refs\/heads\/main)/u.test(deployText);
+  }
+
+  for (const rel of vercelFiles) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(path.join(root, rel), 'utf-8'));
+    } catch (error) {
+      addFinding('vercel-max-duration', rel, `Invalid JSON in ${rel}: ${error.message}`);
+      continue;
+    }
+
+    // 8. vercel-max-duration (apps/*/vercel.json)
+    if (/^apps\/[^/]+\/vercel\.json$/u.test(rel)) {
+      const funcs = parsed.functions;
+      const entries = funcs && typeof funcs === 'object' ? Object.entries(funcs) : [];
+      if (entries.length === 0) {
+        addFinding('vercel-max-duration', rel, 'apps/*/vercel.json must declare "functions" with "maxDuration"');
+      } else {
+        for (const [pattern, cfg] of entries) {
+          if (typeof cfg?.maxDuration !== 'number' || cfg.maxDuration <= 0) {
+            addFinding(
+              'vercel-max-duration',
+              rel,
+              `vercel.json function "${pattern}" must set a positive numeric maxDuration`
+            );
+          }
+        }
+      }
+    }
+
+    // 9. vercel-double-main-deploy
+    if (hasMainVercelDeploy && parsed?.git?.deploymentEnabled?.main === true) {
+      addFinding(
+        'vercel-double-main-deploy',
+        rel,
+        'git.deploymentEnabled.main must not be true when .github/workflows/deploy.yml deploys main via vercel deploy'
+      );
+    }
+  }
+}
+
+function checkWorkflows(root, workflowFiles, addFinding) {
+  for (const rel of workflowFiles) {
+    const text = readFileSync(path.join(root, rel), 'utf-8');
+    const lines = text.split('\n');
+
+    // Top-level env GH_TOKEN check
+    const workflowGhToken = extractEnvToken(text.split(/^jobs:/mu)[0] ?? '');
+
+    // 10. gha-timeout: inspect every job under top-level `jobs:`
+    let inJobs = false;
+    let currentJob = null;
+    let currentJobLines = [];
+
+    const flushJob = () => {
+      if (!currentJob) return;
+      const body = currentJobLines.join('\n');
+      const isReusableCaller = /^\s{4}uses\s*:/mu.test(body) && !/^\s{4}runs-on\s*:/mu.test(body);
+      if (!isReusableCaller && !/^\s{4}timeout-minutes\s*:/mu.test(body)) {
+        addFinding(
+          'gha-timeout',
+          rel,
+          `Workflow job "${currentJob}" must declare timeout-minutes`
+        );
+      }
+
+      // 11. gha-ai-prompt-injection within this job's steps
+      if (body.includes('claude-code-action')) {
+        const jobHeader = body.split(/^\s{4}steps\s*:/mu)[0] ?? '';
+        const jobGhToken = extractEnvToken(jobHeader) ?? workflowGhToken;
+        const stepsSection = body.split(/^\s{4}steps\s*:/mu)[1] ?? '';
+        const steps = stepsSection.split(/^(?=\s{6}-\s+)/mu);
+        for (const step of steps) {
+          if (!step.includes('claude-code-action')) continue;
+          const allowedMatch = step.match(/--allowedTools(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/u);
+          const allowedRaw = allowedMatch ? (allowedMatch[1] ?? allowedMatch[2] ?? allowedMatch[3] ?? '') : '';
+          const hasDangerousTool = /\b(?:Write|Bash)\b/u.test(allowedRaw);
+          if (!hasDangerousTool) continue;
+          const stepGhToken = extractEnvToken(step);
+          const effectiveToken = stepGhToken !== undefined ? stepGhToken : jobGhToken;
+          if (effectiveToken && effectiveToken.length > 0) {
+            addFinding(
+              'gha-ai-prompt-injection',
+              rel,
+              `Job "${currentJob}" runs claude-code-action with Write/Bash in --allowedTools while passing a non-empty GH_TOKEN`
+            );
+          }
+        }
+      }
+    };
+
+    for (const line of lines) {
+      if (/^jobs\s*:/u.test(line)) {
+        inJobs = true;
+        continue;
+      }
+      if (inJobs && /^[A-Za-z0-9_-]+\s*:/u.test(line)) {
+        flushJob();
+        currentJob = null;
+        currentJobLines = [];
+        inJobs = false;
+        continue;
+      }
+      if (!inJobs) continue;
+      const jobMatch = line.match(/^  ([A-Za-z0-9_-]+)\s*:\s*(?:#.*)?$/u);
+      if (jobMatch) {
+        flushJob();
+        currentJob = jobMatch[1];
+        currentJobLines = [];
+        continue;
+      }
+      if (currentJob) currentJobLines.push(line);
+    }
+    flushJob();
+  }
+}
+
+function extractEnvToken(block) {
+  const match = block.match(/^\s*GH_TOKEN\s*:\s*(.*)$/mu);
+  if (!match) return undefined;
+  let val = match[1].trim();
+  const commentIdx = val.indexOf(' #');
+  if (commentIdx !== -1) val = val.slice(0, commentIdx).trim();
+  if (
+    (val.startsWith("'") && val.endsWith("'")) ||
+    (val.startsWith('"') && val.endsWith('"'))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
+function checkCodeFiles(root, codeFiles, aiGuardFiles, addFinding) {
+  const authEntries = [];
+  const upstashPrefixApps = new Map();
+
+  for (const rel of codeFiles) {
+    const raw = readFileSync(path.join(root, rel), 'utf-8');
+    const hasBetterAuth = raw.includes('betterAuth(');
+    const hasRatelimit = raw.includes('new Ratelimit(');
+    const hasCfIp = /cf-connecting-ip/iu.test(raw);
+    const hasPuppeteer = raw.includes('puppeteer.launch(');
+    if (!hasBetterAuth && !hasRatelimit && !hasCfIp && !hasPuppeteer) continue;
+
+    const stripped = stripCodeComments(raw);
+    const app = getAppScope(rel);
+
+    // 5 & 6. Better Auth checks
+    if (hasBetterAuth && /\bbetterAuth\s*\(/u.test(stripped)) {
+      const hasCrossSubDomain =
+        /\bcrossSubDomainCookies\s*:/u.test(stripped) &&
+        !/\bcrossSubDomainCookies\s*:\s*\{[^}]*\benabled\s*:\s*false\b/su.test(stripped);
+      const prefixMatch = stripped.match(/\bcookiePrefix\s*:\s*(['"`])([^'"`]*)\1/u);
+      authEntries.push({
+        app,
+        cookiePrefix: prefixMatch ? prefixMatch[2] : null,
+        file: rel,
+        hasCrossSubDomain,
+      });
+
+      // 6. auth-signup-disabled
+      const emailIdx = stripped.search(/\bemailAndPassword\s*:\s*\{/u);
+      if (emailIdx !== -1) {
+        const braceIdx = stripped.indexOf('{', emailIdx);
+        const block = extractBalancedObject(stripped, braceIdx) ?? '';
+        if (/\benabled\s*:\s*true\b/u.test(block)) {
+          const hasDisable =
+            /\bdisableSignUp\s*:/u.test(block) &&
+            !/\bdisableSignUp\s*:\s*false\b/u.test(block);
+          if (!hasDisable) {
+            addFinding(
+              'auth-signup-disabled',
+              rel,
+              'betterAuth() with emailAndPassword.enabled: true must set disableSignUp'
+            );
+          }
+        }
+      }
+    }
+
+    // 12. upstash-hardening
+    if (hasRatelimit && /\bnew\s+Ratelimit\s*\(/u.test(stripped)) {
+      if (
+        /\banalytics\s*:\s*true\b/u.test(stripped) ||
+        !/\banalytics\s*(?::\s*false\b|=\s*false\b)/u.test(stripped)
+      ) {
+        addFinding(
+          'upstash-hardening',
+          rel,
+          'Upstash Ratelimit must disable analytics (analytics: false or analytics = false)'
+        );
+      }
+      if (!/\breason\s*===\s*['"]timeout['"]/u.test(stripped)) {
+        addFinding(
+          'upstash-hardening',
+          rel,
+          'Upstash Ratelimit must explicitly handle reason === "timeout" (never fail open)'
+        );
+      }
+      if (
+        /['"`]@plate\/ratelimit/u.test(stripped) ||
+        /\bDEFAULT_(?:RATELIMIT_)?ORG(?:_NAME)?\s*=\s*['"]plate['"]/u.test(stripped)
+      ) {
+        const files = upstashPrefixApps.get('@plate/ratelimit') ?? [];
+        files.push({ app, file: rel });
+        upstashPrefixApps.set('@plate/ratelimit', files);
+      }
+    }
+
+    // 13. ipv6-masking
+    if (
+      hasCfIp &&
+      /(?:\.get\s*\(\s*['"]cf-connecting-ip['"]|headers\s*\[\s*['"]cf-connecting-ip['"]|getHeader\s*\([^)]*['"]cf-connecting-ip['"])/iu.test(
+        stripped
+      )
+    ) {
+      if (!/(?:\/64\b|\bnormalizeClientIp\b|\bnormalizeIpCandidate\b)/u.test(stripped)) {
+        addFinding(
+          'ipv6-masking',
+          rel,
+          'File reading cf-connecting-ip must normalize IPv6 (/64, normalizeClientIp, or normalizeIpCandidate)'
+        );
+      }
+    }
+
+    // 14. puppeteer-guards
+    if (hasPuppeteer && /\bpuppeteer\.launch\s*\(/u.test(stripped)) {
+      if (!/\bsetRequestInterception\s*\(\s*true\s*\)/u.test(stripped)) {
+        addFinding(
+          'puppeteer-guards',
+          rel,
+          'File calling puppeteer.launch() must enable page.setRequestInterception(true)'
+        );
+      }
+      if (/\bpage\.setCookie\s*\(/u.test(stripped)) {
+        const filtersCookies =
+          /(?:ALLOWED_[A-Z0-9_]*COOKIE|isAllowed[A-Za-z0-9_]*Cookie|filter[A-Za-z0-9_]*Cookie|cookieNames?\.has\s*\(|\.filter\s*\([^)]*cookie)/iu.test(
+            stripped
+          );
+        if (!filtersCookies) {
+          addFinding(
+            'puppeteer-guards',
+            rel,
+            'File calling page.setCookie() must filter/allowlist cookies before forwarding'
+          );
+        }
+      }
+      if (/\bpage\.pdf\s*\(/u.test(stripped)) {
+        if (!/(?:\bPromise\.race\b|\bTIMEOUT\b)/u.test(stripped)) {
+          addFinding(
+            'puppeteer-guards',
+            rel,
+            'File calling page.pdf() must bound rendering with a timeout (Promise.race / TIMEOUT)'
+          );
+        }
+      }
+    }
+  }
+
+  // 5. auth-cookie-collision across sibling apps
+  const crossApps = authEntries.filter((entry) => entry.hasCrossSubDomain);
+  if (crossApps.length > 0) {
+    for (const cross of crossApps) {
+      const crossPrefix = cross.cookiePrefix ?? 'better-auth';
+      if (cross.cookiePrefix === null) {
+        addFinding(
+          'auth-cookie-collision',
+          cross.file,
+          'betterAuth() with crossSubDomainCookies must set an explicit non-default cookiePrefix'
+        );
+      }
+      for (const other of authEntries) {
+        if (other.file === cross.file || other.app === cross.app) continue;
+        const otherPrefix = other.cookiePrefix ?? 'better-auth';
+        if (otherPrefix === crossPrefix) {
+          addFinding(
+            'auth-cookie-collision',
+            other.file,
+            `betterAuth() cookiePrefix "${otherPrefix}" collides with cross-subdomain auth in ${cross.file}`
+          );
+        }
+      }
+    }
+  }
+
+  // 12 (cont): shared @plate/ratelimit across multiple sibling apps
+  for (const [prefix, entries] of upstashPrefixApps.entries()) {
+    const distinctApps = new Set(entries.map((e) => e.app));
+    if (distinctApps.size > 1) {
+      for (const entry of entries) {
+        addFinding(
+          'upstash-hardening',
+          entry.file,
+          `Hardcoded shared Upstash prefix "${prefix}" is reused across multiple apps (${[...distinctApps].join(', ')})`
+        );
+      }
+    }
+  }
+
+  // 15. ai-kill-switch
+  for (const rel of aiGuardFiles) {
+    const stripped = stripCodeComments(readFileSync(path.join(root, rel), 'utf-8'));
+    if (!/\bAI_DISABLED\b/u.test(stripped)) {
+      addFinding('ai-kill-switch', rel, 'AI server guard must enforce AI_DISABLED kill switch');
+    }
+  }
+}
+
+function checkRepoSpecificGuards(root, addFinding) {
+  // 16. og-and-rd-cache
+  const ogRel = 'apps/www/src/app/(app)/og/route.tsx';
+  const ogFull = path.join(root, ogRel);
+  if (existsSync(ogFull)) {
+    const text = stripCodeComments(readFileSync(ogFull, 'utf-8'));
+    if (!/\bverifyOgSignature\b/u.test(text) || !/Cache-Control/u.test(text)) {
+      addFinding(
+        'og-and-rd-cache',
+        ogRel,
+        'OG route must check verifyOgSignature and set Cache-Control'
+      );
+    }
+  }
+
+  const rdRel = 'apps/www/src/app/rd/[style]/[name]/route.ts';
+  const rdFull = path.join(root, rdRel);
+  if (existsSync(rdFull)) {
+    const text = stripCodeComments(readFileSync(rdFull, 'utf-8'));
+    if (/\bno-store\b/iu.test(text)) {
+      addFinding('og-and-rd-cache', rdRel, 'Registry /rd route must not send Cache-Control: no-store');
+    }
+  }
+
+  const proxyRel = 'apps/www/src/proxy.ts';
+  const proxyFull = path.join(root, proxyRel);
+  if (existsSync(proxyFull)) {
+    const text = stripCodeComments(readFileSync(proxyFull, 'utf-8'));
+    const guardsDev =
+      /['"]\/dev\/?['"]/u.test(text) &&
+      /NODE_ENV\s*===\s*['"]production['"]/u.test(text) &&
+      /\b404\b/u.test(text);
+    if (!guardsDev) {
+      addFinding(
+        'og-and-rd-cache',
+        proxyRel,
+        'apps/www/src/proxy.ts must return 404 for /dev/* in production'
+      );
+    }
+  }
+
+  // 17. stripe-webhook-dedup
+  const schemaRel = 'api/src/db/schema.ts';
+  const schemaFull = path.join(root, schemaRel);
+  if (existsSync(schemaFull)) {
+    const text = stripCodeComments(readFileSync(schemaFull, 'utf-8'));
+    if (!/['"]stripe_webhook_event['"]/u.test(text)) {
+      addFinding(
+        'stripe-webhook-dedup',
+        schemaRel,
+        'api/src/db/schema.ts must define stripe_webhook_event table for webhook deduplication'
+      );
+    }
+  }
+
+  const apiRlRel = 'api/src/domain/rate-limit.ts';
+  const apiRlFull = path.join(root, apiRlRel);
+  if (existsSync(apiRlFull)) {
+    const text = stripCodeComments(readFileSync(apiRlFull, 'utf-8'));
+    if (!/\bshouldFailClosedRateLimit\b/u.test(text)) {
+      addFinding(
+        'stripe-webhook-dedup',
+        apiRlRel,
+        'api/src/domain/rate-limit.ts must enforce fail-closed rate limiting (shouldFailClosedRateLimit)'
+      );
+    }
+  }
+
+  const apiWranglerRel = 'api/wrangler.jsonc';
+  const apiWranglerFull = path.join(root, apiWranglerRel);
+  if (existsSync(apiWranglerFull)) {
+    try {
+      const parsed = parseJsonc(readFileSync(apiWranglerFull, 'utf-8'));
+      const hasWebhookRl =
+        Array.isArray(parsed.ratelimits) &&
+        parsed.ratelimits.some((rl) => rl?.name === 'WEBHOOK_RATE_LIMITER');
+      if (!hasWebhookRl) {
+        addFinding(
+          'stripe-webhook-dedup',
+          apiWranglerRel,
+          'api/wrangler.jsonc must bind WEBHOOK_RATE_LIMITER'
+        );
+      }
+    } catch {
+      // parse failure already reported by checkWranglerFiles
+    }
+  }
+
+  // 18. do-token-verify
+  const roomRouterRel = 'private-apps/agent/src/server/sync/room-router.ts';
+  const roomRouterFull = path.join(root, roomRouterRel);
+  if (existsSync(roomRouterFull)) {
+    const text = stripCodeComments(readFileSync(roomRouterFull, 'utf-8'));
+    const verifyIdx = text.search(/\bverifyRoomTokenClaims\s*\(/u);
+    const idFromNameIdx = text.search(/\bidFromName\s*\(/u);
+    if (verifyIdx === -1 || idFromNameIdx === -1 || verifyIdx > idFromNameIdx) {
+      addFinding(
+        'do-token-verify',
+        roomRouterRel,
+        'room-router.ts must verify HMAC tokens (verifyRoomTokenClaims) before idFromName'
+      );
+    }
+  }
+}
+
+export function scanBillSecurity(root = '.', options = {}) {
+  const start = performance.now();
+  const absRoot = path.resolve(root);
+  const nowDate = options.now ? new Date(options.now) : new Date();
+
+  const { active: allowlist, allowFindings } = loadAllowlist(
+    absRoot,
+    options.allow,
+    nowDate
+  );
+
+  const rawFindings = [...allowFindings];
+  const addFinding = (rule, file, message) => {
+    rawFindings.push({ file: toPosix(file), message, rule });
+  };
+
+  const inventory = collectFiles(absRoot);
+  checkWranglerFiles(absRoot, inventory.wranglerFiles, addFinding);
+  checkNextAndVercel(absRoot, inventory.nextConfigFiles, inventory.vercelFiles, addFinding);
+  checkWorkflows(absRoot, inventory.workflowFiles, addFinding);
+  checkCodeFiles(absRoot, inventory.codeFiles, inventory.aiGuardFiles, addFinding);
+  checkRepoSpecificGuards(absRoot, addFinding);
+
+  const findings = [];
+  const allowed = [];
+  for (const finding of rawFindings) {
+    if (finding.rule === 'allowlist-expired') {
+      findings.push(finding);
+      continue;
+    }
+    const match = allowlist.find(
+      (entry) =>
+        entry.rule === finding.rule &&
+        (!entry.file || entry.file === finding.file)
+    );
+    if (match) {
+      allowed.push({ ...finding, expires: match.expires, reason: match.reason });
+    } else {
+      findings.push(finding);
+    }
+  }
+
+  const durationMs = Math.round(performance.now() - start);
+  const scannedFiles =
+    inventory.wranglerFiles.length +
+    inventory.vercelFiles.length +
+    inventory.nextConfigFiles.length +
+    inventory.workflowFiles.length +
+    inventory.codeFiles.length;
+
+  return {
+    allowed,
+    durationMs,
+    findings,
+    root: absRoot,
+    scannedFiles,
+  };
+}
+
+export function formatReport(report) {
+  const lines = [
+    `bill-guard: ${report.root} (${report.scannedFiles} files, ${report.durationMs}ms) — ${report.findings.length} finding(s), ${report.allowed.length} allowlisted`,
+  ];
+  for (const f of report.findings) {
+    lines.push(`  [${f.rule}] ${f.file}: ${f.message}`);
+  }
+  return lines.join('\n');
+}
+
+function main(argv) {
+  let target = '.';
+  let json = false;
+  for (const arg of argv) {
+    if (arg === '--json') json = true;
+    else if (!arg.startsWith('-')) target = arg;
+  }
+  const report = scanBillSecurity(target);
+  console.log(json ? JSON.stringify(report, null, 2) : formatReport(report));
+  process.exitCode = report.findings.length > 0 ? 1 : 0;
+}
+
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  main(process.argv.slice(2));
+}

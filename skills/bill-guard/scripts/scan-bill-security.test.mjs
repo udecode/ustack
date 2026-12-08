@@ -1,0 +1,448 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { formatReport, parseJsonc, scanBillSecurity } from './scan-bill-security.mjs';
+
+const write = (root, rel, content) => {
+  const full = path.join(root, rel);
+  mkdirSync(path.dirname(full), { recursive: true });
+  writeFileSync(full, content);
+};
+
+const withTempRepo = (fn) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'bill-guard-'));
+  try {
+    fn(root);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+};
+
+const rulesOf = (report) => report.findings.map((f) => f.rule);
+
+test('parseJsonc strips comments and trailing commas while preserving URLs in strings', () => {
+  const parsed = parseJsonc(`{
+    // comment
+    "url": "https://api.example.com/v1",
+    /* block comment */
+    "limits": { "cpu_ms": 500, },
+  }`);
+  assert.equal(parsed.url, 'https://api.example.com/v1');
+  assert.equal(parsed.limits.cpu_ms, 500);
+});
+
+test('rules 1-4: Cloudflare wrangler guards (workers_dev, observability sampling, cpu_ms, namespace collision)', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'private-apps/paper/wrangler.jsonc',
+      `{
+        "name": "paper",
+        "account_id": "acct-1",
+        "observability": { "enabled": true },
+        "limits": { "cpu_ms": 5000 },
+        "ratelimits": [{ "name": "AI_RL", "namespace_id": "3001" }],
+      }`
+    );
+    write(
+      root,
+      'private-apps/potion/wrangler.jsonc',
+      `{
+        "name": "potion",
+        "account_id": "acct-1",
+        "workers_dev": false,
+        "observability": { "enabled": true, "head_sampling_rate": 0.5 },
+        "limits": { "cpu_ms": 500 },
+        "ratelimits": [{ "name": "AI_RL", "namespace_id": "3001" }],
+      }`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(new Set(rulesOf(bad)), new Set([
+      'cf-workers-dev',
+      'cf-observability-sampling',
+      'cf-cpu-limit',
+      'cf-namespace-collision',
+    ]));
+
+    // Fix all 4 issues
+    write(
+      root,
+      'private-apps/paper/wrangler.jsonc',
+      `{
+        "name": "paper",
+        "account_id": "acct-1",
+        "workers_dev": false,
+        "observability": { "enabled": true, "head_sampling_rate": 0.05 },
+        "limits": { "cpu_ms": 500 },
+        "ratelimits": [{ "name": "AI_RL", "namespace_id": "3001" }],
+      }`
+    );
+    write(
+      root,
+      'private-apps/potion/wrangler.jsonc',
+      `{
+        "name": "potion",
+        "account_id": "acct-1",
+        "workers_dev": false,
+        "observability": { "enabled": true, "head_sampling_rate": 0.05 },
+        "limits": { "cpu_ms": 500 },
+        "ratelimits": [{ "name": "AI_RL", "namespace_id": "2001" }],
+      }`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
+
+test('rules 5-6: Better Auth cross-subdomain cookie collision and open email signup', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'api/src/auth.ts',
+      `export const auth = betterAuth({
+        advanced: {
+          crossSubDomainCookies: { domain: '.example.org', enabled: true },
+        },
+      });`
+    );
+    write(
+      root,
+      'private-apps/agent/src/server/auth.ts',
+      `export const auth = betterAuth({
+        emailAndPassword: { enabled: true },
+      });`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(new Set(rulesOf(bad)), new Set([
+      'auth-cookie-collision',
+      'auth-signup-disabled',
+    ]));
+
+    write(
+      root,
+      'api/src/auth.ts',
+      `export const auth = betterAuth({
+        advanced: {
+          cookiePrefix: 'app-api',
+          crossSubDomainCookies: { domain: '.example.org', enabled: true },
+        },
+      });`
+    );
+    write(
+      root,
+      'private-apps/agent/src/server/auth.ts',
+      `export const auth = betterAuth({
+        advanced: { cookiePrefix: 'app-agent' },
+        emailAndPassword: { disableSignUp: true, enabled: true },
+      });`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
+
+test('rules 7-9: Vercel image optimization, maxDuration, and double main deploy', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'apps/www/next.config.ts',
+      `export default {
+        images: {
+          remotePatterns: [{ protocol: 'https', hostname: '**' }],
+        },
+      };`
+    );
+    write(
+      root,
+      'apps/www/vercel.json',
+      JSON.stringify({
+        git: { deploymentEnabled: { main: true } },
+      })
+    );
+    write(
+      root,
+      '.github/workflows/deploy.yml',
+      `name: Deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: vercel deploy --prebuilt
+`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(new Set(rulesOf(bad)), new Set([
+      'vercel-image-opt',
+      'vercel-max-duration',
+      'vercel-double-main-deploy',
+    ]));
+
+    write(
+      root,
+      'apps/www/next.config.ts',
+      `export default { images: { unoptimized: true } };`
+    );
+    write(
+      root,
+      'apps/www/vercel.json',
+      JSON.stringify({
+        functions: { 'src/app/**/*': { maxDuration: 10 } },
+        git: { deploymentEnabled: { main: false } },
+      })
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
+
+test('rules 10-11: GitHub Actions timeout-minutes and claude-code-action prompt injection', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      '.github/workflows/release.yml',
+      `name: Release
+on: workflow_dispatch
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: AI notes
+        uses: anthropics/claude-code-action/base-action@abc123
+        env:
+          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+        with:
+          claude_args: --allowedTools "Read,Write,Bash"
+`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(new Set(rulesOf(bad)), new Set([
+      'gha-timeout',
+      'gha-ai-prompt-injection',
+    ]));
+
+    write(
+      root,
+      '.github/workflows/release.yml',
+      `name: Release
+on: workflow_dispatch
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: AI notes
+        uses: anthropics/claude-code-action/base-action@abc123
+        env:
+          GH_TOKEN: ''
+        with:
+          claude_args: --allowedTools "Read"
+`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
+
+test('rules 12-13: Upstash ratelimit hardening and IPv6 /64 masking', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'private-apps/paper/src/server/ratelimit.ts',
+      `import { Ratelimit } from '@upstash/ratelimit';
+      export const ip = (h: Headers) => h.get('cf-connecting-ip');
+      export const rl = new Ratelimit({ analytics: true, prefix: '@plate/ratelimit' });`
+    );
+    write(
+      root,
+      'private-apps/potion/src/server/ratelimit.ts',
+      `import { Ratelimit } from '@upstash/ratelimit';
+      export const rl = new Ratelimit({ analytics: false, prefix: '@plate/ratelimit' });
+      export const ok = (res: { reason?: string }) => res.reason === 'timeout';`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(new Set(rulesOf(bad)), new Set([
+      'upstash-hardening',
+      'ipv6-masking',
+    ]));
+    assert.equal(
+      bad.findings.filter((f) => f.rule === 'upstash-hardening').length >= 3,
+      true
+    );
+
+    write(
+      root,
+      'private-apps/paper/src/server/ratelimit.ts',
+      `import { Ratelimit } from '@upstash/ratelimit';
+      const normalizeClientIp = (v: string | null) => v ? v + '::/64' : null;
+      export const ip = (h: Headers) => normalizeClientIp(h.get('cf-connecting-ip'));
+      export const rl = new Ratelimit({ analytics: false, prefix: '@paper/ratelimit' });
+      export const ok = (res: { reason?: string }) => res.reason === 'timeout';`
+    );
+    write(
+      root,
+      'private-apps/potion/src/server/ratelimit.ts',
+      `import { Ratelimit } from '@upstash/ratelimit';
+      export const rl = new Ratelimit({ analytics: false, prefix: '@potion/ratelimit' });
+      export const ok = (res: { reason?: string }) => res.reason === 'timeout';`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
+
+test('rule 14: Puppeteer interception, cookie allowlist filtering, and PDF timeout', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'private-apps/paper/src/server/export-pdf.ts',
+      `export async function run(req: Request, browserEnv: any) {
+        const browser = await puppeteer.launch(browserEnv);
+        const page = await browser.newPage();
+        await page.setCookie(...rawCookies);
+        return await page.pdf();
+      }`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.equal(bad.findings.filter((f) => f.rule === 'puppeteer-guards').length, 3);
+
+    write(
+      root,
+      'private-apps/paper/src/server/export-pdf.ts',
+      `const ALLOWED_PDF_COOKIE_NAMES = new Set(['session']);
+      export async function run(req: Request, browserEnv: any) {
+        const browser = await puppeteer.launch(browserEnv);
+        const page = await browser.newPage();
+        await page.setRequestInterception(true);
+        const cookies = rawCookies.filter((c) => ALLOWED_PDF_COOKIE_NAMES.has(c.name));
+        await page.setCookie(...cookies);
+        return await Promise.race([page.pdf(), timeout]);
+      }`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
+
+test('rules 15-18: AI kill switch, OG/RD/dev guards, Stripe webhook dedup, and DO token verify', () => {
+  withTempRepo((root) => {
+    write(root, 'apps/www/src/lib/ai-route-guard.ts', 'export const isAiDisabled = () => false;\n');
+    write(root, 'apps/www/src/app/(app)/og/route.tsx', 'export async function GET() { return new Response("ok"); }\n');
+    write(root, 'apps/www/src/app/rd/[style]/[name]/route.ts', 'export const hdr = "no-store";\n');
+    write(root, 'apps/www/src/proxy.ts', 'export function proxy() { return null; }\n');
+    write(root, 'api/src/db/schema.ts', 'export const users = sqliteTable("users", {});\n');
+    write(root, 'api/src/domain/rate-limit.ts', 'export const ok = true;\n');
+    write(
+      root,
+      'api/wrangler.jsonc',
+      `{ "workers_dev": false, "limits": { "cpu_ms": 500 }, "ratelimits": [] }`
+    );
+    write(
+      root,
+      'private-apps/agent/src/server/sync/room-router.ts',
+      `export async function route(env: any, roomId: string) {
+        const id = env.DOCUMENT_ROOM.idFromName(roomId);
+        return env.DOCUMENT_ROOM.get(id);
+      }`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(new Set(rulesOf(bad)), new Set([
+      'ai-kill-switch',
+      'og-and-rd-cache',
+      'stripe-webhook-dedup',
+      'do-token-verify',
+    ]));
+
+    write(root, 'apps/www/src/lib/ai-route-guard.ts', 'export const isAiDisabled = () => process.env.AI_DISABLED === "1";\n');
+    write(
+      root,
+      'apps/www/src/app/(app)/og/route.tsx',
+      'export async function GET() { verifyOgSignature(); return new Response("ok", { headers: { "Cache-Control": "public" } }); }\n'
+    );
+    write(
+      root,
+      'apps/www/src/app/rd/[style]/[name]/route.ts',
+      'export const hdr = "public, max-age=300";\n'
+    );
+    write(
+      root,
+      'apps/www/src/proxy.ts',
+      'export function proxy(p: string) { if (p.startsWith("/dev/") && process.env.NODE_ENV === "production") return new Response(null, { status: 404 }); }\n'
+    );
+    write(root, 'api/src/db/schema.ts', 'export const stripeWebhookEvent = sqliteTable("stripe_webhook_event", {});\n');
+    write(root, 'api/src/domain/rate-limit.ts', 'export function shouldFailClosedRateLimit() { return true; }\n');
+    write(
+      root,
+      'api/wrangler.jsonc',
+      `{ "workers_dev": false, "limits": { "cpu_ms": 500 }, "ratelimits": [{ "name": "WEBHOOK_RATE_LIMITER", "namespace_id": "1007" }] }`
+    );
+    write(
+      root,
+      'private-apps/agent/src/server/sync/room-router.ts',
+      `export async function route(env: any, roomId: string, token: string) {
+        await verifyRoomTokenClaims(token, { documentId: roomId });
+        const id = env.DOCUMENT_ROOM.idFromName(roomId);
+        return env.DOCUMENT_ROOM.get(id);
+      }`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
+
+test('.bill-guard.json suppresses active allowlisted findings and fails on expired allowlists', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'private-apps/potion/wrangler.jsonc',
+      `{ "name": "potion", "limits": { "cpu_ms": 500 } }`
+    );
+    write(
+      root,
+      '.bill-guard.json',
+      JSON.stringify({
+        allow: [
+          {
+            expires: '2026-12-31',
+            file: 'private-apps/potion/wrangler.jsonc',
+            reason: 'Pending custom domain migration',
+            rule: 'cf-workers-dev',
+          },
+        ],
+      })
+    );
+
+    const active = scanBillSecurity(root, { now: '2026-12-08T12:00:00Z' });
+    assert.deepEqual(active.findings, []);
+    assert.equal(active.allowed.length, 1);
+    assert.equal(active.allowed[0].rule, 'cf-workers-dev');
+    assert.match(formatReport(active), /0 finding\(s\), 1 allowlisted/);
+
+    const expired = scanBillSecurity(root, { now: '2027-01-05T12:00:00Z' });
+    assert.deepEqual(new Set(rulesOf(expired)), new Set([
+      'allowlist-expired',
+      'cf-workers-dev',
+    ]));
+    assert.equal(expired.allowed.length, 0);
+  });
+});

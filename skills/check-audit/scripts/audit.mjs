@@ -8,6 +8,8 @@ const OVERSIZED_SCRIPT_LINES = 600;
 const LARGE_BASELINE_ENTRIES = 100;
 const RECENT_EVENTS_DAYS = 14;
 const RETIRED_HOOK_PATTERNS = [/Claude\\?\.app/u];
+const HEAVY_LAND_COMMAND_RE =
+  /\b(?:bun\s+test|vitest|playwright|turbo\s+run\s+build|next\s+build|vite\s+build|tsc|typecheck|sync-plate|bun\s+install|wrangler|pnpm\s+test|test:fast)\b/iu;
 const HOOK_FILES = [
   { runtime: 'antigravity', file: '.agents/hooks.json' },
   { runtime: 'claude', file: '.claude/settings.json' },
@@ -271,6 +273,137 @@ function countBaselineEntries(node) {
   return nested ? total : Object.keys(node).length;
 }
 
+function scanObjectBlocks(text) {
+  const blocks = [];
+  const stack = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (ch === '/' && next === '/') {
+      const nl = text.indexOf('\n', i + 2);
+      i = nl === -1 ? text.length : nl + 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (text[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '{') {
+      stack.push(i);
+    } else if (ch === '}' && stack.length > 0) {
+      blocks.push({ end: i + 1, start: stack.pop() });
+    }
+    i += 1;
+  }
+  return blocks;
+}
+
+function stripNestedBraces(objectSlice) {
+  let out = '';
+  let depth = 0;
+  let i = 0;
+  while (i < objectSlice.length) {
+    const ch = objectSlice[i];
+    const next = objectSlice[i + 1];
+    if (ch === '/' && next === '/') {
+      const nl = objectSlice.indexOf('\n', i + 2);
+      i = nl === -1 ? objectSlice.length : nl;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = objectSlice.indexOf('*/', i + 2);
+      i = end === -1 ? objectSlice.length : end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const start = i;
+      const quote = ch;
+      i += 1;
+      while (i < objectSlice.length) {
+        if (objectSlice[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (objectSlice[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      if (depth === 1) out += objectSlice.slice(start, i);
+      continue;
+    }
+    if (ch === '{') {
+      depth += 1;
+      if (depth === 1) out += ch;
+      else out += ' ';
+    } else if (ch === '}') {
+      if (depth === 1) out += ch;
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 1) {
+      out += ch;
+    }
+    i += 1;
+  }
+  return out;
+}
+
+function extractStringProp(topLevel, prop) {
+  const re = new RegExp(`\\b${prop}\\s*:\\s*(['"\`])((?:\\\\.|(?!\\1)[^\\\\])*)\\1`, 'u');
+  const match = topLevel.match(re);
+  return match ? match[2] : null;
+}
+
+function extractHeavyLandSteps(text) {
+  const blocks = scanObjectBlocks(text);
+  const seen = new Set();
+  const heavy = [];
+  for (const match of text.matchAll(/\bland\s*:\s*true\b/gu)) {
+    const idx = match.index ?? -1;
+    let best = null;
+    for (const block of blocks) {
+      if (block.start < idx && idx < block.end) {
+        if (!best || block.end - block.start < best.end - best.start) {
+          best = block;
+        }
+      }
+    }
+    if (!best || seen.has(best.start)) continue;
+    seen.add(best.start);
+    const topLevel = stripNestedBraces(text.slice(best.start, best.end));
+    if (!/\bland\s*:\s*true\b/u.test(topLevel)) continue;
+    const name = extractStringProp(topLevel, 'name') ?? '(unnamed)';
+    const run = extractStringProp(topLevel, 'run');
+    const hasAffected = /\baffected\s*:/u.test(topLevel);
+    const reasons = [];
+    const heavyMatch = run ? run.match(HEAVY_LAND_COMMAND_RE) : null;
+    if (heavyMatch) reasons.push(`heavy command (${heavyMatch[0]})`);
+    if (!hasAffected) reasons.push('missing affected');
+    if (reasons.length > 0) {
+      heavy.push({ hasAffected, name, reasons, run });
+    }
+  }
+  return heavy;
+}
+
 function scanLandingAndChecks(root) {
   const pstack = readJson(path.join(root, '.agents/pstack.json'));
   const landChecks = Array.isArray(pstack?.landChecks) ? pstack.landChecks : [];
@@ -287,6 +420,7 @@ function scanLandingAndChecks(root) {
   let checkFile = null;
   let landSteps = 0;
   let auditSteps = 0;
+  let heavyLandSteps = [];
   for (const candidate of ['tooling/scripts/check.mjs', 'scripts/check.mjs']) {
     const full = path.join(root, candidate);
     if (existsSync(full)) {
@@ -294,6 +428,7 @@ function scanLandingAndChecks(root) {
       const text = readFileSync(full, 'utf-8');
       landSteps = (text.match(/\bland:\s*true\b/gu) ?? []).length;
       auditSteps = (text.match(/\baudit:\s*true\b|\boptIn:\s*['"]--audit['"]/gu) ?? []).length;
+      heavyLandSteps = extractHeavyLandSteps(text);
       break;
     }
   }
@@ -313,6 +448,7 @@ function scanLandingAndChecks(root) {
     auditSteps,
     baselines,
     checkFile,
+    heavyLandSteps,
     landChecks,
     landSteps,
     largeBaselines: baselines.filter((b) => b.entries >= LARGE_BASELINE_ENTRIES),
@@ -387,11 +523,19 @@ export function auditRepo(root, { eventsPath, nowMs } = {}) {
   };
 }
 
-function formatText(report) {
+export function formatText(report) {
   const lines = [`check-audit: ${report.root}`];
   lines.push(
     `landing: ${report.landing.landChecks.length} landChecks, ${report.landing.landSteps} land steps (${report.landing.checkFile ?? 'no check.mjs'}), ${report.landing.alwaysGenerated.length} always-generated entries`
   );
+  if (report.landing.heavyLandSteps.length) {
+    lines.push(
+      `  heavy land steps (${report.landing.heavyLandSteps.length}): ${report.landing.heavyLandSteps
+        .slice(0, 10)
+        .map((s) => `${s.name} [${s.reasons.join(', ')}]`)
+        .join(', ')}`
+    );
+  }
   lines.push(
     `scripts: ${report.scripts.totalScripts} files (${report.scripts.totalLines} lines), ${report.scripts.orphans.length} zero-caller orphans, ${report.scripts.oversized.length} >=${OVERSIZED_SCRIPT_LINES} lines, ${report.scripts.retired.length} retired-runtime signals`
   );
