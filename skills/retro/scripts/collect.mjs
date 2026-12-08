@@ -28,11 +28,11 @@ const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const CMD_TIMEOUT_MS = 20_000;
 
 const AUTO_PROMPT_RE =
-  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|research|review|design|test|general) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
+  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|research|review|design|test|general) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Note:\s+Stop on this thread\b|Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
 const TRIVIAL_REPLY_RE =
   /^(?:go|ok|y|yes|no|n|sure|continue|proceed|done|thanks|thx|ok go|go all|yes go|looks good|lgtm|(?:ok\s+)?[/$]retro(?:\s+\S+)?)[.!?]*$/iu;
 const CORRECTION_RE =
-  /\b(?:again|still|why\b|stop|don'?t|never|wrong|broken|stuck|clean|miss(?:ed)?|fix|ouch|is that true|repeat|repeated|not working|fail(?:ed|ing)?|timeout|stale|duplicate|too slow|bloat|loop|should we|hhf|harsh honest)\b/iu;
+  /\b(?:again|wrong|broken|stuck|miss(?:ed)?|fix|ouch|wtf|is that true|did you test|not working|not catching|not shared|fail(?:ed|ing)?|timeout|stale|duplicate|too slow|bloat|repeat(?:ed)?|never|still\s+(?:broken|failing|red|stuck|orange|missing|here|there|not|slow|shows?|happening|don'?t|dont)|why\s+(?:did|is|was|are|still|not|didn'?t|wasn'?t|isn'?t|can'?t\s+you)|stop\s+(?:using|doing|running|spawning|sending|creating|looping|retrying|editing|touching)|don'?t\s+(?!know\b|mind\b|we\b|need\s+to\b))\b/iu;
 const ASSISTANT_HANDOFF_RE =
   /📦\s*\[|https:\/\/diffshub\.com\/[^\s)]+\/commit\/[0-9a-f]+|\(\[?[0-9a-f]{7,40}\]?\(<https:\/\/github\.com\/[^\s>]+\/commit\/[0-9a-f]+>\)\)/u;
 const HARNESS_PREFIX_ONLY_RE = /^\/(?:plan|default|fast)\s*$/iu;
@@ -473,15 +473,27 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
   }
 
   all.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
+  const deduped = [];
+  const lastSeenByKey = new Map();
+  for (const entry of all) {
+    const key = `${entry.kind}\0${(entry.text ?? '').toLowerCase().trim()}`;
+    const ts = entry.at ? Date.parse(entry.at) : Number.NaN;
+    const prevTs = lastSeenByKey.get(key);
+    if (Number.isFinite(ts) && Number.isFinite(prevTs) && Math.abs(prevTs - ts) <= 60_000) {
+      continue;
+    }
+    if (Number.isFinite(ts)) lastSeenByKey.set(key, ts);
+    deduped.push(entry);
+  }
   const counts = { approval: 0, correction: 0, request: 0 };
-  for (const entry of all) counts[entry.kind] = (counts[entry.kind] ?? 0) + 1;
+  for (const entry of deduped) counts[entry.kind] = (counts[entry.kind] ?? 0) + 1;
   return {
     automated: summarizeAutomatedPrompts(automated),
     counts,
     matchedTranscripts: matched.length,
-    recentCorrections: all.filter((e) => e.kind === 'correction').slice(0, MAX_PROMPTS),
-    recentRequests: all.filter((e) => e.kind === 'request').slice(0, 20),
-    repeatThemes: summarizeOwnerRepeatThemes(all),
+    recentCorrections: deduped.filter((e) => e.kind === 'correction').slice(0, MAX_PROMPTS),
+    recentRequests: deduped.filter((e) => e.kind === 'request').slice(0, 20),
+    repeatThemes: summarizeOwnerRepeatThemes(deduped),
   };
 }
 
@@ -596,6 +608,7 @@ function summarizeStepTimings(bucket) {
       covered: s.covered,
       failRatePct: Math.round((s.fails / s.runs) * 1000) / 10,
       fails: s.fails,
+      landFails: s.byMode.land.fails,
       landRuns: s.byMode.land.runs,
       landSec: Math.round(s.byMode.land.totalSec),
       localCiFails: s.byMode.localCi.fails,
@@ -973,6 +986,40 @@ function collectSiblingScanners(targetRoot) {
       unmarkedRules: Array.isArray(skill.unmarkedRules) ? skill.unmarkedRules.length : 0,
     };
   }
+  const doctorPaths = [
+    path.join(targetRoot, '.agents/skills/pstack-doctor/scripts/doctor.mjs'),
+    path.join(SKILLS_ROOT, 'pstack-doctor/scripts/doctor.mjs'),
+  ];
+  const doctorScript = doctorPaths.find((p) => existsSync(p));
+  if (doctorScript) {
+    const res = runCmd(process.execPath, [doctorScript, 'facts', '--json', '--no-record'], {
+      cwd: targetRoot,
+      timeout: 60_000,
+    });
+    if (!res.ok) {
+      out.pstackDoctor = {
+        error: res.error || res.stderr.split('\n')[0] || 'failed',
+        timedOut: Boolean(res.timedOut),
+      };
+    } else {
+      const parsed = parseJsonSafe(res.stdout);
+      if (Array.isArray(parsed)) {
+        const flagged = parsed.filter((s) => Array.isArray(s?.flags) && s.flags.length > 0);
+        out.pstackDoctor = {
+          flagged: flagged.length,
+          sessions: parsed.length,
+          topFlags: flagged.slice(0, 8).map((s) => ({
+            ageHours: s.ageHours ?? null,
+            flags: s.flags,
+            id: s.id ?? null,
+            title: (s.title ?? '').slice(0, 80),
+          })),
+        };
+      } else {
+        out.pstackDoctor = { error: 'invalid-json', timedOut: false };
+      }
+    }
+  }
   return out;
 }
 
@@ -988,8 +1035,20 @@ export function collectCodeHealth(targetRoot, days) {
       if (parsed?.signals) {
         return {
           demos: { totalDemos: parsed.demos?.totalDemos ?? 0 },
+          directoryBursts: parsed.directoryBursts
+            ? {
+                bursts: Array.isArray(parsed.directoryBursts.bursts)
+                  ? parsed.directoryBursts.bursts.slice(0, 12)
+                  : [],
+                days: parsed.directoryBursts.days ?? null,
+                topDirs: Array.isArray(parsed.directoryBursts.topDirs)
+                  ? parsed.directoryBursts.topDirs.slice(0, 10)
+                  : [],
+              }
+            : null,
           dist: parsed.dist ?? null,
           giantTop: (parsed.giantFiles?.top ?? []).slice(0, 8),
+          gitState: parsed.gitState ?? null,
           knip: parsed.knip ?? null,
           securityKernel: parsed.securityKernel ?? null,
           signals: parsed.signals,
@@ -1000,6 +1059,9 @@ export function collectCodeHealth(targetRoot, days) {
             rank: r.rank,
           })),
           templateGlueTop: (parsed.templateGlue ?? []).slice(0, 8),
+          unsafeInternalsProbes: Array.isArray(parsed.unsafeInternalsProbes)
+            ? parsed.unsafeInternalsProbes.slice(0, 20)
+            : [],
           workflowHealth: parsed.workflowHealth ?? null,
         };
       }

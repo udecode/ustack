@@ -1008,3 +1008,76 @@ test('dated run containers (local-ci/YYYY-MM-DD) expire old uncited days while p
   deleteSafe({ repo: fEmpty.main, sessions: fEmpty.sessions });
   assert.ok(existsSync(onlyLoose));
 });
+
+test('deleteSafe prunes orphaned companion worktree records and merged unattached local branches in public and companion repos', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-companion-prune-')));
+  try {
+    const remotePub = join(root, 'remote-pub.git');
+    const remotePriv = join(root, 'remote-priv.git');
+    git(root, 'init', '--bare', '-q', '-b', 'next', remotePub);
+    git(root, 'init', '--bare', '-q', '-b', 'next', remotePriv);
+
+    const main = join(root, 'main');
+    mkdirSync(main);
+    git(main, 'init', '-q', '-b', 'next');
+    git(main, 'config', 'user.email', 't@example.com');
+    git(main, 'config', 'user.name', 't');
+    git(main, 'remote', 'add', 'origin', remotePub);
+    mkdirSync(join(main, '.agents'), { recursive: true });
+    writeFileSync(join(main, '.agents', 'pstack.json'), JSON.stringify({ companion: { dir: '.git-private' } }));
+    writeFileSync(join(main, 'a.txt'), 'one\n');
+    git(main, 'add', '-A');
+    git(main, 'commit', '-q', '-m', 'base');
+    git(main, 'push', '-q', '-u', 'origin', 'next');
+    git(main, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/next');
+
+    // Create a merged unattached branch, an unmerged branch, and an active worktree branch in public.
+    git(main, 'branch', 'merged-stale');
+    git(main, 'checkout', '-q', '-b', 'unmerged-wip');
+    writeFileSync(join(main, 'wip.txt'), 'wip\n');
+    git(main, 'add', 'wip.txt');
+    git(main, 'commit', '-q', '-m', 'wip');
+    git(main, 'checkout', '-q', 'next');
+    const activeWt = join(root, 'active-wt');
+    git(main, 'worktree', 'add', '-q', '-b', 'active-wt-branch', activeWt);
+
+    // Initialize companion .git-private repo with a merged branch and an orphaned worktree record.
+    const privGit = join(main, '.git-private');
+    git(main, '--git-dir', privGit, 'init', '-q', '-b', 'next');
+    git(main, '--git-dir', privGit, 'config', 'user.email', 't@example.com');
+    git(main, '--git-dir', privGit, 'config', 'user.name', 't');
+    git(main, '--git-dir', privGit, 'remote', 'add', 'origin', remotePriv);
+    writeFileSync(join(main, 'secret.txt'), 's\n');
+    git(main, '--git-dir', privGit, '--work-tree', main, 'add', 'secret.txt');
+    git(main, '--git-dir', privGit, '--work-tree', main, 'commit', '-q', '-m', 'priv base');
+    git(main, '--git-dir', privGit, 'push', '-q', '-u', 'origin', 'next');
+    git(main, '--git-dir', privGit, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/next');
+    git(main, '--git-dir', privGit, 'branch', 'priv-merged-stale');
+    const orphanPrivDir = join(privGit, 'worktrees', 'vanished-wt');
+    mkdirSync(orphanPrivDir, { recursive: true });
+    writeFileSync(join(orphanPrivDir, 'gitdir'), join(root, 'does-not-exist', '.git-private') + '\n');
+    writeFileSync(join(orphanPrivDir, 'HEAD'), 'ref: refs/heads/next\n');
+
+    const res = deleteSafe({
+      cleanLandedOnly: true,
+      repo: main,
+      sessions: [{ cwd: activeWt, isArchived: false, isRunning: true, title: 'active' }],
+    });
+    assert.equal(res.prunedCompanionWorktrees, 1);
+    assert.equal(existsSync(orphanPrivDir), false);
+    assert.equal(res.prunedBranches.public, 1);
+    assert.equal(res.prunedBranches.companion, 1);
+
+    const pubBranches = git(main, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n');
+    assert.ok(!pubBranches.includes('merged-stale'));
+    assert.ok(pubBranches.includes('next'));
+    assert.ok(pubBranches.includes('unmerged-wip'));
+    assert.ok(pubBranches.includes('active-wt-branch'));
+
+    const privBranches = git(main, '--git-dir', privGit, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n');
+    assert.ok(!privBranches.includes('priv-merged-stale'));
+    assert.ok(privBranches.includes('next'));
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});

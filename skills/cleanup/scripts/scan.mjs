@@ -822,12 +822,126 @@ function dropStaleSaves(main, now) {
     const name = basename(path);
     if (name.endsWith('.partial')) {
       if (stampOverADayOld(name, now)) rmSync(path, { force: true, recursive: true });
-    } else if (name !== 'last-run' && now - (statOrNull(path)?.mtimeMs ?? now) > SAVE_RETENTION_HOURS * HOUR) {
+    } else if (name !== 'last-run' && name !== 'last-drain' && now - (statOrNull(path)?.mtimeMs ?? now) > SAVE_RETENTION_HOURS * HOUR) {
       expired.push({ path, bytes: sizeOf(path) });
       rmSync(path, { force: true, recursive: true });
     }
   }
   return expired;
+}
+
+function companionGitDirOf(main) {
+  const companion = companionOf(main);
+  if (!companion?.dir) return null;
+  const dir = join(main, companion.dir);
+  return existsSync(dir) ? dir : null;
+}
+
+function listBranchesInWorktrees(main, gitPrefix = []) {
+  const checkedOut = new Set();
+  let out = '';
+  try {
+    out = git(main, [...gitPrefix, 'worktree', 'list', '--porcelain']);
+  } catch {
+    return checkedOut;
+  }
+  for (const line of out.split('\n')) {
+    if (line.startsWith('branch ')) {
+      checkedOut.add(line.slice(7).trim().replace(/^refs\/heads\//u, ''));
+    }
+  }
+  try {
+    const cur = git(main, [...gitPrefix, 'symbolic-ref', '-q', '--short', 'HEAD']);
+    if (cur) checkedOut.add(cur);
+  } catch {}
+  return checkedOut;
+}
+
+function countPrunableWorktreeRecords(gitDir) {
+  const dir = join(gitDir, 'worktrees');
+  if (!existsSync(dir)) return 0;
+  let count = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const gitdirFile = join(dir, entry.name, 'gitdir');
+    try {
+      const target = readFileSync(gitdirFile, 'utf8').trim();
+      if (!target || !existsSync(dirname(target))) count += 1;
+    } catch {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function pruneCompanionWorktrees(main) {
+  const companionDir = companionGitDirOf(main);
+  if (!companionDir) return 0;
+  const before = countPrunableWorktreeRecords(companionDir);
+  if (before === 0) return 0;
+  try {
+    git(main, ['--git-dir', companionDir, 'worktree', 'prune']);
+  } catch {
+    return 0;
+  }
+  const after = countPrunableWorktreeRecords(companionDir);
+  return Math.max(0, before - after);
+}
+
+function pruneMergedBranchesInRepo(main, gitPrefix, baseRef) {
+  if (!baseRef) return 0;
+  try {
+    git(main, [...gitPrefix, 'rev-parse', '--verify', '--quiet', baseRef]);
+  } catch {
+    return 0;
+  }
+  const protectedNames = new Set(['main', 'master', 'next', baseRef.replace(/^refs\/remotes\/[^/]+\//u, '')]);
+  for (const name of listBranchesInWorktrees(main, gitPrefix)) protectedNames.add(name);
+  let merged = [];
+  try {
+    merged = git(main, [...gitPrefix, 'branch', '--merged', baseRef, '--format=%(refname:short)'])
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((name) => name && !protectedNames.has(name));
+  } catch {
+    return 0;
+  }
+  let deleted = 0;
+  for (let i = 0; i < merged.length; i += 100) {
+    const chunk = merged.slice(i, i + 100);
+    try {
+      git(main, [...gitPrefix, 'branch', '-d', ...chunk]);
+      deleted += chunk.length;
+    } catch {
+      for (const name of chunk) {
+        try {
+          git(main, [...gitPrefix, 'branch', '-d', name]);
+          deleted += 1;
+        } catch {}
+      }
+    }
+  }
+  return deleted;
+}
+
+export function pruneMergedBranches(main) {
+  const base = remoteDefault(main) ?? (resolves(main, 'refs/remotes/origin/next') ? 'refs/remotes/origin/next' : resolves(main, 'refs/remotes/origin/main') ? 'refs/remotes/origin/main' : null);
+  const publicDeleted = pruneMergedBranchesInRepo(main, [], base);
+  let companionDeleted = 0;
+  const companionDir = companionGitDirOf(main);
+  if (companionDir) {
+    const prefix = ['--git-dir', companionDir];
+    let cBase = null;
+    try {
+      cBase = git(main, [...prefix, 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
+    } catch {}
+    if (!cBase && base) {
+      const short = base.replace(/^refs\/remotes\/origin\//u, '');
+      cBase = `refs/remotes/origin/${short}`;
+    }
+    companionDeleted = pruneMergedBranchesInRepo(main, prefix, cBase);
+  }
+  return { companion: companionDeleted, public: publicDeleted, total: publicDeleted + companionDeleted };
 }
 
 // A bundle keeps merges, which format-patch drops. git bundle packages only
@@ -1357,7 +1471,7 @@ function rejudgeWorktree(repo, main, sessions, path, cached, { cleanLandedOnly =
 
 export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = false, cleanLandedOnly = false }) {
   const { main, items } = scan({ repo, sessions, sizes: false, now, worktreesOnly: cleanLandedOnly });
-  const expired = cleanLandedOnly ? [] : dropStaleSaves(main, now);
+  const expired = dropStaleSaves(main, now);
   const removed = [];
   const run = cleanLandedOnly ? null : runFolders(main, Date.now());
   const worktrees = listWorktrees(main);
@@ -1459,7 +1573,9 @@ export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = fals
     removed.push(item);
   }
   if (removedWorktrees > 0) git(main, ['worktree', 'prune']);
-  return { main, items, removed, expired };
+  const prunedCompanionWorktrees = pruneCompanionWorktrees(main);
+  const prunedBranches = pruneMergedBranches(main);
+  return { main, items, removed, expired, prunedCompanionWorktrees, prunedBranches };
 }
 
 const TERM_GRACE_MS = 5000;
@@ -1615,7 +1731,7 @@ export function drainCleanup({ repo, now = Date.now(), intervalHours = 1, start 
 
 const gib = (bytes) => (bytes === null ? '?' : `${(bytes / 1024 ** 3).toFixed(1)}G`);
 
-function render({ items, removed, expired }) {
+function render({ items, removed, expired, prunedCompanionWorktrees = 0, prunedBranches = null }) {
   const order = { ask: 0, keep: 2, safe: 1 };
   const rows = [...items].sort((a, b) => order[a.verdict] - order[b.verdict] || (b.bytes ?? 0) - (a.bytes ?? 0));
   const lines = rows.map((item) => [item.verdict.toUpperCase().padEnd(4), gib(item.bytes).padStart(7), item.kind.padEnd(8), item.path, item.reason, ...(item.saved ? [`saved ${item.saved}`] : [])].join('  '));
@@ -1635,6 +1751,8 @@ function render({ items, removed, expired }) {
   const clones = (removed ?? []).flatMap((item) => item.patches ?? []);
   if (clones.length > 0) lines.push(`saved the uncommitted changes of ${clones.length} clones as patches in ${dirname(clones[0])}`);
   if (expired?.length > 0) lines.push(`deleted ${expired.length} saves written more than a week ago, ${gib(expired.reduce((sum, item) => sum + (item.bytes ?? 0), 0))}, from ${dirname(expired[0].path)}`);
+  if (prunedCompanionWorktrees > 0) lines.push(`pruned ${prunedCompanionWorktrees} orphaned companion worktree record${prunedCompanionWorktrees === 1 ? '' : 's'}`);
+  if (prunedBranches?.total > 0) lines.push(`deleted ${prunedBranches.total} merged unattached local branch${prunedBranches.total === 1 ? '' : 'es'} (${prunedBranches.public} public, ${prunedBranches.companion} companion)`);
   return lines.join('\n');
 }
 

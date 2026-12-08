@@ -652,3 +652,77 @@ test('recordRetroRun persists ownerRepeatThemes and validates resolvesThemes on 
     { count: 2, id: 'stalled-claims', resolved: false },
   ]);
 });
+
+test('classifyPrompt drops HHF/strategy/stop-notice false positives, collectOwnerPrompts dedupes rapid retries, and collectCheckTimings exposes landFails', (t) => {
+  assert.equal(classifyPrompt('hhf bold bet, what would you change in our model?'), 'request');
+  assert.equal(classifyPrompt('should we show iframes in docs?'), 'request');
+  assert.equal(classifyPrompt('harsh honest feedback on pricing'), 'request');
+  assert.equal(classifyPrompt('can we cut those names to be clean as space, dont mind down time'), 'request');
+  assert.equal(classifyPrompt('Note: Stop on this thread also stopped these delegated tasks before they finished.'), 'automated');
+  assert.equal(classifyPrompt('wow it was not shared to zbot ? why ? $correct'), 'correction');
+  assert.equal(classifyPrompt('ok selection with mouse is quite broken, did you test ?'), 'correction');
+  assert.equal(classifyPrompt('nice. why still orange here'), 'correction');
+  assert.equal(classifyPrompt('i dont like rocket emoji, a more neutral one?'), 'correction');
+
+  const base = mkdtempSync(path.join(tmpdir(), 'retro-dedupe-'));
+  t.after(() => rmSync(base, { force: true, recursive: true }));
+  const repo = path.join(base, 'repo');
+  const fakeHome = path.join(base, 'home');
+  const logDir = path.join(fakeHome, '.gemini/antigravity/brain/conv-1/.system_generated/logs');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(logDir, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+
+  const now = Date.now();
+  const t1 = new Date(now - 10_000).toISOString();
+  const t2 = new Date(now - 7_000).toISOString();
+  const t3 = new Date(now - 180_000).toISOString();
+  writeFileSync(
+    path.join(logDir, 'transcript.jsonl'),
+    [
+      JSON.stringify({ cwd: repo, type: 'SESSION_INIT' }),
+      JSON.stringify({ content: '<USER_REQUEST>\ni dont like rocket emoji\n</USER_REQUEST>', created_at: t1, source: 'USER_EXPLICIT', type: 'USER_INPUT' }),
+      JSON.stringify({ content: '<USER_REQUEST>\ni dont like rocket emoji\n</USER_REQUEST>', created_at: t2, source: 'USER_EXPLICIT', type: 'USER_INPUT' }),
+      JSON.stringify({ content: '<USER_REQUEST>\ni dont like rocket emoji\n</USER_REQUEST>', created_at: t3, source: 'USER_EXPLICIT', type: 'USER_INPUT' }),
+    ].join('\n')
+  );
+  const prompts = collectOwnerPrompts(repo, { home: fakeHome, sinceMs: now - 86_400_000 });
+  assert.equal(prompts.counts.correction, 2, 'duplicates within 60s collapse while older retries remain');
+
+  const timingsPath = path.join(repo, '.git', 'plate-check-steps.jsonl');
+  writeFileSync(
+    timingsPath,
+    [
+      JSON.stringify({ at: t1, exit: 1, landing: true, seconds: 80, step: 'www' }),
+      JSON.stringify({ at: t2, exit: 0, landing: true, seconds: 70, step: 'www' }),
+      JSON.stringify({ at: t3, exit: 0, run: 'ci-1', seconds: 90, step: 'www', worktree: 'local-ci' }),
+    ].join('\n') + '\n'
+  );
+  const timings = collectCheckTimings(path.join(repo, '.git'), now - 86_400_000, now);
+  const wwwRow = timings.heaviest.find((r) => r.step === 'www');
+  assert.equal(wwwRow?.landFails, 1);
+  assert.equal(wwwRow?.localCiFails, 0);
+  assert.equal(wwwRow?.fails, 1);
+});
+
+test('collectCodeHealth preserves directoryBursts, unsafeInternalsProbes, and gitState', (t) => {
+  const base = mkdtempSync(path.join(tmpdir(), 'retro-health-'));
+  t.after(() => rmSync(base, { force: true, recursive: true }));
+  const scriptDir = path.join(base, 'tooling/scripts/ceo');
+  mkdirSync(scriptDir, { recursive: true });
+  writeFileSync(
+    path.join(scriptDir, 'health-snapshot.mjs'),
+    `console.log(JSON.stringify({
+      demos: { totalDemos: 5 },
+      directoryBursts: { bursts: [{ dir: 'packages/plitejs/src/core', net: 2000 }], days: 7, topDirs: [{ dir: 'packages/plitejs/src/core', net: 2000 }] },
+      gitState: { mergedLocalBranches: 12, privateWorktreeOrphans: 3, refsTotal: 500 },
+      signals: { deleteToAddPct: 40 },
+      unsafeInternalsProbes: [{ file: 'packages/platejs/src/a.ts', matches: ['Function.prototype.toString'] }],
+    }));\n`
+  );
+  const out = collectCodeHealth(base, 7);
+  assert.equal(out.source, 'health-snapshot');
+  assert.equal(out.directoryBursts?.bursts.length, 1);
+  assert.equal(out.unsafeInternalsProbes?.length, 1);
+  assert.equal(out.gitState?.privateWorktreeOrphans, 3);
+});
