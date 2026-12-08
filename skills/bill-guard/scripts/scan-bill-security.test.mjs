@@ -446,3 +446,90 @@ test('.bill-guard.json suppresses active allowlisted findings and fails on expir
     assert.equal(expired.allowed.length, 0);
   });
 });
+
+test('rules 19-24: AI error redaction, model picker parity, files/download limiter, timingSafeEqual bytes, publish concurrency, and Stripe billing guards', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'private-apps/potion/src/server/ai.ts',
+      `export async function x() { return Response.json({ error: error instanceof Error ? error.message : 'fail' }, { status: 500 }); }\n`
+    );
+    write(
+      root,
+      'private-apps/potion/src/server/ai-models.ts',
+      `export const isAiDisabled = () => process.env.AI_DISABLED === '1';\nexport const ALLOWED_FREE_AI_MODELS = new Set(['google/gemini-4-hydrogen']);\n`
+    );
+    write(
+      root,
+      'private-apps/potion/src/registry/components/editor/ai-config.ts',
+      `export const AI_MODEL_CATALOG = [{ gatewayModelId: 'anthropic/claude-opus-5.5', id: 'anthropic/claude-opus-5.5', label: 'Opus' }];\n`
+    );
+    write(
+      root,
+      'private-apps/potion/src/server/files.ts',
+      `export async function h(req: Request) { if (req.method === 'GET') { await checkRatelimit(req, null, 'public'); } }\n`
+    );
+    write(
+      root,
+      'apps/www/src/lib/og-signature.ts',
+      `export function v(a: string, b: string) { return timingSafeEqual(Buffer.from(a), Buffer.from(b)); }\n`
+    );
+    write(
+      root,
+      '.github/workflows/sync-templates.yml',
+      `name: Sync\npermissions:\n  contents: write\njobs:\n  pub:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps: []\n`
+    );
+    write(
+      root,
+      'api/src/index.ts',
+      `app.get('/checkout', () => {}); app.post('/webhooks/stripe', () => {}); inviteGitHubMember(env, 'u');\n`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(
+      new Set(rulesOf(bad)),
+      new Set([
+        'ai-error-redaction',
+        'ai-model-picker-parity',
+        'files-download-limiter',
+        'timing-safe-byte-length',
+        'gha-publish-concurrency',
+        'stripe-billing-guards',
+      ])
+    );
+
+    write(
+      root,
+      'private-apps/potion/src/server/ai.ts',
+      `export async function x() { return Response.json({ error: 'AI copilot failed' }, { status: 500 }); }\n`
+    );
+    write(
+      root,
+      'private-apps/potion/src/registry/components/editor/ai-config.ts',
+      `export const AI_MODEL_CATALOG = [{ adminOnly: true, gatewayModelId: 'anthropic/claude-opus-5.5', id: 'anthropic/claude-opus-5.5', label: 'Opus' }];\n`
+    );
+    write(
+      root,
+      'private-apps/potion/src/server/files.ts',
+      `export async function h(req: Request) { if (req.method === 'GET') { await checkRatelimit(req, null, 'files/download'); } }\n`
+    );
+    write(
+      root,
+      'apps/www/src/lib/og-signature.ts',
+      `export function v(a: string, b: string) { const ab = Buffer.from(a, 'utf8'); const bb = Buffer.from(b, 'utf8'); return ab.length === bb.length && timingSafeEqual(ab, bb); }\n`
+    );
+    write(
+      root,
+      '.github/workflows/sync-templates.yml',
+      `name: Sync\npermissions:\n  contents: write\nconcurrency:\n  group: sync\n  cancel-in-progress: false\njobs:\n  pub:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps: []\n`
+    );
+    write(
+      root,
+      'api/src/index.ts',
+      `app.get('/checkout', () => resolveOrCreateCheckoutSession()); app.post('/webhooks/stripe', () => { claimStripeWebhookEvent(); reconcileStripeChargeRevocation(); completeStripeWebhookEvent(); }); reserveOrgLicenseSeat(); inviteGitHubMember(env, 'u');\n`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});

@@ -11,20 +11,17 @@ description: Audit billing, rate-limit, auth, and abuse-protection guardrails ac
 node <skill>/scripts/scan-bill-security.mjs .
 ```
 
-Fix every finding first. Allowlist intentional exceptions only in `.bill-guard.json` (`{ "allow": [{ "rule", "file", "reason", "expires": "YYYY-MM-DD" }] }`); expired entries fail.
+Fix every finding first. Allowlist intentional exceptions only in `.bill-guard.json` (`rule`, `file`, `reason`, `expires`); expired entries fail.
 
-## 2. Targeted runtime + contract pass
+## 2. Cross-model convergence loop (max 3 rounds)
 
-Audit only what static scanning cannot prove:
-- **Body caps vs encoding:** base64/JSON/multipart expansion vs server body limits.
-- **Quota accounting:** retries, stream aborts, or races bypassing/double-charging limits.
-- **Token claim parity:** resource/room/user scope, expiry, and constant-time verify.
-- **Stripe math:** webhook idempotency, chargeback revocation, coupon product/redemption caps.
-- **AI allowlist parity:** UI model pickers vs server allowlists and `AI_DISABLED`.
+Audit what static scans miss: base64/JSON body caps, quota/retry races, token claim scope, Stripe webhook/dispute math, and UI-to-server allowlist/error parity.
 
-## 3. Owner dashboard spend-cap checklist
+After fixes pass `scan-bill-security.mjs`, spawn fresh cross-model reviewers (`Sol @xhigh` + Claude `@high`) for a defensive billing/quota/contract review assuming the prior pass missed 5 P0/P1 defects (`file:line` + concrete repro). Fix proven P0/P1s, encode static catches as `<300ms` rules + failing tests in `scan-bill-security.mjs`, and loop until a fresh round returns **0 proven P0/P1**.
 
-- **Vercel:** Spend Management auto-pause, Deployment Protection, Firewall / Attack Challenge.
-- **Cloudflare:** Workers/D1/R2/Browser usage caps + WAF rate limits.
-- **Prepaid APIs (LLM / Search / Upstash Redis):** monthly caps with auto-recharge **OFF**.
-- **Stripe:** Radar rules + coupon product and max-redemption scoping.
+## 3. Owner dashboard caps
+
+- **Vercel:** Spend auto-pause, Deployment Protection, Firewall.
+- **Cloudflare:** Workers/D1/R2/Browser caps + WAF limits.
+- **Prepaid APIs (LLM / Search / Upstash):** monthly caps, auto-recharge **OFF**.
+- **Stripe:** Radar + coupon product/redemption caps.

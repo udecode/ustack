@@ -485,6 +485,18 @@ function checkWorkflows(root, workflowFiles, addFinding) {
     const text = readFileSync(path.join(root, rel), 'utf-8');
     const lines = text.split('\n');
 
+    // 23. gha-publish-concurrency: workflows with contents: write must declare concurrency
+    if (
+      /^\s*contents\s*:\s*write\b/mu.test(text) &&
+      !/^concurrency\s*:/mu.test(text)
+    ) {
+      addFinding(
+        'gha-publish-concurrency',
+        rel,
+        'Workflow with contents: write must declare a top-level concurrency group'
+      );
+    }
+
     // Top-level env GH_TOKEN check
     const workflowGhToken = extractEnvToken(text.split(/^jobs:/mu)[0] ?? '');
 
@@ -581,10 +593,65 @@ function checkCodeFiles(root, codeFiles, aiGuardFiles, addFinding) {
     const hasRatelimit = raw.includes('new Ratelimit(');
     const hasCfIp = /cf-connecting-ip/iu.test(raw);
     const hasPuppeteer = raw.includes('puppeteer.launch(');
-    if (!hasBetterAuth && !hasRatelimit && !hasCfIp && !hasPuppeteer) continue;
+    const hasTimingSafe = raw.includes('timingSafeEqual(');
+    const isServerAiFile = /(?:^|\/)server\/ai\.ts$/u.test(rel);
+    const isServerFilesFile = /(?:^|\/)server\/files\.ts$/u.test(rel);
+    if (
+      !hasBetterAuth &&
+      !hasRatelimit &&
+      !hasCfIp &&
+      !hasPuppeteer &&
+      !hasTimingSafe &&
+      !isServerAiFile &&
+      !isServerFilesFile
+    ) {
+      continue;
+    }
 
     const stripped = stripCodeComments(raw);
     const app = getAppScope(rel);
+
+    // 19. ai-error-redaction
+    if (
+      isServerAiFile &&
+      /Response\.json\s*\(\s*\{\s*error\s*:\s*error\s+instanceof\s+Error\s*\?\s*error\.message\b/su.test(
+        stripped
+      )
+    ) {
+      addFinding(
+        'ai-error-redaction',
+        rel,
+        'server/ai.ts must not return raw error.message in Response.json; log and return a generic error string'
+      );
+    }
+
+    // 21. files-download-limiter
+    if (
+      isServerFilesFile &&
+      /req\.method\s*===\s*['"]GET['"]/u.test(stripped) &&
+      /\bcheckRatelimit\s*\(/u.test(stripped) &&
+      !/['"]files\/download['"]/u.test(stripped)
+    ) {
+      addFinding(
+        'files-download-limiter',
+        rel,
+        'server/files.ts GET handler must route op=download through dedicated files/download limiter instead of free/public'
+      );
+    }
+
+    // 22. timing-safe-byte-length
+    if (
+      hasTimingSafe &&
+      /\btimingSafeEqual\s*\(\s*Buffer\.from\s*\(\s*[A-Za-z_$][\w$]*\s*\)\s*,\s*Buffer\.from\s*\(\s*[A-Za-z_$][\w$]*\s*\)\s*\)/u.test(
+        stripped
+      )
+    ) {
+      addFinding(
+        'timing-safe-byte-length',
+        rel,
+        'timingSafeEqual(Buffer.from(a), Buffer.from(b)) must validate fixed hex/byte lengths on Buffers before comparing'
+      );
+    }
 
     // 5 & 6. Better Auth checks
     if (hasBetterAuth && /\bbetterAuth\s*\(/u.test(stripped)) {
@@ -847,6 +914,95 @@ function checkRepoSpecificGuards(root, addFinding) {
         'do-token-verify',
         roomRouterRel,
         'room-router.ts must verify HMAC tokens (verifyRoomTokenClaims) before idFromName'
+      );
+    }
+  }
+
+  // 20. ai-model-picker-parity (Potion client catalog vs server free allowlist)
+  const potionAiConfigRel =
+    'private-apps/potion/src/registry/components/editor/ai-config.ts';
+  const potionAiModelsRel = 'private-apps/potion/src/server/ai-models.ts';
+  if (
+    existsSync(path.join(root, potionAiConfigRel)) &&
+    existsSync(path.join(root, potionAiModelsRel))
+  ) {
+    const configText = stripCodeComments(
+      readFileSync(path.join(root, potionAiConfigRel), 'utf-8')
+    );
+    const modelsText = stripCodeComments(
+      readFileSync(path.join(root, potionAiModelsRel), 'utf-8')
+    );
+    const freeSetMatch = modelsText.match(
+      /ALLOWED_FREE_AI_MODELS[^=]*=\s*new\s+Set\s*\(\s*\[([\s\S]*?)\]\s*\)/u
+    );
+    if (freeSetMatch) {
+      const freeModels = new Set(
+        [...freeSetMatch[1].matchAll(/['"]([^'"]+)['"]/gu)].map((m) => m[1])
+      );
+      const catalogMatch = configText.match(
+        /AI_MODEL_CATALOG[^=]*=\s*\[([\s\S]*?)\];/u
+      );
+      if (catalogMatch) {
+        const entries = catalogMatch[1].match(/\{[^{}]*\}/gu) ?? [];
+        for (const entry of entries) {
+          const gwMatch = entry.match(/gatewayModelId\s*:\s*['"]([^'"]+)['"]/u);
+          if (!gwMatch) continue;
+          const modelId = gwMatch[1];
+          const isAdminOnly = /\badminOnly\s*:\s*true\b/u.test(entry);
+          if (!freeModels.has(modelId) && !isAdminOnly) {
+            addFinding(
+              'ai-model-picker-parity',
+              potionAiConfigRel,
+              `Model "${modelId}" is not in ALLOWED_FREE_AI_MODELS and must set adminOnly: true`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 24. stripe-billing-guards (durable inbox, scoped revocations, checkout intent, atomic seat reservation)
+  const apiIndexRel = 'api/src/index.ts';
+  const apiIndexFull = path.join(root, apiIndexRel);
+  if (existsSync(apiIndexFull)) {
+    const text = stripCodeComments(readFileSync(apiIndexFull, 'utf-8'));
+    if (text.includes("'/webhooks/stripe'")) {
+      if (
+        !/\bclaimStripeWebhookEvent\b/u.test(text) ||
+        !/\bcompleteStripeWebhookEvent\b/u.test(text)
+      ) {
+        addFinding(
+          'stripe-billing-guards',
+          apiIndexRel,
+          '/webhooks/stripe must use claimStripeWebhookEvent and completeStripeWebhookEvent durable inbox helpers'
+        );
+      }
+      if (!/\breconcileStripeChargeRevocation\b/u.test(text)) {
+        addFinding(
+          'stripe-billing-guards',
+          apiIndexRel,
+          'charge.dispute.created and charge.refunded must use subscription-scoped reconcileStripeChargeRevocation'
+        );
+      }
+    }
+    if (
+      text.includes("'/checkout'") &&
+      !/\bresolveOrCreateCheckoutSession\b/u.test(text)
+    ) {
+      addFinding(
+        'stripe-billing-guards',
+        apiIndexRel,
+        '/checkout must create/reuse sessions through resolveOrCreateCheckoutSession'
+      );
+    }
+    if (
+      text.includes('inviteGitHubMember(') &&
+      !/\breserveOrgLicenseSeat\b/u.test(text)
+    ) {
+      addFinding(
+        'stripe-billing-guards',
+        apiIndexRel,
+        'Org seat invitations must reserve seats atomically via reserveOrgLicenseSeat before calling inviteGitHubMember'
       );
     }
   }
