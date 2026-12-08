@@ -7,22 +7,22 @@ metadata:
   source-path: skills/retro
 ---
 
-# Retro (out-of-the-loop third-eye factory & codebase audit)
+# Retro (third-eye factory & codebase audit)
 
-Automated loops (`/ceo`, CI fixers, hygiene) optimize inside existing rules and miss premise rot. `/retro` runs dynamic lanes, strict fact-vs-judgment separation, self-audit, a visual dashboard, and a post-fix convergence loop until findings drop below threshold.
+Auto loops (`/ceo`, CI fixers, hygiene) optimize inside existing rules and miss premise rot. `/retro` runs dynamic lanes, fact-vs-judgment separation, self-audit, a dashboard, and a post-fix convergence loop until findings drop below threshold.
 
-Stay read-only until the owner picks cuts. Never run `/retro` on a blind cron; only trigger on 0-token anomaly tripwires (auto-land Sol-gated Bucket A, max 2 convergence rounds; route Bucket B to Owner Inbox as `bold-bet`). Keep manual `/retro` and `/retro product` out-of-the-loop.
+Stay read-only until the owner picks cuts. Never run `/retro` on a blind cron; only trigger on 0-token anomaly tripwires (auto-land Sol-gated Bucket A, including graduated `bold-bet` categories from `--graduate` or `>= 3` straight approvals, max 2 convergence rounds; route Bucket B to Owner Inbox as `bold-bet` with `--scope`/`--category`, or `--supersedes` when strictly beating an unanswered bet). Keep manual `/retro` and `/retro product` out-of-the-loop.
 
 ## Model-tier law
 
-- `gemini-4-hydrogen @medium`: read-only **fact mining only** (counts, git/log/disk). Never use Hydrogen for judgment, cuts, coding, or reviews.
+- `gemini-4-hydrogen @medium`: read-only **fact mining only** (counts, git/log/disk); never judgment, cuts, coding, or reviews.
 - `gemini-4-neon @medium`: trivial acts (narrow config/doc/mechanical edits).
-- `gemini-4-neon @high`: default for coding, worktree cuts, and reviews.
+- `gemini-4-neon @high`: coding, worktree cuts, reviews.
 - `gemini-4-neon @xhigh` + cross-model skeptic (`claude-fable-5-2 @high` / `gpt-6.2-sol @xhigh`): lane selection, judging, adversarial checks, Third-Eye cuts, self-audit.
 
 ## Stage 0: Telemetry + Dynamic Lanes (never static)
 
-Run once (`--days 7` default; add `--product` for `/retro product`):
+Run once (`--days 7` default; `--product` for `/retro product`):
 
 ```sh
 node <skill>/scripts/collect.mjs <target> [--product] [--days 7] [--json]
@@ -30,41 +30,41 @@ node <skill>/scripts/collect.mjs <target> [--product] [--days 7] [--json]
 
 Gathers owner corrections, automated churn, git yield, `codeHealth` (`tooling/scripts/ceo/health-snapshot.mjs` or git fallback), launchd glue, check timings, `impossible.tsv`, scanners (`skill-audit`, `check-audit`, `pstack-doctor`), and `retro-history.jsonl` deltas.
 
-In **`/retro product` mode** (`--product`), Stage 0 skips ops scanners and adds `product` signals: flagship app parity ledgers, UI-sync state, native `<select>` hits, published package README export drift, and Playwright mobile coverage. Target the GA production surface (do not flag pre-GA beta URL/channel splits as P0/P1), reuse existing triage/claims instead of opening a second bug backlog, and pick **3 to 4 product lanes**:
-- **2 Live Dogfooding Lanes (`Neon @high`, read-only repo, `/tmp` cleaned up):** (a) cold stranger install + docs/README truth check; (b) live flagship app browser driving across desktop and mobile.
-- **2 Fact-Mining Lanes (`Hydrogen @medium`):** (c) public API/export/registry dependency ergonomics; (d) external GitHub issue clusters and cross-browser/mobile E2E gaps.
+In **`/retro product`** (`--product`), Stage 0 skips ops scanners and adds `product` signals: flagship parity ledgers, UI-sync state, native `<select>` hits, published README export drift, Playwright mobile coverage. Target GA production (skip pre-GA beta URL/channel splits as P0/P1), reuse triage/claims (no second backlog), and pick **3-4 product lanes**:
+- **2 Live Dogfooding (`Neon @high`, read-only repo, clean `/tmp`):** (a) cold install + docs/README check; (b) live flagship browser drive (desktop + mobile).
+- **2 Fact-Mining (`Hydrogen @medium`):** (c) public API/export/registry dep ergonomics; (d) GitHub issue clusters + cross-browser/mobile E2E gaps.
 
-In factory mode, inspect telemetry, 14d heat, `ownerPrompts.repeatThemes`, and past lanes; pick **3 to 4 dynamic lanes** (2-3 hot zones + 1-2 unmeasured domains, always auditing top repeated owner steering for a shrink-only gate or loop fix over prose).
+In factory mode, inspect telemetry, 14d heat, `ownerPrompts.repeatThemes`, past lanes; pick **3-4 dynamic lanes** (2-3 hot zones + 1-2 unmeasured domains; audit top repeated owner steering for a shrink-only gate/loop fix over prose).
 
 ## Stage 1: Parallel Read-Only Fact Miners
 
-Launch chosen lanes via `delegate_task` (`gemini-4-hydrogen @medium`, `role: "research"`). Brief: **"Return raw counts, file paths, and the exact command that produced each fact ONLY. Never judge or propose cuts."**
+Launch lanes via `delegate_task` (`gemini-4-hydrogen @medium`, `role: "research"`). Brief: **"Return raw counts, paths, and the exact command per fact ONLY. Never judge or propose cuts."**
 
 ## Stage 2: Cross-Model Judgment, Skepticism & Retro Self-Audit
 
-Lead (`Neon @xhigh`) + cross-model skeptic (`claude-fable-5-2 @high` or `gpt-6.2-sol @xhigh`) run five checks before showing the owner anything:
+Lead (`Neon @xhigh`) + skeptic (`claude-fable-5-2 @high` or `gpt-6.2-sol @xhigh`) run 5 checks before showing the owner:
 
 1. **Kill false positives:** Test every claim against `VISION.md`, intentional copy-ownership (shadcn/Pro/Business), and live files; drop or sharpen weak claims.
-2. **Third-Eye cuts:** With zero sunk-cost bias, pick 2 to 3 bold 50%+ deletions, collapses, or pivots auto-`/ceo` is too timid to propose.
+2. **Third-Eye cuts:** Zero sunk-cost bias: pick 2-3 bold 50%+ deletions, collapses, or pivots auto-`/ceo` is too timid to propose.
 3. **Lane-blindness probe:** Name one domain that still got zero coverage, run 1 live disk/git probe on it, and propose a 0-token `health-snapshot.mjs` sensor if recurring.
 4. **Retro self-audit:** Audit `/retro` itself (`SKILL.md`, `collect.mjs`, `health-snapshot.mjs`, lane picks, convergence bar). Emit concrete Retro/Sensor Self-Upgrades in Bucket A whenever `/retro` missed a defect until Stage 2 or spawned noisy lanes.
 5. **Compounding (`history`):** Promote regressed `executed` cuts to `P0`; suppress `dropped` cuts unless metrics regressed sharply; keep `deferred` as a 1-line footnote.
 
 ## Stage 3: Dashboard + 2-Bucket Owner Menu
 
-1. If `health-snapshot.mjs` exists, refresh `docs/team/factory-health.html`, verify compact view (`height <= 2000`) via `html_preview`, and render via `html_render` (do not restate in prose).
+1. If `health-snapshot.mjs` exists, refresh `docs/team/factory-health.html`, check `height <= 2000` via `html_preview`, render via `html_render` (no prose restatement).
 2. Lead with a 1-sentence blunt verdict + key deltas, then **at most 6 items** in two buckets:
-   - **Bucket A: Missing Mechanical Gates, Auto-`/ceo` & `/retro` Self-Upgrades**
+   - **Bucket A: Missing Mechanical Gates, Graduated `bold-bet` Categories, Auto-`/ceo` & `/retro` Self-Upgrades**
    - **Bucket B: Bold "Third-Eye" Cuts & Bets**
-   Each item gives only: **Evidence** (verified count/file), **Premise killed / invariant**, and **Route** (`fix now`, `/pstack:correct`, `/refactoring`, `worktree thread`, or `defer`). End with one pick line (`go all`, `go A`, `go 1,3`, or `drop`) and wait.
+   Each item: **Evidence** (count/file), **Premise killed / invariant**, **Route** (`fix now`, `/pstack:correct`, `/refactoring`, `worktree thread`, `defer`). End with 1 pick line (`go all`, `go A`, `go 1,3`, `drop`) and wait.
 
 ## Stage 4: Execute, Record, and Loop Until Convergence
 
-1. Execute picked cuts (`Neon @medium` trivial, `Neon @high` default/worktrees), always removing readers/producers before deleting data, then land.
-2. Record snapshot and cut statuses (`executed|deferred|dropped`) to `<git-common-dir>/retro-history.jsonl`:
+1. Execute picked cuts (`Neon @medium` trivial, `Neon @high` default/worktrees), removing readers/producers before deleting data, then land.
+2. Record snapshot + cut statuses (`executed|deferred|dropped`) to `<git-common-dir>/retro-history.jsonl`:
 
 ```sh
 node <skill>/scripts/collect.mjs <target> --days <n> --no-scanners --record --lanes '<lane1,lane2,...>' --cuts '[{"id":"<slug>","title":"<short title>","status":"executed|deferred|dropped","commit":"<sha>","reason":"<why>","resolvesThemes":["<theme>"]}]'
 ```
 
-3. **Post-fix convergence loop (mandatory, never stop on Stage 0 alone):** Once approved cuts land, run a fresh Stage 0-2 pass on unmeasured lanes (and an adversarial Pass 2 gap hunt on high-stakes security/perf/UX cuts) until: (a) `0` `P0`/`P1` and `0` `>= 20%` cuts survive Stage 2, (b) surviving items need an owner Bucket B call, or (c) `3` autonomous rounds hit the cap.
+3. **Post-fix convergence loop (mandatory; never stop on Stage 0):** After landing approved cuts, rerun Stage 0-2 on unmeasured lanes (plus adversarial Pass 2 on high-stakes security/perf/UX cuts) until: (a) `0` `P0`/`P1` and `0` `>= 20%` cuts survive Stage 2, (b) only owner Bucket B calls remain, or (c) `3` auto rounds hit cap.
