@@ -25,7 +25,7 @@ node <skill>/scripts/ablation.mjs inventory <target> [--json]
 2. **Playbooks & pstack overrides:** `.agents/playbooks/*.md` vs upstream `poteto-mode/playbooks/*.md`; `AGENTS.md` `pstack:begin`/`pstack:end`, `.agents/pstack/rules/*.md`, unmarked entries missing `<!-- # overrides|relies|adds -->`, and pin drift.
 3. **`ustack` (`sync-pstack`):** `skills/*/SKILL.md`, `skills/*/scripts/`, `skills/sync-pstack/assets/`, `block-budget.mjs`, `budget-check.mjs`, and cross-skill overlap.
 4. **Workflow scripts & retired refs:** enforce the 500-line script cap (excluding `*.test.*`) and retired-infrastructure flags reported by `audit.mjs`.
-5. **Coding, vision, and spec docs (`pstack:no-prose`):** delete shipped specs already enforced by code/types directly. Never auto-run blinded ablation on routine `skill-audit` passes; encode recurring bugs and perf/memory invariants bottom-up into lints, types, tests, or ratchets (`/pstack:correct`) and delete replaced prose in the same commit. Only when `ablation.mjs inventory` flags bloated `ablatable-coding` files (`>= 10 KB` or a repo that has not run a prose diet), propose running upstream `pstack:no-prose` scoped strictly to `ablatable-coding` paths (never `protected-ops`).
+5. **Coding, vision, and spec docs (`pstack:no-prose`):** every pass runs `pstack:no-prose` Steps 1 and 2 on 1 to 2 bloated `ablatable-coding` files: delete shipped specs, encode enforceable rules into types, lints, or fast checks (`/pstack:correct`), delete replaced prose in the same commit, and `--lower` any prose-budget ratchet. Reserve Step 3 (blinded ablation) for major model bumps or `>= 10 KB` coding skills, scoped strictly to `ablatable-coding` (never `protected-ops`).
 
 ## Verdicts
 
