@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
-import { autoCleanup, brief, deleteSafe, drainCleanup, findCaches, landed, removeLanded, scan } from './scan.mjs';
+import { autoCleanup, brief, deleteSafe, drainCleanup, findCaches, findRunawayWorktreeProcesses, landed, parsePsElapsedSeconds, reapRunawayWorktreeProcesses, removeLanded, scan } from './scan.mjs';
 
 Object.assign(process.env, { CODEX_HOME: mkdtempSync(join(tmpdir(), 'cleanup-codex-')), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 
@@ -1084,6 +1084,48 @@ test('deleteSafe prunes orphaned companion worktree records and merged unattache
     const privBranches = git(main, '--git-dir', privGit, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n');
     assert.ok(!privBranches.includes('priv-merged-stale'));
     assert.ok(privBranches.includes('next'));
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('parsePsElapsedSeconds and reapRunawayWorktreeProcesses target only >1h >=20% CPU worktree scripts', () => {
+  assert.equal(parsePsElapsedSeconds('05:10'), 310);
+  assert.equal(parsePsElapsedSeconds('01:02:03'), 3723);
+  assert.equal(parsePsElapsedSeconds('2-00:01:00'), 2 * 86_400 + 60);
+
+  const root = mkdtempSync(join(tmpdir(), 'cleanup-runaway-'));
+  try {
+    const main = join(root, 'plate');
+    const claudeWt = join(main, '.claude', 'worktrees', 'wt-a');
+    mkdirSync(claudeWt, { recursive: true });
+    const psOutput = [
+      '94059 1 08:36:23 58.3 bun --preload ./config/plite-source.ts scratch/verify-cut8.ts',
+      '94060 1 00:45:00 95.0 bun test packages/plitejs',
+      '94061 1 08:36:23 12.0 node scripts/idle-watch.mjs',
+      '94062 1 08:36:23 80.0 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code',
+      '94063 1 08:36:23 90.0 bun --preload ./config/plite-source.ts scratch/main-run.ts',
+      '94064 1 08:36:23 75.0 node next dev',
+    ].join('\n');
+    const cwds = [
+      { cwd: claudeWt, pid: 94059 },
+      { cwd: claudeWt, pid: 94060 },
+      { cwd: claudeWt, pid: 94061 },
+      { cwd: claudeWt, pid: 94062 },
+      { cwd: main, pid: 94063 },
+      { cwd: claudeWt, pid: 94064 },
+    ];
+    const found = findRunawayWorktreeProcesses(main, { cwds, psOutput });
+    assert.deepEqual(found.map((r) => r.pid), [94059]);
+
+    const killed = [];
+    const reaped = reapRunawayWorktreeProcesses(main, {
+      cwds,
+      psOutput,
+      stop: (pids) => killed.push(...pids),
+    });
+    assert.deepEqual(killed, [94059]);
+    assert.equal(reaped.length, 1);
   } finally {
     rmSync(root, { force: true, recursive: true });
   }

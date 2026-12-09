@@ -88,6 +88,8 @@ export function snapshotMetrics(report) {
     giantTotalCount: ch.giantTotalCount ?? null,
     heaviestStep24h: heaviest?.step ?? null,
     heaviestStepSec24h: heaviest?.totalSec ?? null,
+    hostLoad1m: ch.hostLoad1m ?? null,
+    hostRunawayCount: ch.hostRunawayCount ?? null,
     impossibleDueRerun: report.impossible?.dueRerun?.length ?? 0,
     impossibleOpen: report.impossible?.openCount ?? 0,
     knipTotal: ch.knipTotal ?? null,
@@ -96,13 +98,28 @@ export function snapshotMetrics(report) {
     localCiReds: events?.red ?? null,
     nonRegistryTemplateGlueCount: ch.nonRegistryTemplateGlueCount ?? null,
     oversizedScripts: report.scanners?.checkAudit?.oversizedScripts ?? null,
+    perfGatePasses7d: report.queue?.localCi?.perfGate?.passed ?? null,
     pliteInternalBridges: ch.pliteInternalBridges ?? null,
     reverts: report.git?.reverts ?? 0,
     slowestAvgSec: slowest?.avgSec ?? null,
     slowestStep: slowest?.step ?? null,
     substrateUndisposedHacks: ch.substrateUndisposedHacks ?? null,
+    unattachedMergedBranches: ch.unattachedMergedBranches ?? null,
     worktrees: report.git?.worktreeCount ?? 0,
   };
+}
+
+const VALID_TARGET_OPS = new Set(['<=', '<', '>=', '>', '==']);
+
+function checkMetricTarget(actual, target) {
+  if (typeof actual !== 'number' || !Number.isFinite(actual)) return null;
+  if (!target || typeof target.value !== 'number') return null;
+  if (target.op === '<=') return actual <= target.value;
+  if (target.op === '<') return actual < target.value;
+  if (target.op === '>=') return actual >= target.value;
+  if (target.op === '>') return actual > target.value;
+  if (target.op === '==') return actual === target.value;
+  return null;
 }
 
 const numDelta = (now, prev) =>
@@ -117,6 +134,7 @@ export function summarizeRetroHistory(currentMetrics, history) {
       lastRunAt: null,
       priorCuts: { deferred: [], dropped: [], executed: [] },
       priorRuns: 0,
+      regressedCuts: [],
     };
   }
   const last = history.at(-1);
@@ -129,14 +147,18 @@ export function summarizeRetroHistory(currentMetrics, history) {
     'distTotalMb',
     'fixToRefactorRatio',
     'giantTotalCount',
+    'hostLoad1m',
+    'hostRunawayCount',
     'knipTotal',
     'localCiGreens',
     'localCiReds',
     'nonRegistryTemplateGlueCount',
     'oversizedScripts',
+    'perfGatePasses7d',
     'pliteInternalBridges',
     'slowestAvgSec',
     'substrateUndisposedHacks',
+    'unattachedMergedBranches',
     'worktrees',
   ]) {
     const d = numDelta(currentMetrics[key], prev[key]);
@@ -153,15 +175,34 @@ export function summarizeRetroHistory(currentMetrics, history) {
         id: cut.id,
         reason: cut.reason ?? null,
         status: cut.status,
+        ...(cut.target ? { target: cut.target } : {}),
         title: cut.title ?? cut.id,
       });
     }
   }
 
   const priorCuts = { deferred: [], dropped: [], executed: [] };
+  const regressedCuts = [];
   for (const cut of latestById.values()) {
-    if (cut.status === 'executed') priorCuts.executed.push(cut);
-    else if (cut.status === 'deferred') priorCuts.deferred.push(cut);
+    if (cut.status === 'executed') {
+      priorCuts.executed.push(cut);
+      if (cut.target?.metric) {
+        const actual = currentMetrics[cut.target.metric];
+        const passed = checkMetricTarget(actual, cut.target);
+        if (passed === false) {
+          regressedCuts.push({
+            actual,
+            at: cut.at,
+            commit: cut.commit,
+            id: cut.id,
+            metric: cut.target.metric,
+            op: cut.target.op,
+            target: cut.target.value,
+            title: cut.title,
+          });
+        }
+      }
+    } else if (cut.status === 'deferred') priorCuts.deferred.push(cut);
     else if (cut.status === 'dropped') priorCuts.dropped.push(cut);
   }
 
@@ -182,6 +223,7 @@ export function summarizeRetroHistory(currentMetrics, history) {
     priorCuts,
     priorLanes,
     priorRuns: history.length,
+    regressedCuts,
   };
 }
 
@@ -217,6 +259,22 @@ export function parseCutsArg(cutsJson) {
       ) {
         throw new Error(
           `Invalid --cuts[${index}].resolvesThemes: expected an array of non-empty strings.`
+        );
+      }
+    }
+    if (cut.target !== undefined) {
+      if (
+        !cut.target ||
+        typeof cut.target !== 'object' ||
+        Array.isArray(cut.target) ||
+        typeof cut.target.metric !== 'string' ||
+        !cut.target.metric.trim() ||
+        !VALID_TARGET_OPS.has(cut.target.op) ||
+        typeof cut.target.value !== 'number' ||
+        !Number.isFinite(cut.target.value)
+      ) {
+        throw new Error(
+          `Invalid --cuts[${index}].target: expected { metric, op (<=|<|>=|>|==), value }.`
         );
       }
     }

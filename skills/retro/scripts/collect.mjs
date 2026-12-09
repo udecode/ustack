@@ -190,6 +190,17 @@ export function automatedPromptKey(text) {
     .slice(0, 72);
 }
 
+function threadIdForSourceFile(sourceFile, runtime) {
+  if (!sourceFile) return runtime;
+  if (runtime === 'antigravity') {
+    const match = sourceFile.match(/\/brain\/([^/]+)\//u);
+    if (match?.[1]) return `antigravity:${match[1]}`;
+  }
+  const stem = path.basename(sourceFile, path.extname(sourceFile));
+  if (stem && stem !== 'transcript') return `${runtime}:${stem}`;
+  return `${runtime}:${path.basename(path.dirname(sourceFile))}`;
+}
+
 export function extractPromptsFromJsonl(
   text,
   { assistantPrefixes = null, includeAutomated = false, runtime, sinceMs, sourceFile } = {}
@@ -285,6 +296,7 @@ export function extractPromptsFromJsonl(
       runtime,
       source: sourceFile ? path.basename(path.dirname(sourceFile)) : runtime,
       text: cleaned.slice(0, 260),
+      thread: threadIdForSourceFile(sourceFile, runtime),
     });
   }
   return out;
@@ -361,7 +373,8 @@ const OWNER_REPEAT_THEMES = [
     theme: 'gate-not-prose-fast-land',
   },
   {
-    re: /\b(?:not my taste|be delusional|keep it simple|too verbose|first principles|monkeypatch|harsh honest)\b/iu,
+    correctionOnly: true,
+    re: /\b(?:not my taste|be delusional|keep it simple|too verbose|monkeypatch)\b/iu,
     theme: 'taste-and-simplicity-pushback',
   },
   {
@@ -372,19 +385,29 @@ const OWNER_REPEAT_THEMES = [
 
 export function summarizeOwnerRepeatThemes(entries) {
   const buckets = new Map();
-  for (const entry of entries) {
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
     if (entry.kind !== 'correction' && entry.kind !== 'request') continue;
-    for (const { re, theme } of OWNER_REPEAT_THEMES) {
+    const threadKey = entry.thread || (entry.source && entry.source !== 'logs' ? entry.source : `entry:${i}`);
+    for (const { correctionOnly, re, theme } of OWNER_REPEAT_THEMES) {
+      if (correctionOnly && entry.kind !== 'correction') continue;
       if (!re.test(entry.text)) continue;
-      const cur = buckets.get(theme) ?? { count: 0, samples: [], theme };
-      cur.count += 1;
+      const cur = buckets.get(theme) ?? { entryCount: 0, samples: [], theme, threads: new Set() };
+      cur.entryCount += 1;
+      cur.threads.add(threadKey);
       if (cur.samples.length < 3) cur.samples.push(entry.text.slice(0, 140));
       buckets.set(theme, cur);
     }
   }
   return [...buckets.values()]
+    .map((b) => ({
+      count: b.threads.size,
+      entryCount: b.entryCount,
+      samples: b.samples,
+      theme: b.theme,
+    }))
     .filter((b) => b.count >= 2)
-    .sort((a, b) => b.count - a.count || a.theme.localeCompare(b.theme));
+    .sort((a, b) => b.count - a.count || b.entryCount - a.entryCount || a.theme.localeCompare(b.theme));
 }
 
 const TRANSPORT_PROMPT_KEYS = new Set([
@@ -735,13 +758,17 @@ export function collectCheckTimings(
 }
 
 const LOCAL_CI_RUN_KINDS = new Set(['flake', 'green', 'passed', 'red']);
+const PERF_RED_DECAY_MS = 24 * 60 * 60 * 1000;
 const isDeployStep = (step) =>
   typeof step === 'string' && (step.startsWith('deploy-') || step.startsWith('sync-template-'));
 const isPerfStep = (step) => step === 'cross-editor-perf-gate';
 
-export function deriveActiveLocalCiReds(state, events, isAncestor = () => false) {
+export function deriveActiveLocalCiReds(state, events, isAncestor = () => false, nowMs = Date.now()) {
   const active = new Map();
+  let latestMs = Number.isFinite(nowMs) ? nowMs : 0;
   for (const event of events) {
+    const ts = Date.parse(event?.at ?? '');
+    if (Number.isFinite(ts) && ts > latestMs) latestMs = ts;
     if (!event || event.dry || event.offNext || !LOCAL_CI_RUN_KINDS.has(event.kind)) continue;
     if (event.kind === 'green') {
       for (const step of [...active.keys()]) {
@@ -758,6 +785,13 @@ export function deriveActiveLocalCiReds(state, events, isAncestor = () => false)
     const passedTip = passed[step];
     if (passedTip && event.tip && passedTip !== event.tip && isAncestor(event.tip, passedTip)) {
       active.delete(step);
+      continue;
+    }
+    if (isPerfStep(step) && Number.isFinite(latestMs) && latestMs > 0) {
+      const eventMs = Date.parse(event?.at ?? '');
+      if (Number.isFinite(eventMs) && latestMs - eventMs >= PERF_RED_DECAY_MS) {
+        active.delete(step);
+      }
     }
   }
   return [...active.entries()]
@@ -768,6 +802,42 @@ export function deriveActiveLocalCiReds(state, events, isAncestor = () => false)
       step,
       tip: event.tip ? String(event.tip).slice(0, 10) : null,
     }));
+}
+
+export function summarizePerfGateHealth(events, sinceMs, activeReds = []) {
+  let deferred = 0;
+  let passed = 0;
+  let red = 0;
+  let lastPassedAt = null;
+  let lastDeferredAt = null;
+  for (const event of events ?? []) {
+    if (!event || event.dry || event.offNext) continue;
+    if (event.kind === 'passed' && isPerfStep(event.step)) {
+      if (!lastPassedAt || String(event.at ?? '') > lastPassedAt) lastPassedAt = event.at ?? null;
+    }
+    const ts = Date.parse(event.at ?? event.ts ?? '');
+    if (!Number.isFinite(ts) || ts < sinceMs) continue;
+    if (event.kind === 'perf-deferred' || (isPerfStep(event.step) && event.kind === 'deferred')) {
+      deferred += 1;
+      if (!lastDeferredAt || String(event.at ?? '') > lastDeferredAt) lastDeferredAt = event.at ?? null;
+    } else if (event.kind === 'passed' && isPerfStep(event.step)) {
+      passed += 1;
+    } else if (event.kind === 'red' && isPerfStep(event.step)) {
+      red += 1;
+    }
+  }
+  const activeRed = activeReds.some((r) => isPerfStep(r.step));
+  const starved = deferred > 0 && passed === 0;
+  return {
+    activeRed,
+    deferred,
+    lastDeferredAt,
+    lastPassedAt,
+    passed,
+    red,
+    starved,
+    status: activeRed ? 'red' : starved ? 'starved' : passed > 0 ? 'healthy' : 'idle',
+  };
 }
 
 function readLocalCiEventRows(commonDir) {
@@ -952,6 +1022,7 @@ export function collectQueueAndThreads(
       return ok;
     };
     const activeReds = localCiRows ? deriveActiveLocalCiReds(localCiState, localCiRows, isAncestor) : [];
+    const perfGate = summarizePerfGateHealth(localCiRows, sinceMs, activeReds);
     let greenBehindCommits = null;
     let greenAgeHours = null;
     if (localCiState.green) {
@@ -971,6 +1042,7 @@ export function collectQueueAndThreads(
       green: localCiState.green?.slice(0, 10) ?? null,
       greenAgeHours,
       greenBehindCommits,
+      perfGate,
       red: activeReds.map((entry) => entry.step),
       redDetails: activeReds,
       tip: localCiState.tip?.slice(0, 10) ?? null,
@@ -1081,7 +1153,7 @@ function collectSiblingScanners(targetRoot) {
       oversizedScripts: (check.scripts?.oversized ?? []).length,
       parityGaps: (check.hooks?.parityGaps ?? []).length,
       topFailingSteps: (check.events?.topFailingSteps ?? []).slice(0, 6),
-      zeroCallerScripts: (check.scripts?.zeroCaller ?? []).length,
+      zeroCallerScripts: (check.scripts?.orphans ?? check.scripts?.zeroCaller ?? []).length,
     };
   }
   const skill = runScanner('skill-audit/scripts/audit.mjs', ['--no-usage'], 60_000);
@@ -1160,6 +1232,7 @@ export function collectCodeHealth(targetRoot, days) {
           dist: parsed.dist ?? null,
           giantTop: (parsed.giantFiles?.top ?? []).slice(0, 8),
           gitState: parsed.gitState ?? null,
+          hostLoad: parsed.hostLoad ?? null,
           knip: parsed.knip ?? null,
           securityKernel: parsed.securityKernel ?? null,
           signals: parsed.signals,
@@ -1201,11 +1274,32 @@ export function collectCodeHealth(targetRoot, days) {
   };
 }
 
+function collectCheckAuditOnly(targetRoot) {
+  const full = path.join(SKILLS_ROOT, 'check-audit/scripts/audit.mjs');
+  if (!existsSync(full)) return {};
+  const res = runCmd(process.execPath, [full, targetRoot, '--json'], { timeout: 60_000 });
+  const check = res.ok ? parseJsonSafe(res.stdout) : null;
+  if (!check) return {};
+  return {
+    checkAudit: {
+      alwaysGen: (check.landing?.alwaysGenerated ?? []).length,
+      events: check.events?.counts ?? null,
+      landChecks: (check.landing?.landChecks ?? []).length,
+      missingHookScripts: (check.hooks?.missingScripts ?? []).length,
+      oversizedScripts: (check.scripts?.oversized ?? []).length,
+      parityGaps: (check.hooks?.parityGaps ?? []).length,
+      topFailingSteps: (check.events?.topFailingSteps ?? []).slice(0, 6),
+      zeroCallerScripts: (check.scripts?.orphans ?? check.scripts?.zeroCaller ?? []).length,
+    },
+  };
+}
+
 export function collectRetro(
   targetArg = '.',
   {
     days = DEFAULT_DAYS,
     home = homedir(),
+    includeCheckAuditOnSkip = false,
     includeExternal = true,
     includeScanners = true,
     product = false,
@@ -1248,7 +1342,12 @@ export function collectRetro(
     ownerPrompts,
     ...(product ? { product: collectProductSignals(resolved) } : {}),
     queue,
-    scanners: includeScanners && !product ? collectSiblingScanners(resolved) : {},
+    scanners:
+      includeScanners && !product
+        ? collectSiblingScanners(resolved)
+        : includeCheckAuditOnSkip && !product
+          ? collectCheckAuditOnly(resolved)
+          : {},
     stepTimings: collectCheckTimings(
       commonDir,
       sinceMs,
@@ -1277,6 +1376,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const product = args.includes('--product');
   const report = collectRetro(target, {
     days,
+    includeCheckAuditOnSkip: args.includes('--record'),
     includeScanners: !product && !args.includes('--no-scanners'),
     product,
   });

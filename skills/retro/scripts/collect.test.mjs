@@ -20,6 +20,7 @@ import {
   summarizeAutomatedPrompts,
   summarizeGitLog,
   summarizeOwnerRepeatThemes,
+  summarizePerfGateHealth,
 } from './collect.mjs';
 import {
   appendRetroHistory,
@@ -27,6 +28,7 @@ import {
   parseCutsArg,
   parseLanesArg,
   recordRetroRun,
+  summarizeRetroHistory,
 } from './history.mjs';
 import { collectProductSignals } from './product.mjs';
 
@@ -837,4 +839,51 @@ test('collectRetro derives localCi reds, greenBehindCommits, targetRoot dispatch
   assert.equal(queue.localCi.greenBehindCommits, 1);
   assert.equal(queue.mainPrivateBehind, 1);
   assert.ok(queue.warnings.some((w) => w.includes('1 commits behind')));
+});
+
+test('summarizeOwnerRepeatThemes counts distinct threads, perf reds decay after 24h with starved status, and history flags regressed cut targets', () => {
+  const singleThread = summarizeOwnerRepeatThemes([
+    { kind: 'correction', text: 'not my taste at all', thread: 'antigravity:thread-1' },
+    { kind: 'correction', text: 'still not my taste, keep it simple', thread: 'antigravity:thread-1' },
+    { kind: 'correction', text: 'too verbose again', thread: 'antigravity:thread-1' },
+  ]);
+  assert.deepEqual(singleThread, [], 'multiple messages in one thread must not count as a cross-thread repeat theme');
+
+  const multiThread = summarizeOwnerRepeatThemes([
+    { kind: 'correction', text: 'not my taste at all', thread: 'antigravity:thread-1' },
+    { kind: 'correction', text: 'keep it simple', thread: 'antigravity:thread-2' },
+    { kind: 'request', text: 'be delusional please', thread: 'antigravity:thread-3' },
+  ]);
+  assert.equal(multiThread.length, 1);
+  assert.equal(multiThread[0].count, 2);
+  assert.equal(multiThread[0].entryCount, 2);
+
+  const nowMs = Date.parse('2026-12-09T10:00:00Z');
+  const perfEvents = [
+    { at: '2026-12-08T04:30:00Z', kind: 'red', step: 'cross-editor-perf-gate', tip: 'aaa1111111' },
+    { at: '2026-12-09T08:00:00Z', kind: 'perf-deferred', step: 'cross-editor-perf-gate', tip: 'bbb2222222' },
+  ];
+  const active = deriveActiveLocalCiReds({}, perfEvents, () => false, nowMs);
+  assert.deepEqual(active, [], 'perf red decays after 24h matching local-ci-events');
+  const perfHealth = summarizePerfGateHealth(perfEvents, nowMs - 7 * 86_400_000, active);
+  assert.equal(perfHealth.status, 'starved');
+  assert.equal(perfHealth.starved, true);
+  assert.equal(perfHealth.deferred, 1);
+  assert.equal(perfHealth.passed, 0);
+
+  assert.throws(
+    () => parseCutsArg('[{"id":"c1","status":"executed","target":{"metric":"slowestAvgSec","op":"!=","value":10}}]'),
+    /target: expected/
+  );
+  const parsed = parseCutsArg('[{"id":"r11-cut4","status":"executed","target":{"metric":"slowestAvgSec","op":"<=","value":20}}]');
+  assert.equal(parsed[0].target.metric, 'slowestAvgSec');
+
+  const summary = summarizeRetroHistory(
+    { slowestAvgSec: 55 },
+    [{ at: '2026-12-08T23:00:00Z', cuts: parsed, metrics: { slowestAvgSec: 18 } }]
+  );
+  assert.equal(summary.regressedCuts.length, 1);
+  assert.equal(summary.regressedCuts[0].id, 'r11-cut4');
+  assert.equal(summary.regressedCuts[0].actual, 55);
+  assert.equal(summary.regressedCuts[0].target, 20);
 });

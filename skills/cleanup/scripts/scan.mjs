@@ -1577,7 +1577,94 @@ export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = fals
   if (removedWorktrees > 0) git(main, ['worktree', 'prune']);
   const prunedCompanionWorktrees = pruneCompanionWorktrees(main);
   const prunedBranches = pruneMergedBranches(main);
-  return { main, items, removed, expired, prunedCompanionWorktrees, prunedBranches };
+  const reapedRunaways = reapRunawayWorktreeProcesses(main);
+  return { main, items, removed, expired, prunedCompanionWorktrees, prunedBranches, reapedRunaways };
+}
+
+const RUNAWAY_MIN_ELAPSED_SEC = 3600;
+const RUNAWAY_MIN_CPU_PCT = 20;
+const RUNAWAY_CMD_RE = /(?:^|\/|\s)(?:bun|node|tsx|ts-node|vitest|jest|playwright|tsc|tsgo)(?:\.exe)?(?:\s|$)/u;
+const RUNAWAY_EXCLUDE_RE = /(?:T3 Code|antigravity|claude|codex|opencode|next\s+dev|next-server|wrangler\s+dev|vite\b|esbuild\s+--service|pstack\.pulse|plate-bot|aswap|local-ci\.mjs|cleanup\/scripts\/(?:scan|daily)\.mjs)/iu;
+
+export function parsePsElapsedSeconds(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return 0;
+  const daySplit = text.split('-');
+  const days = daySplit.length === 2 ? Number(daySplit[0]) : 0;
+  const hms = (daySplit.length === 2 ? daySplit[1] : daySplit[0]).split(':').map(Number);
+  if (!Number.isFinite(days) || hms.some((n) => !Number.isFinite(n))) return 0;
+  if (hms.length === 3) return days * 86_400 + hms[0] * 3600 + hms[1] * 60 + hms[2];
+  if (hms.length === 2) return days * 86_400 + hms[0] * 60 + hms[1];
+  if (hms.length === 1) return days * 86_400 + hms[0];
+  return 0;
+}
+
+export function findRunawayWorktreeProcesses(
+  main,
+  {
+    cwds = null,
+    minCpuPct = RUNAWAY_MIN_CPU_PCT,
+    minElapsedSec = RUNAWAY_MIN_ELAPSED_SEC,
+    psOutput = null,
+    selfPid = process.pid,
+  } = {}
+) {
+  const mainReal = real(main);
+  const roots = [
+    real(join(main, '.claude', 'worktrees')),
+    t3WorktreesRoot(),
+    real(join(homedir(), '.codex', 'worktrees')),
+  ];
+  const cwdList = cwds ?? cwdProcesses();
+  if (!cwdList || cwdList.length === 0) return [];
+  const cwdByPid = new Map();
+  for (const row of cwdList) {
+    if (!row?.pid || !row?.cwd) continue;
+    const resolvedCwd = real(row.cwd);
+    if (resolvedCwd === mainReal) continue;
+    if (roots.some((root) => within(resolvedCwd, root))) {
+      cwdByPid.set(Number(row.pid), resolvedCwd);
+    }
+  }
+  if (cwdByPid.size === 0) return [];
+  const rawPs =
+    psOutput ??
+    (() => {
+      const res = spawnSync('ps', ['-axo', 'pid=,ppid=,etime=,%cpu=,command='], {
+        encoding: 'utf8',
+        maxBuffer: 16 << 20,
+        timeout: 5000,
+      });
+      return res.status === 0 ? res.stdout : '';
+    })();
+  if (!rawPs) return [];
+  const found = [];
+  for (const line of rawPs.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+([0-9.]+)\s+(.+)$/u);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const ppid = Number(m[2]);
+    const elapsedSec = parsePsElapsedSeconds(m[3]);
+    const cpuPct = Number(m[4]);
+    const command = m[5];
+    if (pid === selfPid) continue;
+    const cwd = cwdByPid.get(pid);
+    if (!cwd) continue;
+    if (elapsedSec < minElapsedSec || cpuPct < minCpuPct) continue;
+    if (!RUNAWAY_CMD_RE.test(command) || RUNAWAY_EXCLUDE_RE.test(command)) continue;
+    found.push({ command: command.slice(0, 180), cpuPct, cwd, elapsedSec, pid, ppid });
+  }
+  return found;
+}
+
+export function reapRunawayWorktreeProcesses(
+  main,
+  { stop = stopProcesses, ...opts } = {}
+) {
+  const runaways = findRunawayWorktreeProcesses(main, opts);
+  if (runaways.length === 0) return [];
+  stop(runaways.map((r) => r.pid));
+  return runaways;
 }
 
 const TERM_GRACE_MS = 5000;
@@ -1733,7 +1820,7 @@ export function drainCleanup({ repo, now = Date.now(), intervalHours = 1, start 
 
 const gib = (bytes) => (bytes === null ? '?' : `${(bytes / 1024 ** 3).toFixed(1)}G`);
 
-function render({ items, removed, expired, prunedCompanionWorktrees = 0, prunedBranches = null }) {
+function render({ items, removed, expired, prunedCompanionWorktrees = 0, prunedBranches = null, reapedRunaways = [] }) {
   const order = { ask: 0, keep: 2, safe: 1 };
   const rows = [...items].sort((a, b) => order[a.verdict] - order[b.verdict] || (b.bytes ?? 0) - (a.bytes ?? 0));
   const lines = rows.map((item) => [item.verdict.toUpperCase().padEnd(4), gib(item.bytes).padStart(7), item.kind.padEnd(8), item.path, item.reason, ...(item.saved ? [`saved ${item.saved}`] : [])].join('  '));
@@ -1755,6 +1842,7 @@ function render({ items, removed, expired, prunedCompanionWorktrees = 0, prunedB
   if (expired?.length > 0) lines.push(`deleted ${expired.length} saves written more than a week ago, ${gib(expired.reduce((sum, item) => sum + (item.bytes ?? 0), 0))}, from ${dirname(expired[0].path)}`);
   if (prunedCompanionWorktrees > 0) lines.push(`pruned ${prunedCompanionWorktrees} orphaned companion worktree record${prunedCompanionWorktrees === 1 ? '' : 's'}`);
   if (prunedBranches?.total > 0) lines.push(`deleted ${prunedBranches.total} merged unattached local branch${prunedBranches.total === 1 ? '' : 'es'} (${prunedBranches.public} public, ${prunedBranches.companion} companion)`);
+  if (reapedRunaways?.length > 0) lines.push(`reaped ${reapedRunaways.length} runaway worktree process${reapedRunaways.length === 1 ? '' : 'es'} (>1h, >=20% CPU)`);
   return lines.join('\n');
 }
 
