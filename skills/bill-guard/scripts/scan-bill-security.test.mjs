@@ -376,7 +376,7 @@ test('rules 15-18: AI kill switch, OG/RD/dev guards, Stripe webhook dedup, and D
     write(
       root,
       'apps/www/src/app/(app)/og/route.tsx',
-      'export async function GET() { verifyOgSignature(); return new Response("ok", { headers: { "Cache-Control": "public" } }); }\n'
+      'export async function GET(req: Request) { const sp = new URL(req.url).searchParams; if (sp.getAll("title").length > 1) return new Response(null, { status: 308 }); verifyOgSignature(); return new Response("ok", { headers: { "Cache-Control": "public" } }); }\n'
     );
     write(
       root,
@@ -558,6 +558,62 @@ test('rule 25: betterAuth must keep trustedProviders empty so emailVerified is n
       root,
       'private-apps/space/src/server/auth/auth.ts',
       `export const auth = betterAuth({ account: { accountLinking: { enabled: true, trustedProviders: [] } } });\n`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
+
+test('rules 26-27 & og dup params: fumadocs advanced .GET, dev studio preview gate, and OG duplicate params', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'apps/www/src/app/api/search/route.ts',
+      `const api = createSearchAPI('advanced', { search: { limit: 20 } }); export async function GET(req: Request) { return api.GET(req); }\n`
+    );
+    write(
+      root,
+      'apps/www/src/app/api/dev/tour-map/shared.ts',
+      `export function isDevStudioEnabled() { if (process.env.VERCEL_ENV === 'production') return false; return process.env.PLATE_WWW_DEV_SOURCE === '1'; }\n`
+    );
+    write(
+      root,
+      'apps/www/src/app/(app)/og/route.tsx',
+      `export async function GET(req: Request) { verifyOgSignature('', '', null); return new Response('', { headers: { 'Cache-Control': 'public' } }); }\n`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(
+      new Set(rulesOf(bad)),
+      new Set([
+        'dev-gate-preview-leak',
+        'fumadocs-unbounded-search',
+        'og-and-rd-cache',
+      ])
+    );
+
+    write(
+      root,
+      'apps/www/src/app/api/search/route.ts',
+      `export const { GET } = createSearchAPI('advanced', { search: { limit: 20 } });\n`
+    );
+    assert.ok(rulesOf(scanBillSecurity(root)).includes('fumadocs-unbounded-search'));
+
+    write(
+      root,
+      'apps/www/src/app/api/search/route.ts',
+      `const api = createSearchAPI('advanced', { search: { limit: 60 } }); export async function GET(req: Request) { return Response.json(await api.search('q', { limit: 60 })); }\n`
+    );
+    write(
+      root,
+      'apps/www/src/app/api/dev/tour-map/shared.ts',
+      `export function isDevStudioEnabled() { if (process.env.VERCEL || process.env.VERCEL_ENV || process.env.NODE_ENV === 'production') return false; return process.env.NODE_ENV === 'development'; }\n`
+    );
+    write(
+      root,
+      'apps/www/src/app/(app)/og/route.tsx',
+      `export async function GET(req: Request) { const sp = new URL(req.url).searchParams; if (sp.getAll('title').length > 1) return new Response(null, { status: 308 }); verifyOgSignature('', '', null); return new Response('', { headers: { 'Cache-Control': 'public' } }); }\n`
     );
 
     const fixed = scanBillSecurity(root);

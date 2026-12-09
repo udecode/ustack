@@ -829,11 +829,51 @@ function checkRepoSpecificGuards(root, addFinding) {
   const ogFull = path.join(root, ogRel);
   if (existsSync(ogFull)) {
     const text = stripCodeComments(readFileSync(ogFull, 'utf-8'));
-    if (!/\bverifyOgSignature\b/u.test(text) || !/Cache-Control/u.test(text)) {
+    if (
+      !/\bverifyOgSignature\b/u.test(text) ||
+      !/Cache-Control/u.test(text) ||
+      !/\.getAll\s*\(/u.test(text)
+    ) {
       addFinding(
         'og-and-rd-cache',
         ogRel,
-        'OG route must check verifyOgSignature and set Cache-Control'
+        'OG route must check verifyOgSignature, reject duplicate query params (getAll), and set Cache-Control'
+      );
+    }
+  }
+
+  // 26. fumadocs-unbounded-search
+  const searchRel = 'apps/www/src/app/api/search/route.ts';
+  const searchFull = path.join(root, searchRel);
+  if (existsSync(searchFull)) {
+    const text = stripCodeComments(readFileSync(searchFull, 'utf-8'));
+    if (
+      /\bcreateSearchAPI\s*\(\s*['"]advanced['"]/u.test(text) &&
+      /(?:\.\s*GET\b|\{\s*[^}]*\bGET\b[^}]*\}\s*=\s*createSearchAPI\s*\(\s*['"]advanced['"])/u.test(
+        text
+      )
+    ) {
+      addFinding(
+        'fumadocs-unbounded-search',
+        searchRel,
+        "createSearchAPI('advanced') .GET() overwrites options.search.limit with undefined/user input; call .search(query, { limit }) directly with a clamped cap"
+      );
+    }
+  }
+
+  // 27. dev-gate-preview-leak
+  const tourSharedRel = 'apps/www/src/app/api/dev/tour-map/shared.ts';
+  const tourSharedFull = path.join(root, tourSharedRel);
+  if (existsSync(tourSharedFull)) {
+    const text = stripCodeComments(readFileSync(tourSharedFull, 'utf-8'));
+    const blocksVercelAndProd =
+      /process\.env\.VERCEL\b/u.test(text) &&
+      /process\.env\.NODE_ENV\s*===\s*['"]production['"]/u.test(text);
+    if (!blocksVercelAndProd) {
+      addFinding(
+        'dev-gate-preview-leak',
+        tourSharedRel,
+        'Dev studio route gate must fail closed on process.env.VERCEL / VERCEL_ENV (including previews) and NODE_ENV === "production"'
       );
     }
   }
