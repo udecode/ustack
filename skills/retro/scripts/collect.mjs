@@ -845,6 +845,64 @@ function readLocalCiEventRows(commonDir) {
   return rows;
 }
 
+export function computeOnNextRedWindow(events, sinceMs, nowMs = Date.now()) {
+  const windowMs = Math.max(1, nowMs - sinceMs);
+  const active = new Set();
+  let windowRedMs = 0;
+  let stretchStart = null;
+  let stretchesOver30m = 0;
+  let maxStretchMin = 0;
+
+  const sorted = [...(events ?? [])]
+    .map((e) => ({ event: e, ts: Date.parse(e?.at ?? e?.ts ?? '') }))
+    .filter((row) => Number.isFinite(row.ts) && row.ts <= nowMs)
+    .sort((a, b) => a.ts - b.ts);
+
+  const closeStretch = (endTs) => {
+    if (stretchStart === null) return;
+    const clippedStart = Math.max(stretchStart, sinceMs);
+    if (endTs > clippedStart) {
+      const durMs = endTs - clippedStart;
+      windowRedMs += durMs;
+      const mins = Math.round(durMs / 60_000);
+      if (mins >= 30) stretchesOver30m += 1;
+      if (mins > maxStretchMin) maxStretchMin = mins;
+    }
+    stretchStart = null;
+  };
+
+  for (const { event, ts } of sorted) {
+    if (!event || event.dry || event.offNext || !LOCAL_CI_RUN_KINDS.has(event.kind)) continue;
+    const step = event.step;
+    if (step && (isDeployStep(step) || isPerfStep(step))) continue;
+    const wasRed = active.size > 0;
+    if (event.kind === 'green') {
+      active.clear();
+    } else if (event.kind === 'passed') {
+      if (step) active.delete(step);
+    } else if (event.kind === 'red' || event.kind === 'flake') {
+      if (step) active.add(step);
+    }
+    const isRed = active.size > 0;
+    if (!wasRed && isRed) stretchStart = ts;
+    else if (wasRed && !isRed) closeStretch(ts);
+  }
+  const ongoingRedMinutes =
+    stretchStart !== null && nowMs > Math.max(stretchStart, sinceMs)
+      ? Math.round((nowMs - Math.max(stretchStart, sinceMs)) / 60_000)
+      : 0;
+  closeStretch(nowMs);
+  const onNextRedMinutes = Math.round(windowRedMs / 60_000);
+  const onNextRedPct = Math.round((windowRedMs / windowMs) * 1000) / 10;
+  return {
+    onNextMaxRedStretchMin: maxStretchMin,
+    onNextOngoingRedMinutes: ongoingRedMinutes,
+    onNextRedMinutes,
+    onNextRedPct,
+    onNextRedStretchesOver30m: stretchesOver30m,
+  };
+}
+
 function collectLocalCiEvents(commonDir, sinceMs, nowMs = Date.now(), preloadedRows = null) {
   const rows = preloadedRows ?? readLocalCiEventRows(commonDir);
   if (!rows) return null;
@@ -878,7 +936,16 @@ function collectLocalCiEvents(commonDir, sinceMs, nowMs = Date.now(), preloadedR
     if (ongoingRedMinutes >= 30) redStretchesOver30m += 1;
     if (ongoingRedMinutes > maxRedStretchMin) maxRedStretchMin = ongoingRedMinutes;
   }
-  return { counts, distinctRedTips: redTips.size, maxRedStretchMin, ongoingRedMinutes, redMinutes, redStretchesOver30m };
+  const onNext = computeOnNextRedWindow(rows, sinceMs, nowMs);
+  return {
+    counts,
+    distinctRedTips: redTips.size,
+    maxRedStretchMin,
+    ongoingRedMinutes,
+    redMinutes,
+    redStretchesOver30m,
+    ...onNext,
+  };
 }
 
 function summarizeAutomatedThreads(threads, sinceMs) {
@@ -1205,6 +1272,7 @@ export function collectCodeHealth(targetRoot, days) {
       const parsed = parseJsonSafe(res.stdout);
       if (parsed?.signals) {
         return {
+          deliveryBytes: parsed.deliveryBytes ?? null,
           demos: { totalDemos: parsed.demos?.totalDemos ?? 0 },
           deployLag: parsed.deployLag ?? null,
           directoryBursts: parsed.directoryBursts

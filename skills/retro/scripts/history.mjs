@@ -97,12 +97,19 @@ export function snapshotMetrics(report) {
     localCiGreens: events?.green ?? null,
     localCiReds: events?.red ?? null,
     nonRegistryTemplateGlueCount: ch.nonRegistryTemplateGlueCount ?? null,
+    onNextRedMinutes: report.queue?.localCiEvents?.onNextRedMinutes ?? null,
+    onNextRedPct: report.queue?.localCiEvents?.onNextRedPct ?? null,
     oversizedScripts: report.scanners?.checkAudit?.oversizedScripts ?? null,
     perfGatePasses7d: report.queue?.localCi?.perfGate?.passed ?? null,
+    plateReactGzipKb: ch.plateReactGzipKb ?? null,
+    pliteCoreGzipKb: ch.pliteCoreGzipKb ?? null,
     pliteInternalBridges: ch.pliteInternalBridges ?? null,
+    pliteReactGzipKb: ch.pliteReactGzipKb ?? null,
     reverts: report.git?.reverts ?? 0,
     slowestAvgSec: slowest?.avgSec ?? null,
     slowestStep: slowest?.step ?? null,
+    spaceDocPreloadCount: ch.spaceDocPreloadCount ?? null,
+    spaceDocPreloadGzipKb: ch.spaceDocPreloadGzipKb ?? null,
     substrateUndisposedHacks: ch.substrateUndisposedHacks ?? null,
     unattachedMergedBranches: ch.unattachedMergedBranches ?? null,
     worktrees: report.git?.worktreeCount ?? 0,
@@ -153,10 +160,17 @@ export function summarizeRetroHistory(currentMetrics, history) {
     'localCiGreens',
     'localCiReds',
     'nonRegistryTemplateGlueCount',
+    'onNextRedMinutes',
+    'onNextRedPct',
     'oversizedScripts',
     'perfGatePasses7d',
+    'plateReactGzipKb',
+    'pliteCoreGzipKb',
     'pliteInternalBridges',
+    'pliteReactGzipKb',
     'slowestAvgSec',
+    'spaceDocPreloadCount',
+    'spaceDocPreloadGzipKb',
     'substrateUndisposedHacks',
     'unattachedMergedBranches',
     'worktrees',
@@ -206,14 +220,24 @@ export function summarizeRetroHistory(currentMetrics, history) {
     else if (cut.status === 'dropped') priorCuts.dropped.push(cut);
   }
 
+  const nowMs = Date.now();
   const priorLanes = [];
   const seenLanes = new Set();
   for (const run of [...history].reverse()) {
+    const runMs = Date.parse(run.at ?? '');
+    const ageHours = Number.isFinite(runMs)
+      ? Math.round(((nowMs - runMs) / 3_600_000) * 10) / 10
+      : null;
     for (const lane of Array.isArray(run.lanes) ? run.lanes : []) {
       const key = String(lane ?? '').trim();
       if (!key || seenLanes.has(key)) continue;
       seenLanes.add(key);
-      priorLanes.push({ at: run.at ?? null, lane: key });
+      priorLanes.push({
+        ageHours,
+        at: run.at ?? null,
+        lane: key,
+        status: ageHours === null ? 'missing' : ageHours <= 24 ? 'fresh' : 'stale',
+      });
     }
   }
 

@@ -14,6 +14,7 @@ import {
   collectOwnerPrompts,
   collectQueueAndThreads,
   collectRetro,
+  computeOnNextRedWindow,
   deriveActiveLocalCiReds,
   extractPromptsFromJsonl,
   findStalledClaims,
@@ -888,4 +889,31 @@ test('summarizeOwnerRepeatThemes counts distinct threads, perf reds decay after 
   assert.equal(summary.regressedCuts[0].id, 'r11-cut4');
   assert.equal(summary.regressedCuts[0].actual, 55);
   assert.equal(summary.regressedCuts[0].target, 20);
+});
+
+test('computeOnNextRedWindow honors per-step passed events and excludes deploy/perf while priorLanes tracks fresh/stale status', () => {
+  const sinceMs = Date.parse('2026-12-09T00:00:00Z');
+  const nowMs = Date.parse('2026-12-09T10:00:00Z');
+  const events = [
+    { at: '2026-12-09T01:00:00Z', kind: 'red', step: 'deploy-space', tip: 'a1' },
+    { at: '2026-12-09T01:30:00Z', kind: 'red', step: 'cross-editor-perf-gate', tip: 'a1' },
+    { at: '2026-12-09T02:00:00Z', kind: 'red', step: 'plitejs-test-core', tip: 'a1' },
+    { at: '2026-12-09T03:00:00Z', kind: 'passed', step: 'plitejs-test-core', tip: 'a2' },
+    { at: '2026-12-09T08:00:00Z', kind: 'red', step: 'api-reference', tip: 'a3' },
+  ];
+  const win = computeOnNextRedWindow(events, sinceMs, nowMs);
+  assert.equal(win.onNextRedMinutes, 180, '1h cleared stretch + 2h ongoing stretch, excluding deploy/perf');
+  assert.equal(win.onNextOngoingRedMinutes, 120);
+  assert.equal(win.onNextRedPct, 30);
+  assert.equal(win.onNextRedStretchesOver30m, 2);
+
+  const hist = summarizeRetroHistory(
+    { onNextRedPct: 30 },
+    [
+      { at: new Date(Date.now() - 2 * 3_600_000).toISOString(), lanes: ['fresh-lane'], metrics: {} },
+      { at: new Date(Date.now() - 48 * 3_600_000).toISOString(), lanes: ['stale-lane'], metrics: {} },
+    ]
+  );
+  assert.equal(hist.priorLanes.find((l) => l.lane === 'fresh-lane')?.status, 'fresh');
+  assert.equal(hist.priorLanes.find((l) => l.lane === 'stale-lane')?.status, 'stale');
 });
