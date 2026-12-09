@@ -1582,9 +1582,10 @@ export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = fals
 }
 
 const RUNAWAY_MIN_ELAPSED_SEC = 3600;
-const RUNAWAY_MIN_CPU_PCT = 20;
+const RUNAWAY_MIN_AVG_CPU_RATIO = 0.2;
+const RUNAWAY_MIN_CPU_PCT = 10;
 const RUNAWAY_CMD_RE = /(?:^|\/|\s)(?:bun|node|tsx|ts-node|vitest|jest|playwright|tsc|tsgo)(?:\.exe)?(?:\s|$)/u;
-const RUNAWAY_EXCLUDE_RE = /(?:T3 Code|antigravity|claude|codex|opencode|next\s+dev|next-server|wrangler\s+dev|vite\b|esbuild\s+--service|pstack\.pulse|plate-bot|aswap|local-ci\.mjs|cleanup\/scripts\/(?:scan|daily)\.mjs)/iu;
+const RUNAWAY_EXCLUDE_RE = /(?:T3 Code|(?:^|\/|\s)(?:antigravity|claude|codex|opencode)(?:\s|$)|next\s+dev|next-server|wrangler\s+dev|vite\b|esbuild\s+--service|pstack\.pulse|plate-bot|aswap|local-ci\.mjs|cleanup\/scripts\/(?:scan|daily)\.mjs|tour-map\.mjs\s+studio|\bmcp\b|sentry-mcp)/iu;
 
 export function parsePsElapsedSeconds(raw) {
   const text = String(raw ?? '').trim();
@@ -1603,6 +1604,7 @@ export function findRunawayWorktreeProcesses(
   main,
   {
     cwds = null,
+    minAvgCpuRatio = RUNAWAY_MIN_AVG_CPU_RATIO,
     minCpuPct = RUNAWAY_MIN_CPU_PCT,
     minElapsedSec = RUNAWAY_MIN_ELAPSED_SEC,
     psOutput = null,
@@ -1610,9 +1612,10 @@ export function findRunawayWorktreeProcesses(
   } = {}
 ) {
   const mainReal = real(main);
+  const repoName = basename(mainReal);
   const roots = [
     real(join(main, '.claude', 'worktrees')),
-    t3WorktreesRoot(),
+    real(join(t3WorktreesRoot(), repoName)),
     real(join(homedir(), '.codex', 'worktrees')),
   ];
   const cwdList = cwds ?? cwdProcesses();
@@ -1630,7 +1633,7 @@ export function findRunawayWorktreeProcesses(
   const rawPs =
     psOutput ??
     (() => {
-      const res = spawnSync('ps', ['-axo', 'pid=,ppid=,etime=,%cpu=,command='], {
+      const res = spawnSync('ps', ['-axo', 'pid=,ppid=,etime=,time=,%cpu=,command='], {
         encoding: 'utf8',
         maxBuffer: 16 << 20,
         timeout: 5000,
@@ -1640,19 +1643,21 @@ export function findRunawayWorktreeProcesses(
   if (!rawPs) return [];
   const found = [];
   for (const line of rawPs.split('\n')) {
-    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+([0-9.]+)\s+(.+)$/u);
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+([0-9.]+)\s+(.+)$/u);
     if (!m) continue;
     const pid = Number(m[1]);
     const ppid = Number(m[2]);
     const elapsedSec = parsePsElapsedSeconds(m[3]);
-    const cpuPct = Number(m[4]);
-    const command = m[5];
+    const cpuTimeSec = parsePsElapsedSeconds(m[4]);
+    const cpuPct = Number(m[5]);
+    const command = m[6];
     if (pid === selfPid) continue;
     const cwd = cwdByPid.get(pid);
     if (!cwd) continue;
-    if (elapsedSec < minElapsedSec || cpuPct < minCpuPct) continue;
+    const avgCpuRatio = elapsedSec > 0 ? cpuTimeSec / elapsedSec : 0;
+    if (elapsedSec < minElapsedSec || avgCpuRatio < minAvgCpuRatio || cpuPct < minCpuPct) continue;
     if (!RUNAWAY_CMD_RE.test(command) || RUNAWAY_EXCLUDE_RE.test(command)) continue;
-    found.push({ command: command.slice(0, 180), cpuPct, cwd, elapsedSec, pid, ppid });
+    found.push({ avgCpuRatio: Math.round(avgCpuRatio * 100) / 100, command: command.slice(0, 180), cpuPct, cpuTimeSec, cwd, elapsedSec, pid, ppid });
   }
   return found;
 }

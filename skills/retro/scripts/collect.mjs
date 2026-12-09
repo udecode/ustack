@@ -758,17 +758,13 @@ export function collectCheckTimings(
 }
 
 const LOCAL_CI_RUN_KINDS = new Set(['flake', 'green', 'passed', 'red']);
-const PERF_RED_DECAY_MS = 24 * 60 * 60 * 1000;
 const isDeployStep = (step) =>
   typeof step === 'string' && (step.startsWith('deploy-') || step.startsWith('sync-template-'));
 const isPerfStep = (step) => step === 'cross-editor-perf-gate';
 
-export function deriveActiveLocalCiReds(state, events, isAncestor = () => false, nowMs = Date.now()) {
+export function deriveActiveLocalCiReds(state, events, isAncestor = () => false) {
   const active = new Map();
-  let latestMs = Number.isFinite(nowMs) ? nowMs : 0;
   for (const event of events) {
-    const ts = Date.parse(event?.at ?? '');
-    if (Number.isFinite(ts) && ts > latestMs) latestMs = ts;
     if (!event || event.dry || event.offNext || !LOCAL_CI_RUN_KINDS.has(event.kind)) continue;
     if (event.kind === 'green') {
       for (const step of [...active.keys()]) {
@@ -785,13 +781,6 @@ export function deriveActiveLocalCiReds(state, events, isAncestor = () => false,
     const passedTip = passed[step];
     if (passedTip && event.tip && passedTip !== event.tip && isAncestor(event.tip, passedTip)) {
       active.delete(step);
-      continue;
-    }
-    if (isPerfStep(step) && Number.isFinite(latestMs) && latestMs > 0) {
-      const eventMs = Date.parse(event?.at ?? '');
-      if (Number.isFinite(eventMs) && latestMs - eventMs >= PERF_RED_DECAY_MS) {
-        active.delete(step);
-      }
     }
   }
   return [...active.entries()]

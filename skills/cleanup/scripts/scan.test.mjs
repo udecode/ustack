@@ -1100,12 +1100,14 @@ test('parsePsElapsedSeconds and reapRunawayWorktreeProcesses target only >1h >=2
     const claudeWt = join(main, '.claude', 'worktrees', 'wt-a');
     mkdirSync(claudeWt, { recursive: true });
     const psOutput = [
-      '94059 1 08:36:23 58.3 bun --preload ./config/plite-source.ts scratch/verify-cut8.ts',
-      '94060 1 00:45:00 95.0 bun test packages/plitejs',
-      '94061 1 08:36:23 12.0 node scripts/idle-watch.mjs',
-      '94062 1 08:36:23 80.0 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code',
-      '94063 1 08:36:23 90.0 bun --preload ./config/plite-source.ts scratch/main-run.ts',
-      '94064 1 08:36:23 75.0 node next dev',
+      '94059 1 08:36:23 440:27.64 58.3 /Users/zbeyens/git/plate/.claude/worktrees/wt-a/node_modules/.bin/bun --preload ./config/plite-source.ts scratch/verify-cut8.ts',
+      '94060 1 00:45:00 40:00.00 95.0 bun test packages/plitejs',
+      '94061 1 08:36:23 02:10.00 35.0 node scripts/idle-spiky-server.mjs',
+      '94062 1 08:36:23 400:00.00 80.0 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code',
+      '94063 1 08:36:23 400:00.00 90.0 bun --preload ./config/plite-source.ts scratch/main-run.ts',
+      '94064 1 08:36:23 400:00.00 75.0 node next dev',
+      '94065 1 08:36:23 400:00.00 45.0 node tooling/scripts/ceo/tour-map.mjs studio',
+      '94066 1 08:36:23 400:00.00 45.0 node sentry-mcp',
     ].join('\n');
     const cwds = [
       { cwd: claudeWt, pid: 94059 },
@@ -1114,6 +1116,8 @@ test('parsePsElapsedSeconds and reapRunawayWorktreeProcesses target only >1h >=2
       { cwd: claudeWt, pid: 94062 },
       { cwd: main, pid: 94063 },
       { cwd: claudeWt, pid: 94064 },
+      { cwd: claudeWt, pid: 94065 },
+      { cwd: claudeWt, pid: 94066 },
     ];
     const found = findRunawayWorktreeProcesses(main, { cwds, psOutput });
     assert.deepEqual(found.map((r) => r.pid), [94059]);

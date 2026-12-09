@@ -863,13 +863,15 @@ test('summarizeOwnerRepeatThemes counts distinct threads, perf reds decay after 
     { at: '2026-12-08T04:30:00Z', kind: 'red', step: 'cross-editor-perf-gate', tip: 'aaa1111111' },
     { at: '2026-12-09T08:00:00Z', kind: 'perf-deferred', step: 'cross-editor-perf-gate', tip: 'bbb2222222' },
   ];
-  const active = deriveActiveLocalCiReds({}, perfEvents, () => false, nowMs);
-  assert.deepEqual(active, [], 'perf red decays after 24h matching local-ci-events');
+  const active = deriveActiveLocalCiReds({}, perfEvents, () => false);
+  assert.deepEqual(active.map((r) => r.step), ['cross-editor-perf-gate'], 'perf red stays active until passed, matching local-ci-events');
   const perfHealth = summarizePerfGateHealth(perfEvents, nowMs - 7 * 86_400_000, active);
-  assert.equal(perfHealth.status, 'starved');
+  assert.equal(perfHealth.status, 'red');
   assert.equal(perfHealth.starved, true);
   assert.equal(perfHealth.deferred, 1);
   assert.equal(perfHealth.passed, 0);
+  const starvedOnly = summarizePerfGateHealth(perfEvents.slice(1), nowMs - 7 * 86_400_000, []);
+  assert.equal(starvedOnly.status, 'starved');
 
   assert.throws(
     () => parseCutsArg('[{"id":"c1","status":"executed","target":{"metric":"slowestAvgSec","op":"!=","value":10}}]'),
