@@ -53,7 +53,7 @@ const NON_RUNTIME_CONFIG_RE =
   /^(?:oxfmt|oxlint|postcss|playwright(?:\.[^.]+)?|source)\.config\.[cm]?[jt]s$/u;
 // Gitignored copies materialized on demand by private-apps/*/tooling/sync-plate.mjs.
 const MATERIALIZED_PRIVATE_APP_RE =
-  /^private-apps\/[^/]+\/src\/(?:server\/plate-security\/security-kernel(?:\/|$)|lib\/doc-share\/(?:doc-share-store\.ts|doc-share-worker\.ts|README\.md)$)/u;
+  /^private-apps\/[^/]+\/src\/(?:server\/(?:plate-security\/security-kernel|edge-guard)(?:\/|$)|lib\/doc-share\/(?:doc-share-store\.ts|doc-share-worker\.ts|README\.md)$)/u;
 const AI_GUARD_NAMES = new Set([
   'ai-models.ts',
   'ai-route-guard.ts',
@@ -721,7 +721,10 @@ function checkCodeFiles(root, codeFiles, aiGuardFiles, addFinding) {
           'Upstash Ratelimit must disable analytics (analytics: false or analytics = false)'
         );
       }
-      if (!/\breason\s*===\s*['"]timeout['"]/u.test(stripped)) {
+      if (
+        !/\breason\s*===\s*['"]timeout['"]/u.test(stripped) &&
+        !/\bcreateEdgeRatelimiter\s*(?:<[^>]+>\s*)?\(/u.test(stripped)
+      ) {
         addFinding(
           'upstash-hardening',
           rel,
@@ -777,11 +780,11 @@ function checkCodeFiles(root, codeFiles, aiGuardFiles, addFinding) {
         }
       }
       if (/\bpage\.pdf\s*\(/u.test(stripped)) {
-        if (!/(?:\bPromise\.race\b|\bTIMEOUT\b)/u.test(stripped)) {
+        if (!/(?:\bPromise\.race\b|\brenderPdfWithTimeout\b|\bTIMEOUT\b)/u.test(stripped)) {
           addFinding(
             'puppeteer-guards',
             rel,
-            'File calling page.pdf() must bound rendering with a timeout (Promise.race / TIMEOUT)'
+            'File calling page.pdf() must bound rendering with a timeout (Promise.race / renderPdfWithTimeout / TIMEOUT)'
           );
         }
       }
@@ -1253,6 +1256,61 @@ function checkRepoSpecificGuards(root, addFinding) {
         'doc-share-room-token-live-access',
         spaceCollaboratorRel,
         'collaborator.server.ts upsertCollaborator must update active plate_doc_members.role (and clear revoked_at_ms) so legacy role downgrades take effect for pdr1 and session access'
+      );
+    }
+  }
+
+  // 31. edge-guard-global-storage-and-sybil: shared edge-guard runtime must
+  // keep global R2/D1 storage circuit breakers, Turnstile verification, and
+  // free-tier workspace purge wired intact.
+  const edgeStorageRel = 'private-apps/shared/edge-guard/storage-quota.ts';
+  const edgeStorageFull = path.join(root, edgeStorageRel);
+  if (existsSync(edgeStorageFull)) {
+    const text = stripCodeComments(readFileSync(edgeStorageFull, 'utf-8'));
+    if (
+      !/\bDEFAULT_GLOBAL_R2_STORAGE_CAP_BYTES\b/u.test(text) ||
+      !/\bDEFAULT_GLOBAL_D1_STORAGE_CAP_BYTES\b/u.test(text) ||
+      !/\bpragma_page_count\b/u.test(text) ||
+      !/\bcheckGlobalD1StorageHeadroom\b/u.test(text)
+    ) {
+      addFinding(
+        'edge-guard-global-storage-and-sybil',
+        edgeStorageRel,
+        'shared edge-guard storage-quota.ts must enforce global R2 + D1 (pragma_page_count) storage circuit breakers'
+      );
+    }
+  }
+
+  const edgeRatelimitRel = 'private-apps/shared/edge-guard/ratelimit.ts';
+  const edgeRatelimitFull = path.join(root, edgeRatelimitRel);
+  if (existsSync(edgeRatelimitFull)) {
+    const text = stripCodeComments(readFileSync(edgeRatelimitFull, 'utf-8'));
+    if (
+      !/\breason\s*===\s*['"]timeout['"]/u.test(text) ||
+      !/\banalytics\s*:\s*false\b/u.test(text) ||
+      !/\/64\b/u.test(text)
+    ) {
+      addFinding(
+        'edge-guard-global-storage-and-sybil',
+        edgeRatelimitRel,
+        'shared edge-guard ratelimit.ts must enforce reason === "timeout" fail-closed, analytics: false, and IPv6 /64 masking'
+      );
+    }
+  }
+
+  const edgeAuthRel = 'private-apps/shared/edge-guard/auth-policy.ts';
+  const edgeAuthFull = path.join(root, edgeAuthRel);
+  if (existsSync(edgeAuthFull)) {
+    const text = stripCodeComments(readFileSync(edgeAuthFull, 'utf-8'));
+    if (
+      !/\bverifyTurnstileToken\b/u.test(text) ||
+      !/\bguardAuthRequest\b/u.test(text) ||
+      !/\bpurgeExpiredFreeTierWorkspaces\b/u.test(text)
+    ) {
+      addFinding(
+        'edge-guard-global-storage-and-sybil',
+        edgeAuthRel,
+        'shared edge-guard auth-policy.ts must keep Turnstile verification, guardAuthRequest sybil gate, and purgeExpiredFreeTierWorkspaces'
       );
     }
   }

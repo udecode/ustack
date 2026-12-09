@@ -767,3 +767,48 @@ test('rule 30: doc-share pdr1 room-token live revocation and Space D1 projection
     assert.deepEqual(fixed.findings, []);
   });
 });
+
+test('rule 31: shared edge-guard global storage breakers, Turnstile/sybil auth gate, and materialized skip', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'private-apps/shared/edge-guard/storage-quota.ts',
+      'export const FREE_USER_STORAGE_QUOTA_BYTES = 50;\n'
+    );
+    write(
+      root,
+      'private-apps/shared/edge-guard/auth-policy.ts',
+      'export const isTeamOnlyAuth = () => true;\n'
+    );
+    write(
+      root,
+      'private-apps/space/src/server/edge-guard/ratelimit.ts',
+      'new Ratelimit({ analytics: true });\n'
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.equal(
+      bad.findings.filter((f) => f.rule === 'edge-guard-global-storage-and-sybil')
+        .length,
+      2
+    );
+    assert.equal(
+      bad.findings.filter((f) => f.file.includes('src/server/edge-guard/')).length,
+      0
+    );
+
+    write(
+      root,
+      'private-apps/shared/edge-guard/storage-quota.ts',
+      'export const DEFAULT_GLOBAL_R2_STORAGE_CAP_BYTES = 1; export const DEFAULT_GLOBAL_D1_STORAGE_CAP_BYTES = 1; export const checkGlobalD1StorageHeadroom = () => "SELECT page_count FROM pragma_page_count()";\n'
+    );
+    write(
+      root,
+      'private-apps/shared/edge-guard/auth-policy.ts',
+      'export const verifyTurnstileToken = async () => ({ ok: true }); export const guardAuthRequest = async () => new Response("ok"); export const purgeExpiredFreeTierWorkspaces = async () => ({ purgedUserIds: [] });\n'
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
