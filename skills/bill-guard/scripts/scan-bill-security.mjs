@@ -666,6 +666,15 @@ function checkCodeFiles(root, codeFiles, aiGuardFiles, addFinding) {
         hasCrossSubDomain,
       });
 
+      // 25. better-auth-trusted-providers
+      if (/\btrustedProviders\s*:\s*\[[^\]]*['"`]/u.test(stripped)) {
+        addFinding(
+          'better-auth-trusted-providers',
+          rel,
+          'betterAuth() must keep accountLinking.trustedProviders empty ([]) so OAuth linking never skips emailVerified checks'
+        );
+      }
+
       // 6. auth-signup-disabled
       const emailIdx = stripped.search(/\bemailAndPassword\s*:\s*\{/u);
       if (emailIdx !== -1) {

@@ -533,3 +533,25 @@ test('rules 19-24: AI error redaction, model picker parity, files/download limit
     assert.deepEqual(fixed.findings, []);
   });
 });
+
+test('rule 25: betterAuth must keep trustedProviders empty so emailVerified is never bypassed', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'private-apps/space/src/server/auth/auth.ts',
+      `export const auth = betterAuth({ account: { accountLinking: { enabled: true, trustedProviders: ['google', 'github'] } } });\n`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(rulesOf(bad), ['better-auth-trusted-providers']);
+
+    write(
+      root,
+      'private-apps/space/src/server/auth/auth.ts',
+      `export const auth = betterAuth({ account: { accountLinking: { enabled: true, trustedProviders: [] } } });\n`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
