@@ -800,7 +800,7 @@ test('rule 31: shared edge-guard global storage breakers, Turnstile/sybil auth g
     write(
       root,
       'private-apps/shared/edge-guard/storage-quota.ts',
-      'export const DEFAULT_GLOBAL_R2_STORAGE_CAP_BYTES = 1; export const DEFAULT_GLOBAL_D1_STORAGE_CAP_BYTES = 1; export const checkGlobalD1StorageHeadroom = () => "SELECT page_count FROM pragma_page_count()";\n'
+      'export const DEFAULT_GLOBAL_R2_STORAGE_CAP_BYTES = 1; export const DEFAULT_GLOBAL_D1_STORAGE_CAP_BYTES = 1; const tbl = "GlobalStorageUsage"; export const checkGlobalD1StorageHeadroom = (meta: { size_after?: number }) => meta.size_after;\n'
     );
     write(
       root,

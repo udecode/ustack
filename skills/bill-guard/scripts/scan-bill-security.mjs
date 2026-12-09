@@ -1270,13 +1270,14 @@ function checkRepoSpecificGuards(root, addFinding) {
     if (
       !/\bDEFAULT_GLOBAL_R2_STORAGE_CAP_BYTES\b/u.test(text) ||
       !/\bDEFAULT_GLOBAL_D1_STORAGE_CAP_BYTES\b/u.test(text) ||
-      !/\bpragma_page_count\b/u.test(text) ||
+      !/\bGlobalStorageUsage\b/u.test(text) ||
+      !/\bsize_after\b/u.test(text) ||
       !/\bcheckGlobalD1StorageHeadroom\b/u.test(text)
     ) {
       addFinding(
         'edge-guard-global-storage-and-sybil',
         edgeStorageRel,
-        'shared edge-guard storage-quota.ts must enforce global R2 + D1 (pragma_page_count) storage circuit breakers'
+        'shared edge-guard storage-quota.ts must enforce O(1) GlobalStorageUsage R2 cap and real D1 meta.size_after headroom check'
       );
     }
   }
