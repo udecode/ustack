@@ -735,7 +735,8 @@ export function collectCheckTimings(
 }
 
 const LOCAL_CI_RUN_KINDS = new Set(['flake', 'green', 'passed', 'red']);
-const isDeployStep = (step) => typeof step === 'string' && step.startsWith('deploy-');
+const isDeployStep = (step) =>
+  typeof step === 'string' && (step.startsWith('deploy-') || step.startsWith('sync-template-'));
 const isPerfStep = (step) => step === 'cross-editor-perf-gate';
 
 export function deriveActiveLocalCiReds(state, events, isAncestor = () => false) {

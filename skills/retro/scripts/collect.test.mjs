@@ -737,6 +737,7 @@ test('deriveActiveLocalCiReds mirrors local-ci active red tracking and bare retr
   const events = [
     { at: '2026-12-08T10:00:00Z', kind: 'red', step: 'entrypoint-graph', tip: 'aaa1111111' },
     { at: '2026-12-08T10:05:00Z', kind: 'red', step: 'deploy-space', tip: 'aaa1111111' },
+    { at: '2026-12-08T10:06:00Z', kind: 'red', step: 'sync-template-paper', tip: 'aaa1111111' },
     { at: '2026-12-08T10:10:00Z', kind: 'red', step: 'cli-test', tip: 'aaa1111111' },
     { at: '2026-12-08T10:15:00Z', kind: 'passed', step: 'cli-test', tip: 'bbb2222222' },
     { at: '2026-12-08T10:20:00Z', dry: true, kind: 'red', step: 'ignored-dry', tip: 'bbb2222222' },
@@ -749,7 +750,7 @@ test('deriveActiveLocalCiReds mirrors local-ci active red tracking and bare retr
   );
   assert.deepEqual(
     active.map((r) => r.step),
-    ['deploy-space', 'entrypoint-graph']
+    ['deploy-space', 'entrypoint-graph', 'sync-template-paper']
   );
 
   const afterGreen = deriveActiveLocalCiReds(
@@ -759,8 +760,8 @@ test('deriveActiveLocalCiReds mirrors local-ci active red tracking and bare retr
   );
   assert.deepEqual(
     afterGreen.map((r) => r.step),
-    ['deploy-space'],
-    'green clears routine steps but keeps deploy red until deploy passed'
+    ['deploy-space', 'sync-template-paper'],
+    'green clears routine steps but keeps deploy and template-sync reds until they pass'
   );
 });
 
