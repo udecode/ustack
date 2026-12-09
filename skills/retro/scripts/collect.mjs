@@ -715,14 +715,11 @@ export function summarizeAgentUsage(
     },
   };
   const landedSessionIds = new Set();
-  const verifiedSessionIds = new Set();
   for (const commit of commits) {
     if (!commit?.session) continue;
     landedSessionIds.add(commit.session);
-    if (greenCommits.has(commit.sha)) verifiedSessionIds.add(commit.session);
   }
 
-  let matchedSessionTranscripts = 0;
   for (const item of matchedTranscripts) {
     const bucket = providers[item.runtime];
     if (!bucket) continue;
@@ -736,14 +733,6 @@ export function summarizeAgentUsage(
     bucket.outputTokens += u.outputTokens;
     bucket.reasoningTokens += u.reasoningTokens;
     bucket.totalTokens += u.totalTokens;
-    const sessionKey = item.sessionId ?? threadIdForSourceFile(item.file, item.runtime);
-    if (
-      sessionKey &&
-      ([...verifiedSessionIds].some((id) => id.includes(sessionKey)) ||
-        [...landedSessionIds].some((id) => id.includes(sessionKey)))
-    ) {
-      matchedSessionTranscripts += 1;
-    }
   }
 
   const totals = {
@@ -782,7 +771,6 @@ export function summarizeAgentUsage(
     outcomes: {
       landedCommits,
       landedSessions: landedSessionIds.size,
-      matchedSessionTranscripts,
       retries,
       tokensPerLandedCommit:
         landedCommits > 0 && totals.totalTokens > 0

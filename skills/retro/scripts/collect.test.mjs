@@ -1107,7 +1107,6 @@ test('extractUsageFromJsonl is idempotent on cumulative/duplicate events and sum
   assert.equal(summary.outcomes.landedCommits, 2);
   assert.equal(summary.outcomes.verifiedGreenCommits, 1);
   assert.equal(summary.outcomes.unverifiedLandedCommits, 1);
-  assert.equal(summary.outcomes.matchedSessionTranscripts, 1);
   assert.equal(summary.outcomes.retries, 3);
   assert.equal(summary.outcomes.tokensPerLandedCommit, 6645);
   assert.equal(summary.outcomes.tokensPerVerifiedGreenCommit, 13290);
