@@ -719,7 +719,7 @@ test('scan checks T3 thread state for ~/.t3/worktrees: keeps live/pinned/unsettl
   assert.equal(landedOf(t3Settled), 'safe');
 });
 
-test('scan drains clean landed settled/archived/orphaned T3 worktrees with 0h TTL while keeping dirty, unmerged, active, and locked ones', () => {
+test('scan keeps recently settled unarchived T3 worktrees for 24h while draining archived, orphaned, and >=24h quiet settled ones', () => {
   const f = fixture();
   const remote = join(f.root, 'remote.git');
   git(f.root, 'init', '-q', '--bare', '-b', 'next', remote);
@@ -727,17 +727,25 @@ test('scan drains clean landed settled/archived/orphaned T3 worktrees with 0h TT
   git(f.main, 'push', '-q', 'origin', 'next');
   git(f.main, 'remote', 'set-head', 'origin', 'next');
 
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-t3-0h-')));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-t3-ttl-')));
   const wtRoot = join(home, '.t3', 'worktrees', 'repo');
   mkdirSync(wtRoot, { recursive: true });
-  const t3SettledClean = join(wtRoot, 't3-settled-clean');
+  const t3SettledFreshGit = join(wtRoot, 't3-settled-fresh-git');
+  const t3SettledRecentChat = join(wtRoot, 't3-settled-recent-chat');
+  const t3SettledRecentVisit = join(wtRoot, 't3-settled-recent-visit');
+  const t3SettledQuiet = join(wtRoot, 't3-settled-quiet');
+  const t3ArchivedFresh = join(wtRoot, 't3-archived-fresh');
   const t3SettledDirty = join(wtRoot, 't3-settled-dirty');
   const t3SettledUnmerged = join(wtRoot, 't3-settled-unmerged');
   const t3OrphanClean = join(wtRoot, 't3-orphan-clean');
   const t3ActiveClean = join(wtRoot, 't3-active-clean');
   const t3LockedClean = join(wtRoot, 't3-locked-clean');
 
-  git(f.main, 'worktree', 'add', '-q', '-b', 't3/settled-clean', t3SettledClean);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/settled-fresh-git', t3SettledFreshGit);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/settled-recent-chat', t3SettledRecentChat);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/settled-recent-visit', t3SettledRecentVisit);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/settled-quiet', t3SettledQuiet);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/archived-fresh', t3ArchivedFresh);
   git(f.main, 'worktree', 'add', '-q', '-b', 't3/settled-dirty', t3SettledDirty);
   git(f.main, 'worktree', 'add', '-q', '-b', 't3/settled-unmerged', t3SettledUnmerged);
   git(f.main, 'worktree', 'add', '-q', '--detach', t3OrphanClean);
@@ -745,18 +753,28 @@ test('scan drains clean landed settled/archived/orphaned T3 worktrees with 0h TT
   git(f.main, 'worktree', 'add', '-q', '-b', 't3/locked-clean', t3LockedClean);
   git(f.main, 'worktree', 'lock', '--reason', 'pinned by owner', t3LockedClean);
 
+  // Age git metadata on settled worktrees whose T3 timestamps we test independently.
+  for (const p of [t3SettledRecentChat, t3SettledRecentVisit, t3SettledQuiet]) quietGit(p, 2);
+
   writeFileSync(join(t3SettledDirty, 'a.txt'), 'dirty edit\n');
   writeFileSync(join(t3SettledUnmerged, 'unmerged.txt'), 'ahead commit\n');
   git(t3SettledUnmerged, 'add', 'unmerged.txt');
   git(t3SettledUnmerged, 'commit', '-q', '-m', 'unmerged work');
 
-  // Note: NONE of these worktrees are aged (0h quiet!).
+  const now = Date.now();
+  const twoHoursAgo = new Date(now - 2 * 3_600_000).toISOString();
+  const twoDaysAgo = new Date(now - 48 * 3_600_000).toISOString();
+
   const threads = [
-    { archived: false, pinned: false, settled: true, status: 'completed', threadId: 't-clean', title: 'Landed done', worktreePath: t3SettledClean },
-    { archived: false, pinned: false, settled: true, status: 'completed', threadId: 't-dirty', title: 'Settled dirty', worktreePath: t3SettledDirty },
-    { archived: false, pinned: false, settled: true, status: 'completed', threadId: 't-ahead', title: 'Settled ahead', worktreePath: t3SettledUnmerged },
+    { archived: false, pinned: false, settled: true, settledAt: twoDaysAgo, status: 'completed', threadId: 't-fresh-git', title: 'Fresh git write', updatedAt: twoDaysAgo, worktreePath: t3SettledFreshGit },
+    { archived: false, pinned: false, settled: true, settledAt: twoHoursAgo, status: 'completed', threadId: 't-recent-chat', title: 'Settled today', updatedAt: twoHoursAgo, worktreePath: t3SettledRecentChat },
+    { archived: false, lastVisitedAt: twoHoursAgo, pinned: false, settled: true, settledAt: twoDaysAgo, status: 'completed', threadId: 't-recent-visit', title: 'Visited today', updatedAt: twoDaysAgo, worktreePath: t3SettledRecentVisit },
+    { archived: false, lastVisitedAt: twoDaysAgo, pinned: false, settled: true, settledAt: twoDaysAgo, status: 'completed', threadId: 't-quiet', title: 'Settled 2d ago', updatedAt: twoDaysAgo, worktreePath: t3SettledQuiet },
+    { archived: true, lastVisitedAt: twoHoursAgo, pinned: false, settled: true, settledAt: twoHoursAgo, status: 'completed', threadId: 't-archived', title: 'Archived fresh', updatedAt: twoHoursAgo, worktreePath: t3ArchivedFresh },
+    { archived: false, pinned: false, settled: true, settledAt: twoDaysAgo, status: 'completed', threadId: 't-dirty', title: 'Settled dirty', updatedAt: twoDaysAgo, worktreePath: t3SettledDirty },
+    { archived: false, pinned: false, settled: true, settledAt: twoDaysAgo, status: 'completed', threadId: 't-ahead', title: 'Settled ahead', updatedAt: twoDaysAgo, worktreePath: t3SettledUnmerged },
     { archived: false, pinned: false, settled: false, status: 'running', threadId: 't-active', title: 'Active worker', worktreePath: t3ActiveClean },
-    { archived: false, pinned: false, settled: true, status: 'completed', threadId: 't-locked', title: 'Locked done', worktreePath: t3LockedClean },
+    { archived: false, pinned: false, settled: true, settledAt: twoDaysAgo, status: 'completed', threadId: 't-locked', title: 'Locked done', updatedAt: twoDaysAgo, worktreePath: t3LockedClean },
   ];
   const elsewhere = realpathSync(mkdtempSync(join(f.root, 'tmp-')));
   const env = { ...process.env, CLEANUP_T3_THREADS_JSON: JSON.stringify(threads), HOME: home, TMPDIR: elsewhere };
@@ -766,8 +784,13 @@ test('scan drains clean landed settled/archived/orphaned T3 worktrees with 0h TT
   const items = JSON.parse(scanRun.stdout).items;
   const byPath = Object.fromEntries(items.map((item) => [item.path, item]));
 
-  assert.equal(byPath[t3SettledClean]?.verdict, 'safe');
-  assert.equal(byPath[t3SettledClean]?.cleanLanded, true);
+  assert.equal(byPath[t3SettledFreshGit]?.verdict, 'keep');
+  assert.equal(byPath[t3SettledRecentChat]?.verdict, 'keep');
+  assert.equal(byPath[t3SettledRecentVisit]?.verdict, 'keep');
+  assert.equal(byPath[t3SettledQuiet]?.verdict, 'safe');
+  assert.equal(byPath[t3SettledQuiet]?.cleanLanded, true);
+  assert.equal(byPath[t3ArchivedFresh]?.verdict, 'safe');
+  assert.equal(byPath[t3ArchivedFresh]?.cleanLanded, true);
   assert.equal(byPath[t3OrphanClean]?.verdict, 'safe');
   assert.equal(byPath[t3OrphanClean]?.cleanLanded, true);
   assert.equal(byPath[t3SettledDirty]?.verdict, 'keep');
@@ -777,18 +800,18 @@ test('scan drains clean landed settled/archived/orphaned T3 worktrees with 0h TT
   assert.equal(byPath[t3ActiveClean]?.verdict, 'keep');
   assert.equal(byPath[t3LockedClean]?.verdict, 'keep');
 
-  // --delete --clean-landed-only removes ONLY clean landed settled/orphaned worktrees and leaves dirty/unmerged/active/locked/caches alone.
+  // --delete --clean-landed-only drains archived, orphaned, and >=24h quiet settled worktrees, leaving settled-today ones intact.
   const drainRun = spawnSync(process.execPath, [SCAN, '--repo', f.main, '--delete', '--clean-landed-only', '--json'], { encoding: 'utf8', env });
   assert.equal(drainRun.status, 0, drainRun.stderr);
   const drained = JSON.parse(drainRun.stdout).removed.map((item) => item.path).sort();
-  assert.deepEqual(drained, [t3OrphanClean, t3SettledClean].sort());
-  assert.ok(!existsSync(t3SettledClean) && !existsSync(t3OrphanClean));
+  assert.deepEqual(drained, [t3ArchivedFresh, t3OrphanClean, t3SettledQuiet].sort());
+  assert.ok(!existsSync(t3ArchivedFresh) && !existsSync(t3OrphanClean) && !existsSync(t3SettledQuiet));
+  assert.ok(existsSync(t3SettledFreshGit) && existsSync(t3SettledRecentChat) && existsSync(t3SettledRecentVisit));
   assert.ok(existsSync(t3SettledDirty) && existsSync(t3SettledUnmerged) && existsSync(t3ActiveClean) && existsSync(t3LockedClean));
 
   // drainCleanup throttles by intervalHours (1h default) and respects auto cleanup: off.
   const started = [];
   const start = (repo, stamp) => started.push([repo, stamp]);
-  const now = Date.now();
   const stamp = drainCleanup({ repo: f.main, now, intervalHours: 1, start });
   assert.equal(stamp, join(f.main, '.git', 'cleanup', 'last-drain'));
   assert.equal(started.length, 1);
@@ -797,7 +820,7 @@ test('scan drains clean landed settled/archived/orphaned T3 worktrees with 0h TT
   assert.equal(started.length, 2);
 });
 
-test('scan reads T3 worktreePath and settled/active state from statev2.sqlite when CLEANUP_T3_THREADS_JSON is unset', () => {
+test('scan reads T3 worktreePath and settled/active/timestamp state from statev2.sqlite when CLEANUP_T3_THREADS_JSON is unset', () => {
   const f = fixture();
   const remote = join(f.root, 'remote.git');
   git(f.root, 'init', '-q', '--bare', '-b', 'next', remote);
@@ -808,10 +831,19 @@ test('scan reads T3 worktreePath and settled/active state from statev2.sqlite wh
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-t3-db-')));
   const wtRoot = join(home, '.t3', 'worktrees', 'repo');
   mkdirSync(wtRoot, { recursive: true });
-  const t3Settled = join(wtRoot, 't3-db-settled');
+  const t3SettledOld = join(wtRoot, 't3-db-settled-old');
+  const t3SettledRecent = join(wtRoot, 't3-db-settled-recent');
+  const t3ArchivedFresh = join(wtRoot, 't3-db-archived-fresh');
   const t3Running = join(wtRoot, 't3-db-running');
-  git(f.main, 'worktree', 'add', '-q', '-b', 't3/db-settled', t3Settled);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/db-settled-old', t3SettledOld);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/db-settled-recent', t3SettledRecent);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/db-archived-fresh', t3ArchivedFresh);
   git(f.main, 'worktree', 'add', '-q', '-b', 't3/db-running', t3Running);
+  for (const p of [t3SettledOld, t3SettledRecent]) quietGit(p, 2);
+
+  const now = Date.now();
+  const oldIso = new Date(now - 48 * 3_600_000).toISOString();
+  const recentIso = new Date(now - 2 * 3_600_000).toISOString();
 
   const dbPath = join(home, 'statev2.sqlite');
   const sql = `
@@ -829,8 +861,16 @@ CREATE TABLE orchestration_v2_projection_runs (
   status TEXT NOT NULL
 );
 INSERT INTO orchestration_v2_projection_threads VALUES (
-  't-settled', 'Done work', NULL, NULL,
-  '${JSON.stringify({ settledAt: '2026-12-03T10:00:00Z', settledOverride: 'settled', worktreePath: t3Settled }).replaceAll("'", "''")}'
+  't-settled-old', 'Done work', NULL, NULL,
+  '${JSON.stringify({ lastVisitedAt: oldIso, settledAt: oldIso, settledOverride: 'settled', updatedAt: oldIso, worktreePath: t3SettledOld }).replaceAll("'", "''")}'
+);
+INSERT INTO orchestration_v2_projection_threads VALUES (
+  't-settled-recent', 'Settled today', NULL, NULL,
+  '${JSON.stringify({ lastVisitedAt: recentIso, settledAt: oldIso, settledOverride: 'settled', updatedAt: recentIso, worktreePath: t3SettledRecent }).replaceAll("'", "''")}'
+);
+INSERT INTO orchestration_v2_projection_threads VALUES (
+  't-archived-fresh', 'Archived today', '${recentIso}', NULL,
+  '${JSON.stringify({ lastVisitedAt: recentIso, settledAt: recentIso, updatedAt: recentIso, worktreePath: t3ArchivedFresh }).replaceAll("'", "''")}'
 );
 INSERT INTO orchestration_v2_projection_threads VALUES (
   't-running', 'Live work', NULL, NULL,
@@ -847,8 +887,11 @@ INSERT INTO orchestration_v2_projection_runs VALUES ('r-1', 't-running', 1, 'run
   const run = spawnSync(process.execPath, [SCAN, '--repo', f.main, '--no-sizes', '--json'], { encoding: 'utf8', env });
   assert.equal(run.status, 0, run.stderr);
   const byPath = Object.fromEntries(JSON.parse(run.stdout).items.map((item) => [item.path, item]));
-  assert.equal(byPath[t3Settled]?.verdict, 'safe');
-  assert.equal(byPath[t3Settled]?.cleanLanded, true);
+  assert.equal(byPath[t3SettledOld]?.verdict, 'safe');
+  assert.equal(byPath[t3SettledOld]?.cleanLanded, true);
+  assert.equal(byPath[t3SettledRecent]?.verdict, 'keep');
+  assert.equal(byPath[t3ArchivedFresh]?.verdict, 'safe');
+  assert.equal(byPath[t3ArchivedFresh]?.cleanLanded, true);
   assert.equal(byPath[t3Running]?.verdict, 'keep');
   assert.match(byPath[t3Running]?.reason ?? '', /running/);
 });
@@ -875,8 +918,8 @@ test('findCaches ignores ENOENT and deleteSafe continues past a concurrent vanis
   rmSync(wtVanished, { force: true, recursive: true });
 
   const threads = [
-    { archived: false, deleted: false, settled: true, title: 'Vanished', worktreePath: wtVanished },
-    { archived: false, deleted: false, settled: true, title: 'Surviving', worktreePath: wtSurviving },
+    { archived: true, deleted: false, settled: true, title: 'Vanished', worktreePath: wtVanished },
+    { archived: true, deleted: false, settled: true, title: 'Surviving', worktreePath: wtSurviving },
   ];
   const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-enoent-tmp-')));
   const env = { ...process.env, CLEANUP_T3_THREADS_JSON: JSON.stringify(threads), HOME: home, TMPDIR: elsewhere };

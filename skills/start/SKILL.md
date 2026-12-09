@@ -15,7 +15,7 @@ Launch standalone top-level T3 Code worktree threads.
 
 ## Worktree defaults
 - Run `node .agents/pstack/head.mjs` first if present in a trunk project.
-- Pass `workspaceStrategy: { type: "worktree", baseRef: "origin/<default>", startFromOrigin: true }` (`origin/next` in Plate, `origin/main` otherwise; local base + `startFromOrigin: false` only for unpublished local commits). Never put checkout or worktree setup in the child prompt.
+- Pass `workspaceStrategy: { type: "worktree", baseRef: "origin/<default>", startFromOrigin: true, branch: "<type>/<slug>-<6hex>" }` (`origin/next` in Plate, `origin/main` otherwise; local base + `startFromOrigin: false` only for unpublished local commits). Always include a short unique random suffix on `branch` (never a bare static name like `chore/verify-paper-parity` that collides with older threads on worktree restore). Never put checkout or worktree setup in the child prompt.
 - Inherit project, provider, model, and modes unless asked for another model or effort.
 - Title: `🥔 <2-4 words>` for pstack runs, plans, or audits; `<2-4 words>` for casual work.
 

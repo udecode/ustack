@@ -19,9 +19,11 @@
 // A Codex rollout under $CODEX_HOME/sessions/ written in the last day keeps the
 // worktree its chat works in, and one the scan cannot read keeps them all.
 // Worktrees under ~/.t3/worktrees/ stay kept while their T3 thread is running,
-// pinned, unsettled, or unreadable; settled, archived, or orphaned ones that
+// pinned, unsettled, or unreadable; archived, deleted, or orphaned ones that
 // are clean and already landed on origin/HEAD classify safe with 0h quiet TTL,
-// while dirty or unmerged ones stay kept during the quiet window.
+// while settled-but-unarchived ones wait a 24h quiet window across git writes,
+// transcripts, and T3 updatedAt/settledAt/lastVisitedAt, and dirty or unmerged
+// ones stay kept during the quiet window.
 // A write to the worktree is one git records or one to a file it has not
 // committed, other than an ignored file an install or build recreates or, in a
 // pstack project, one outside <plans>/artifacts/. Holding uncommitted changes
@@ -236,14 +238,19 @@ function cleanupVerdict(facts) {
   if (facts.unreached === null) return ['ask', unreachedReason(null)];
   if (facts.cleanLanded) {
     if (facts.inT3) {
-      return [
-        'safe',
-        facts.t3?.archived
-          ? 'T3 thread is archived and worktree is clean and landed'
-          : facts.t3?.settled
-            ? 'T3 thread is settled and worktree is clean and landed'
-            : 'no active thread or process and worktree is clean and landed',
-      ];
+      if (facts.t3?.archived) {
+        return ['safe', 'T3 thread is archived and worktree is clean and landed'];
+      }
+      if (!facts.t3?.matched) {
+        return ['safe', 'no active thread or process and worktree is clean and landed'];
+      }
+      if (facts.hoursQuiet < 24) {
+        return ['keep', 'T3 thread is settled and active in the last day'];
+      }
+      if (facts.hoursWritten < 24) {
+        return ['keep', 'a file it has not committed changed in the last day'];
+      }
+      return ['safe', 'T3 thread is settled and worktree is clean, landed, and quiet for a day'];
     }
     if (!facts.isLocalCi && !facts.session && facts.hasRemoteBase && facts.hoursQuiet >= 0.5 && facts.hoursWritten >= 0.5) {
       return ['safe', 'no active session or process and worktree is clean and landed'];
@@ -559,6 +566,15 @@ const agentRoots = (main) =>
 
 const T3_ACTIVE_STATUSES = new Set(['preparing', 'queued', 'running', 'starting', 'waiting']);
 
+function parseIsoMs(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (typeof value !== 'string' || !value.trim()) return 0;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+const newestIso = (a, b) => (parseIsoMs(a) >= parseIsoMs(b) ? (a ?? b ?? null) : (b ?? a ?? null));
+
 function loadT3DbThreads() {
   const dbPath =
     process.env.CLEANUP_T3_DB ??
@@ -574,6 +590,8 @@ SELECT
   json_extract(t.payload_json, '$.settledAt') AS settledAt,
   json_extract(t.payload_json, '$.settledOverride') AS settledOverride,
   json_extract(t.payload_json, '$.pinnedAt') AS pinnedAt,
+  json_extract(t.payload_json, '$.updatedAt') AS updatedAt,
+  json_extract(t.payload_json, '$.lastVisitedAt') AS lastVisitedAt,
   (SELECT r.status FROM orchestration_v2_projection_runs r
    WHERE r.thread_id = t.thread_id
      AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
@@ -597,11 +615,14 @@ WHERE json_valid(t.payload_json)
       threads: rows.map((row) => ({
         archived: Boolean(row.archivedAt || row.deletedAt),
         deleted: Boolean(row.deletedAt),
+        lastVisitedAt: row.lastVisitedAt ?? null,
         pinned: Boolean(row.pinnedAt),
         settled: Boolean(row.settledAt || row.settledOverride === 'settled'),
+        settledAt: row.settledAt ?? null,
         status: row.activeRunStatus ?? 'completed',
         threadId: row.threadId,
         title: row.title,
+        updatedAt: row.updatedAt ?? null,
         worktreePath: row.worktreePath,
       })),
     };
@@ -657,11 +678,14 @@ function loadT3Threads(main) {
       ...row,
       archived: row.archived || Boolean(live.archived),
       blockedOnThreadWait: live.blockedOnThreadWait === true,
+      lastVisitedAt: newestIso(live.lastVisitedAt, row.lastVisitedAt),
       pendingBackgroundTasks: live.pendingBackgroundTasks,
       pinned: Boolean(live.pinned ?? row.pinned),
       settled: Boolean(live.settled ?? row.settled),
+      settledAt: newestIso(live.settledAt, row.settledAt),
       status: live.status ?? row.status,
       title: live.title ?? row.title,
+      updatedAt: newestIso(live.updatedAt, row.updatedAt),
     };
   });
   for (const live of cliThreads ?? []) {
@@ -671,24 +695,32 @@ function loadT3Threads(main) {
 }
 
 function t3StateFor(path, t3Threads) {
-  if (!t3Threads) return { archived: false, keep: null, matched: false, settled: false };
-  if (!t3Threads.ok) return { archived: false, keep: t3Threads.reason, matched: false, settled: false };
+  if (!t3Threads) return { archived: false, keep: null, lastActivityMs: 0, matched: false, settled: false };
+  if (!t3Threads.ok) return { archived: false, keep: t3Threads.reason, lastActivityMs: 0, matched: false, settled: false };
   const matches = t3Threads.threads.filter((thread) => thread?.worktreePath && within(real(thread.worktreePath), path));
-  if (matches.length === 0) return { archived: false, keep: null, matched: false, settled: false };
+  if (matches.length === 0) return { archived: false, keep: null, lastActivityMs: 0, matched: false, settled: false };
+  let lastActivityMs = 0;
   for (const thread of matches) {
     if (thread.deleted) continue;
+    lastActivityMs = Math.max(
+      lastActivityMs,
+      parseIsoMs(thread.updatedAt),
+      parseIsoMs(thread.settledAt),
+      parseIsoMs(thread.lastVisitedAt)
+    );
     const title = thread.title ?? thread.threadId ?? 'untitled';
     const live =
       T3_ACTIVE_STATUSES.has(thread.status) ||
       thread.blockedOnThreadWait === true ||
       (Array.isArray(thread.pendingBackgroundTasks) && thread.pendingBackgroundTasks.length > 0);
-    if (live) return { archived: false, keep: `T3 thread "${title}" is ${thread.status ?? 'running'}`, matched: true, settled: false };
-    if (thread.pinned) return { archived: false, keep: `T3 thread "${title}" is pinned`, matched: true, settled: false };
-    if (!thread.settled && !thread.archived) return { archived: false, keep: `T3 thread "${title}" is unsettled`, matched: true, settled: false };
+    if (live) return { archived: false, keep: `T3 thread "${title}" is ${thread.status ?? 'running'}`, lastActivityMs, matched: true, settled: false };
+    if (thread.pinned) return { archived: false, keep: `T3 thread "${title}" is pinned`, lastActivityMs, matched: true, settled: false };
+    if (!thread.settled && !thread.archived) return { archived: false, keep: `T3 thread "${title}" is unsettled`, lastActivityMs, matched: true, settled: false };
   }
   return {
     archived: matches.every((thread) => Boolean(thread.archived || thread.deleted)),
     keep: null,
+    lastActivityMs,
     matched: true,
     settled: matches.every((thread) => Boolean(thread.settled || thread.archived || thread.deleted)),
   };
@@ -700,9 +732,13 @@ function usageFacts(main, entry, context) {
   const { path } = entry;
   const missing = !existsSync(path);
   const admin = missing ? null : adminDir(path);
-  const changed = Math.max(transcriptMtime(path, context.projects), admin ? adminMtime(admin) : newestMtime([path]));
   const inT3 = within(path, t3WorktreesRoot());
-  const t3 = inT3 ? t3StateFor(path, context.t3Threads) : { archived: false, keep: null, matched: false, settled: false };
+  const t3 = inT3 ? t3StateFor(path, context.t3Threads) : { archived: false, keep: null, lastActivityMs: 0, matched: false, settled: false };
+  const changed = Math.max(
+    transcriptMtime(path, context.projects),
+    admin ? adminMtime(admin) : newestMtime([path]),
+    t3.lastActivityMs ?? 0
+  );
   const session = sessionFor(path, context.sessions) ?? (t3.archived ? { archived: true, state: null, title: 'archived T3 thread' } : null);
   return {
     inT3,
