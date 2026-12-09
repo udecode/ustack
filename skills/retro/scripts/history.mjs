@@ -142,6 +142,88 @@ const numDelta = (now, prev) =>
     ? Math.round((now - prev) * 10) / 10
     : null;
 
+const RELAPSE_DOMAIN_PATTERNS = [
+  ['retro-self', /\b(?:retro|sensor|collect\.mjs|health-snapshot|delivery-sensor|usage-telemetry|history\.mjs|stale-green|retro-self|retro-scan|retro-handoff|retro-recording|retro-collector)\b/iu],
+  ['cleanup-worktrees', /\b(?:worktree|cleanup|prune|reaper|daemon|orphan|stale-head-branch)\b/iu],
+  ['local-ci', /\b(?:local-ci|attribution|bisect|dispatch|flake|interrupted|log-retention|resume-failed|operator-rollover|operator-watchdog|stalled-dispatch)\b/iu],
+  ['www-typecheck-build', /\b(?:www-typecheck|www-cold-typecheck|www-bun-check|tsbuildinfo|www-landing|www-build|www-cache|www-fast-tests)\b/iu],
+  ['perf-gate', /\b(?:perf-gate|quiet-perf|cross-editor|perf-starvation)\b/iu],
+  ['bundle-size', /\b(?:bundle|preload|lens-leak|first-edit-bytes|consumer-bundle)\b/iu],
+  ['test-selection', /\b(?:selector|land-speed|lint-type-aware|package-tests|lint-task|shadow-missed|shadow-paths|value-records)\b/iu],
+  ['templates-sync', /\b(?:template-sync|private-apps|private-space|private-paper|private-agent|sync-plate|template-typecheck|template-land|template-helpers)\b/iu],
+  ['release-ga', /\b(?:beta\d+|auto-release|ga-cutover|ga-freeze|ga-split|ga-starters|api-reference|release-channel|nodenext)\b/iu],
+  ['registry-monolith', /\b(?:registry|drawer|monolith|giant|knip|bridge|security-kernel|untrack-overlays|untrack-registry|untrack-generated|untrack-changelog)\b/iu],
+];
+
+const STOP_TOKENS = new Set([
+  'add', 'all', 'and', 'auto', 'cut', 'cut1', 'cut2', 'cut3', 'cut4', 'cut5', 'cut6',
+  'conv', 'conv1', 'conv2', 'conv3', 'fix', 'for', 'from', 'gate', 'hardening',
+  'more', 'only', 'pass', 'pr1', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8',
+  'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15', 'r16', 'r17', 'r18', 'r19', 'r20',
+  'run', 'split', 'step', 'steps', 'test', 'the', 'with',
+]);
+
+function domainsForCut(cut) {
+  const text = `${cut.id ?? ''} ${cut.title ?? ''} ${cut.label ?? ''}`;
+  const matched = [];
+  for (const [domain, re] of RELAPSE_DOMAIN_PATTERNS) {
+    if (re.test(text)) matched.push(domain);
+  }
+  if (matched.length > 0) return matched;
+  const fallback = String(cut.id ?? '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/u)
+    .filter((tok) => tok.length >= 4 && !STOP_TOKENS.has(tok) && !/^r\d+$/u.test(tok) && !/^cut\d+[a-z]?$/u.test(tok));
+  return fallback.length > 0 ? [`topic:${fallback[0]}`] : [];
+}
+
+/**
+ * Detect recurring relapse clusters across ALL historical retro runs (not limited to 7d).
+ * Flags any domain that received >= 3 executed cuts across >= 2 distinct runs.
+ */
+export function detectRetroRelapses(history, { minCuts = 3, minRuns = 2 } = {}) {
+  const buckets = new Map();
+  const seenCommitCuts = new Set();
+  for (let runIdx = 0; runIdx < history.length; runIdx += 1) {
+    const run = history[runIdx];
+    const runAt = run?.at ?? null;
+    for (const cut of Array.isArray(run?.cuts) ? run.cuts : []) {
+      if (cut?.status !== 'executed' || !cut?.id) continue;
+      if (cut.commit) {
+        const dedupeKey = `${cut.id}:${cut.commit}`;
+        if (seenCommitCuts.has(dedupeKey)) continue;
+        seenCommitCuts.add(dedupeKey);
+      }
+      for (const domain of domainsForCut(cut)) {
+        const cur = buckets.get(domain) ?? {
+          cuts: [],
+          domain,
+          firstAt: runAt,
+          lastAt: runAt,
+          runIndices: new Set(),
+        };
+        cur.cuts.push({ at: runAt, commit: cut.commit ?? null, id: cut.id, title: cut.title ?? cut.label ?? cut.id });
+        cur.runIndices.add(runIdx);
+        if (runAt && (!cur.firstAt || runAt < cur.firstAt)) cur.firstAt = runAt;
+        if (runAt && (!cur.lastAt || runAt > cur.lastAt)) cur.lastAt = runAt;
+        buckets.set(domain, cur);
+      }
+    }
+  }
+  return [...buckets.values()]
+    .filter((b) => b.cuts.length >= minCuts && b.runIndices.size >= minRuns)
+    .map((b) => ({
+      cutCount: b.cuts.length,
+      domain: b.domain,
+      escalation: 'attack-the-premise',
+      firstAt: b.firstAt,
+      lastAt: b.lastAt,
+      recentCuts: b.cuts.slice(-5).map((c) => c.id),
+      runCount: b.runIndices.size,
+    }))
+    .sort((a, b) => b.cutCount - a.cutCount || b.runCount - a.runCount || a.domain.localeCompare(b.domain));
+}
+
 export function summarizeRetroHistory(currentMetrics, history) {
   if (!history.length) {
     return {
@@ -150,6 +232,7 @@ export function summarizeRetroHistory(currentMetrics, history) {
       priorCuts: { deferred: [], dropped: [], executed: [] },
       priorRuns: 0,
       regressedCuts: [],
+      relapseClusters: [],
     };
   }
   const last = history.at(-1);
@@ -249,6 +332,7 @@ export function summarizeRetroHistory(currentMetrics, history) {
     }
   }
 
+  const relapseClusters = detectRetroRelapses(history);
   return {
     deltas,
     lastRunAt: last.at ?? null,
@@ -256,6 +340,7 @@ export function summarizeRetroHistory(currentMetrics, history) {
     priorLanes,
     priorRuns: history.length,
     regressedCuts,
+    relapseClusters,
   };
 }
 

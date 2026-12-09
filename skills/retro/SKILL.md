@@ -11,7 +11,7 @@ metadata:
 
 Auto loops (`/ceo`, CI fixers, hygiene) optimize inside existing rules and miss premise rot. `/retro` runs dynamic lanes, fact-vs-judgment separation, self-audit, a dashboard, and a post-fix convergence loop until findings drop below threshold.
 
-Stay read-only until the owner picks cuts. Never run `/retro` on a blind cron; only trigger on 0-token anomaly tripwires (auto-land Sol-gated Bucket A, including graduated `bold-bet` categories from `--graduate` or `>= 3` straight approvals, max 2 convergence rounds; route Bucket B to Owner Inbox as `bold-bet` with `--scope`/`--category`, or `--supersedes` when strictly beating an unanswered bet). Keep manual `/retro` and `/retro product` out-of-the-loop.
+Stay read-only until owner picks cuts. Never run `/retro` on a blind cron; trigger only on 0-token tripwires (auto-land Sol-gated Bucket A plus graduated `bold-bet` categories from `--graduate` or `>= 3` straight approvals, max 2 convergence rounds; route Bucket B to Owner Inbox as `bold-bet` with `--scope`/`--category`, or `--supersedes` if strictly better). Keep manual `/retro` and `/retro product` out-of-the-loop.
 
 ## Model-tier law
 
@@ -22,13 +22,13 @@ Stay read-only until the owner picks cuts. Never run `/retro` on a blind cron; o
 
 ## Stage 0: Telemetry + Dynamic Lanes (never static)
 
-Run once (`--days 7` default; `--product` for `/retro product`):
+Run once (no cadence/cooldown limit; back-to-back runs always allowed; `--days 7` default; `--product` for `/retro product`):
 
 ```sh
 node <skill>/scripts/collect.mjs <target> [--product] [--days 7] [--json]
 ```
 
-Gathers owner corrections, automated churn, git yield, `agentUsage` (idempotent token/cache/reasoning spend per verified landing), `codeHealth` (`tooling/scripts/ceo/health-snapshot.mjs` with explicit degraded warnings on timeout/failure), `convergenceOverrides`, launchd glue, check timings, `impossible.tsv`, scanners (`skill-audit`, `check-audit`, `pstack-doctor`), and `retro-history.jsonl` deltas.
+Gathers 3 horizons (never just 7d): (1) `sinceLastRetro` (post-cut Local CI, git, step timings), (2) `--days`, and (3) `30d` file churn + red steps + all-time `retro-history.jsonl` (`history.relapseClusters`). Also gathers owner corrections, automated churn, `agentUsage`, `codeHealth` (`health-snapshot.mjs` with degraded warnings), `convergenceOverrides`, launchd glue, `impossible.tsv`, and scanners.
 
 In **`/retro product`** (`--product`), Stage 0 skips ops scanners and adds `product` signals: flagship parity ledgers, UI-sync state, native `<select>` hits, published README export drift, Playwright mobile coverage. Target GA production (skip pre-GA beta URL/channel splits as P0/P1), reuse triage/claims (no second backlog), and pick **3-4 product lanes**:
 - **2 Live Dogfooding (`Neon @high`, read-only repo, clean `/tmp`):** (a) cold install + docs/README check; (b) live flagship browser drive (desktop + mobile).
@@ -46,9 +46,9 @@ Lead (`Neon @xhigh`) + skeptic (`claude-fable-5-2 @high` or `gpt-6.2-sol @xhigh`
 
 1. **Kill false positives:** Test every claim against `VISION.md`, intentional copy-ownership (shadcn/Pro/Business), and live files; drop or sharpen weak claims.
 2. **Third-Eye cuts:** Zero sunk-cost bias: pick 2-3 bold 50%+ deletions, collapses, or pivots auto-`/ceo` is too timid to propose.
-3. **Lane-blindness probe:** Name one domain that still got zero coverage, run 1 live disk/git probe on it, and propose a 0-token `health-snapshot.mjs` sensor if recurring.
-4. **Retro self-audit:** Audit `/retro` itself (`SKILL.md`, `collect.mjs`, `health-snapshot.mjs`, lane picks, convergence bar). Emit concrete Retro/Sensor Self-Upgrades in Bucket A whenever `/retro` missed a defect until Stage 2 or spawned noisy lanes.
-5. **Compounding (`history`):** Promote regressed `executed` cuts to `P0`; suppress `dropped` cuts unless metrics regressed sharply; keep `deferred` as a 1-line footnote.
+3. **Lane-blindness probe:** Name one domain that still got zero coverage, run 1 live disk/git probe on it, and propose a 0-token `health-snapshot.mjs` sensor only if a real defect is recurring.
+4. **Relapse & retro self-audit (all-time):** Inspect `history.relapseClusters` (`>= 3` executed cuts across `>= 2` runs), `git.longWindow30d.topChurnFiles`, and `queue.localCiEvents.longWindow30d.topRedSteps`. On relapsing domains, **ban band-aids, caches, and extra guards**: only propose cuts that delete or replace the broken producer/mechanism (`principle-attack-the-premise`), else drop. Edit `/retro` scripts only for proven measurement defects (silent drop, false green, broken parser), never speculative sensors when `retro-self` is relapsing. Respect repo CI policy (if async reds on `next` are intentional and releases ship on green, never flag `next` red % or propose pre-merge green waits; audit green-ref soundness instead).
+5. **Compounding (`history`):** On back-to-back runs, judge open issues from `sinceLastRetro` before citing 7d totals; promote regressed `executed` cuts to `P0`; suppress `dropped` cuts unless metrics regressed sharply; keep `deferred` as a 1-line footnote.
 
 ## Stage 3: Dashboard + 2-Bucket Owner Menu
 
@@ -67,4 +67,4 @@ Lead (`Neon @xhigh`) + skeptic (`claude-fable-5-2 @high` or `gpt-6.2-sol @xhigh`
 node <skill>/scripts/collect.mjs <target> --days <n> --no-scanners --record --lanes '<lane1,lane2,...>' --cuts '[{"id":"<slug>","title":"<short title>","status":"executed|deferred|dropped","commit":"<sha>","reason":"<why>","resolvesThemes":["<theme>"]}]'
 ```
 
-3. **Post-fix convergence loop (mandatory; never stop on Stage 0):** After landing approved cuts, rerun Stage 0-2 on unmeasured lanes (plus adversarial Pass 2 on high-stakes security/perf/UX cuts) until: (a) `0` `P0`/`P1`, `0` `>= 20%` cuts, and `0` live `convergenceOverrides` (degraded sensors, stale-SHA bundle metrics, live bundle growth, high red time, or green-ref lag) survive Stage 2, (b) only owner Bucket B calls remain, or (c) `3` auto rounds hit cap.
+3. **Post-fix convergence loop (mandatory; never stop on Stage 0):** After landing approved cuts, rerun Stage 0-2 on unmeasured lanes (plus adversarial Pass 2 on high-stakes security/perf/UX cuts) until: (a) `0` `P0`/`P1`, `0` `>= 20%` cuts, and `0` live `convergenceOverrides` (degraded sensors, stale-SHA bundle metrics, live bundle growth, or `>= 24h` stalled release green ref) survive Stage 2, (b) only owner Bucket B calls remain, or (c) `3` auto rounds hit cap.

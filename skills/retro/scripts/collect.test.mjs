@@ -11,6 +11,7 @@ import {
   cleanUserText,
   collectCheckTimings,
   collectCodeHealth,
+  collectLocalCiEvents,
   collectOwnerPrompts,
   collectQueueAndThreads,
   collectRetro,
@@ -29,6 +30,7 @@ import {
 import {
   appendRetroHistory,
   collectImpossibleList,
+  detectRetroRelapses,
   parseCutsArg,
   parseLanesArg,
   recordRetroRun,
@@ -953,7 +955,7 @@ test('collectCodeHealth surfaces degraded timeout errors and computeConvergenceO
           },
         },
         queue: {
-          localCi: { greenBehindCommits: 67 },
+          localCi: { greenAgeHours: 6, greenBehindCommits: 67 },
           localCiEvents: { onNextRedPct: 68.6 },
         },
       },
@@ -963,8 +965,21 @@ test('collectCodeHealth surfaces degraded timeout errors and computeConvergenceO
     assert.ok(ids.includes('degraded-health-sensor'));
     assert.ok(ids.includes('stale-delivery-bytes'));
     assert.ok(ids.includes('delivery-bytes-regression:plateReactGzipKb'));
-    assert.ok(ids.includes('high-on-next-red-pct'));
-    assert.ok(ids.includes('green-ref-lag'));
+    assert.ok(!ids.includes('high-on-next-red-pct'), 'async reds on next are intentional for fast dev');
+    assert.ok(!ids.includes('green-ref-lag'), 'commit lag alone does not block fast dev');
+    assert.ok(!ids.includes('green-ref-stalled'), 'green advanced 6h ago is not stalled');
+
+    const quietRepo = computeConvergenceOverrides({
+      codeHealth: { status: 'ok' },
+      queue: { localCi: { greenAgeHours: 48, greenBehindCommits: 0 } },
+    });
+    assert.deepEqual(quietRepo, [], 'green at HEAD after a quiet period is not stalled');
+
+    const stalled = computeConvergenceOverrides({
+      codeHealth: { status: 'ok' },
+      queue: { localCi: { greenAgeHours: 28, greenBehindCommits: 12 } },
+    });
+    assert.deepEqual(stalled.map((o) => o.id), ['green-ref-stalled']);
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }
@@ -1096,4 +1111,64 @@ test('extractUsageFromJsonl is idempotent on cumulative/duplicate events and sum
   assert.equal(summary.outcomes.retries, 3);
   assert.equal(summary.outcomes.tokensPerLandedCommit, 6645);
   assert.equal(summary.outcomes.tokensPerVerifiedGreenCommit, 13290);
+});
+
+test('detectRetroRelapses scans all-time history and collectLocalCiEvents exposes sinceLastRetro + 30d horizons', () => {
+  const history = [
+    {
+      at: '2026-10-01T10:00:00Z',
+      cuts: [
+        { commit: 'a1', id: 'r1-cleanup-worktree', status: 'executed', title: 'Fix cleanup worktree drain' },
+        { commit: 'a2', id: 'r1-billing-retry', status: 'executed', title: 'Fix billing retry' },
+      ],
+    },
+    {
+      at: '2026-11-15T10:00:00Z',
+      cuts: [
+        { commit: 'a1', id: 'r1-cleanup-worktree', status: 'executed', title: 'Duplicate record should not double count' },
+        { commit: 'b1', id: 'r2-cleanup-daemon', status: 'executed', title: 'Prune daemon worktrees' },
+        { commit: 'b2', id: 'r2-billing-timeout', status: 'executed', title: 'Fix billing timeout' },
+        { id: 'r2-deferred-cleanup', status: 'deferred', title: 'Deferred worktree cleanup' },
+      ],
+    },
+    {
+      at: '2026-12-09T10:00:00Z',
+      cuts: [
+        { commit: 'c1', id: 'r3-worktree-orphan', status: 'executed', title: 'Reap orphan worktrees' },
+        { commit: 'c2', id: 'r3-billing-idempotency', status: 'executed', title: 'Fix billing idempotency' },
+      ],
+    },
+  ];
+  const relapses = detectRetroRelapses(history);
+  const cleanup = relapses.find((r) => r.domain === 'cleanup-worktrees');
+  const billing = relapses.find((r) => r.domain === 'topic:billing');
+  assert.ok(cleanup, 'built-in domain spans >60d all-time history');
+  assert.equal(cleanup.cutCount, 3);
+  assert.equal(cleanup.runCount, 3);
+  assert.equal(cleanup.escalation, 'attack-the-premise');
+  assert.equal(cleanup.firstAt, '2026-10-01T10:00:00Z');
+  assert.ok(billing, 'generic topic fallback works for non-Plate domains');
+  assert.equal(billing.cutCount, 3);
+  assert.equal(billing.runCount, 3);
+
+  const nowMs = Date.parse('2026-12-09T12:00:00Z');
+  const sinceMs = nowMs - 7 * 86_400_000;
+  const lastRetroMs = Date.parse('2026-12-09T10:00:00Z');
+  const events = [
+    { at: '2026-11-20T09:00:00Z', kind: 'red', step: 'legacy-step', tip: 'old1' },
+    { at: '2026-11-21T09:00:00Z', kind: 'red', step: 'legacy-step', tip: 'old2' },
+    { at: '2026-12-09T08:00:00Z', kind: 'red', step: 'pre-cut-step', tip: 'pre1' },
+    { at: '2026-12-09T09:00:00Z', kind: 'passed', step: 'pre-cut-step', tip: 'pre2' },
+    { at: '2026-12-09T11:00:00Z', kind: 'red', step: 'post-cut-step', tip: 'post1' },
+  ];
+  const ci = collectLocalCiEvents('/unused', sinceMs, nowMs, events, lastRetroMs);
+  assert.equal(ci.counts.red, 2, '7d window excludes November events');
+  assert.equal(ci.sinceLastRetro?.counts?.red, 1, 'sinceLastRetro isolates post-cut red only');
+  assert.equal(ci.sinceLastRetro?.distinctRedTips, 1);
+  assert.equal(ci.sinceLastRetro?.since, '2026-12-09T10:00:00.000Z');
+  assert.equal(
+    ci.longWindow30d.topRedSteps.find((s) => s.step === 'legacy-step')?.reds,
+    2,
+    '30d horizon surfaces recurring reds older than 7d'
+  );
 });

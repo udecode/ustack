@@ -863,7 +863,50 @@ export function summarizeGitLog(rawLog, rawNumstat = '') {
   return { hotAreas, reverts, total, types };
 }
 
-function collectGitYield(repoRoot, days) {
+const CHURN_NOISE_RE =
+  /(?:^|\/)(?:__registry__|generated|public\/r|changelog|dist|build|\.next|node_modules)\/|(?:^|\/)docs\/plans\/|(?:pnpm-lock\.yaml|package-lock\.json|yarn\.lock)$/u;
+
+export function collectLongWindowChurn(repoRoot, days = 30) {
+  const counts = new Map();
+  const scanRepo = (gitArgs, prefix = '') => {
+    const res = runCmd(
+      'git',
+      [...gitArgs, 'log', `--since=${days} days ago`, '--no-merges', '--name-only', '--format='],
+      { cwd: repoRoot }
+    );
+    if (!res.ok || !res.stdout) return;
+    for (const raw of res.stdout.split('\n')) {
+      const file = raw.trim();
+      if (!file || CHURN_NOISE_RE.test(file)) continue;
+      const key = prefix ? `${prefix}${file}` : file;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  };
+  scanRepo([]);
+  const privDir = path.join(repoRoot, '.git-private');
+  if (existsSync(privDir)) {
+    scanRepo(['--git-dir', privDir], '[private] ');
+  }
+  const log = runCmd(
+    'git',
+    ['log', `--since=${days} days ago`, '--no-merges', '--format=%h %s'],
+    { cwd: repoRoot }
+  );
+  const summary = summarizeGitLog(log.stdout, '');
+  const topChurnFiles = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 15)
+    .map(([file, touches]) => ({ file, touches }));
+  return {
+    days,
+    reverts: summary.reverts,
+    topChurnFiles,
+    total: summary.total,
+    types: summary.types,
+  };
+}
+
+function collectGitYield(repoRoot, days, lastRetroMs = null) {
   const log = runCmd('git', ['log', `--since=${days} days ago`, '--no-merges', '--format=%h %s'], { cwd: repoRoot });
   const stat = runCmd('git', ['log', `--since=${days} days ago`, '--no-merges', '--numstat', '--format='], { cwd: repoRoot });
   const wt = runCmd('git', ['worktree', 'list', '--porcelain'], { cwd: repoRoot });
@@ -873,9 +916,27 @@ function collectGitYield(repoRoot, days) {
         return { missing: wtPath ? !existsSync(wtPath) : false, path: wtPath };
       })
     : [];
+  let sinceLastRetro = null;
+  if (Number.isFinite(lastRetroMs)) {
+    const sinceIso = new Date(lastRetroMs).toISOString();
+    const recentLog = runCmd(
+      'git',
+      ['log', `--since=${sinceIso}`, '--no-merges', '--format=%h %s'],
+      { cwd: repoRoot }
+    );
+    const recentSummary = summarizeGitLog(recentLog.stdout, '');
+    sinceLastRetro = {
+      reverts: recentSummary.reverts,
+      since: sinceIso,
+      total: recentSummary.total,
+      types: recentSummary.types,
+    };
+  }
   return {
     ...summarizeGitLog(log.stdout, stat.stdout),
+    longWindow30d: collectLongWindowChurn(repoRoot, Math.max(30, days)),
     missingWorktrees: worktrees.filter((w) => w.missing).map((w) => w.path),
+    ...(sinceLastRetro ? { sinceLastRetro } : {}),
     worktreeCount: worktrees.length,
   };
 }
@@ -1218,7 +1279,13 @@ export function computeOnNextRedWindow(events, sinceMs, nowMs = Date.now()) {
   };
 }
 
-function collectLocalCiEvents(commonDir, sinceMs, nowMs = Date.now(), preloadedRows = null) {
+export function collectLocalCiEvents(
+  commonDir,
+  sinceMs,
+  nowMs = Date.now(),
+  preloadedRows = null,
+  lastRetroMs = null
+) {
   const rows = preloadedRows ?? readLocalCiEventRows(commonDir);
   if (!rows) return null;
   const counts = {};
@@ -1252,13 +1319,58 @@ function collectLocalCiEvents(commonDir, sinceMs, nowMs = Date.now(), preloadedR
     if (ongoingRedMinutes > maxRedStretchMin) maxRedStretchMin = ongoingRedMinutes;
   }
   const onNext = computeOnNextRedWindow(rows, sinceMs, nowMs);
+  let sinceLastRetro = null;
+  if (Number.isFinite(lastRetroMs) && lastRetroMs > sinceMs && lastRetroMs < nowMs) {
+    const recentCounts = {};
+    const recentRedTips = new Set();
+    for (const r of rows) {
+      const ts = Date.parse(r.at ?? r.ts ?? '');
+      if (!Number.isFinite(ts) || ts < lastRetroMs || ts > nowMs) continue;
+      const kind = r.kind ?? r.event ?? r.type ?? 'unknown';
+      recentCounts[kind] = (recentCounts[kind] ?? 0) + 1;
+      if (kind === 'red') {
+        const tip = r.tip ?? r.sha ?? r.head ?? r.commit;
+        if (tip) recentRedTips.add(String(tip));
+      }
+    }
+    sinceLastRetro = {
+      counts: recentCounts,
+      distinctRedTips: recentRedTips.size,
+      since: new Date(lastRetroMs).toISOString(),
+      ...computeOnNextRedWindow(rows, lastRetroMs, nowMs),
+    };
+  }
+  const longWindowDays = Math.max(30, Math.round((nowMs - sinceMs) / 86_400_000));
+  const longSinceMs = nowMs - longWindowDays * 86_400_000;
+  const redStepsLong = new Map();
+  for (const r of rows) {
+    const ts = Date.parse(r.at ?? r.ts ?? '');
+    if (!Number.isFinite(ts) || ts < longSinceMs || ts > nowMs) continue;
+    const kind = r.kind ?? r.event ?? r.type ?? 'unknown';
+    if (kind !== 'red') continue;
+    const step = r.step ?? 'unknown';
+    const cur = redStepsLong.get(step) ?? { reds: 0, step, tips: new Set() };
+    cur.reds += 1;
+    const tip = r.tip ?? r.sha ?? r.head ?? r.commit;
+    if (tip) cur.tips.add(String(tip));
+    redStepsLong.set(step, cur);
+  }
+  const topRedSteps30d = [...redStepsLong.values()]
+    .sort((a, b) => b.reds - a.reds || b.tips.size - a.tips.size || a.step.localeCompare(b.step))
+    .slice(0, 10)
+    .map(({ reds, step, tips }) => ({ distinctTips: tips.size, reds, step }));
   return {
     counts,
     distinctRedTips: redTips.size,
+    longWindow30d: {
+      days: longWindowDays,
+      topRedSteps: topRedSteps30d,
+    },
     maxRedStretchMin,
     ongoingRedMinutes,
     redMinutes,
     redStretchesOver30m,
+    ...(sinceLastRetro ? { sinceLastRetro } : {}),
     ...onNext,
   };
 }
@@ -1341,7 +1453,7 @@ export function collectQueueAndThreads(
   commonDir,
   home,
   sinceMs,
-  { includeT3 = true } = {}
+  { includeT3 = true, lastRetroMs = null } = {}
 ) {
   const out = {};
   const warnings = [];
@@ -1448,7 +1560,7 @@ export function collectQueueAndThreads(
       stalledClaims: findStalledClaims(allThreads, dispatchClaims),
     };
   }
-  const localCiEvents = collectLocalCiEvents(commonDir, sinceMs, Date.now(), localCiRows);
+  const localCiEvents = collectLocalCiEvents(commonDir, sinceMs, Date.now(), localCiRows, lastRetroMs);
   if (localCiEvents) out.localCiEvents = localCiEvents;
   if (warnings.length > 0) out.warnings = warnings;
 
@@ -1699,19 +1811,16 @@ export function computeConvergenceOverrides(report, priorHistory = []) {
       }
     }
   }
-  const redPct = report.queue?.localCiEvents?.onNextRedPct;
-  if (typeof redPct === 'number' && redPct >= 25) {
+  const greenAgeHours = report.queue?.localCi?.greenAgeHours;
+  const greenBehindCommits = report.queue?.localCi?.greenBehindCommits;
+  if (
+    typeof greenAgeHours === 'number' &&
+    greenAgeHours >= 24 &&
+    (typeof greenBehindCommits !== 'number' || greenBehindCommits > 0)
+  ) {
     overrides.push({
-      detail: `onNextRedPct is ${redPct}% (>= 25% threshold)`,
-      id: 'high-on-next-red-pct',
-      severity: 'block',
-    });
-  }
-  const greenLag = report.queue?.localCi?.greenBehindCommits;
-  if (typeof greenLag === 'number' && greenLag >= 15) {
-    overrides.push({
-      detail: `Local CI green ref is ${greenLag} commits behind HEAD (>= 15 threshold)`,
-      id: 'green-ref-lag',
+      detail: `Local CI release green ref has not advanced for ${greenAgeHours}h (>= 24h stall threshold)`,
+      id: 'green-ref-stalled',
       severity: 'block',
     });
   }
@@ -1764,11 +1873,15 @@ export function collectRetro(
   }
 
   const sinceMs = Date.now() - days * 86_400_000;
-  const promptData = collectOwnerPrompts(mainRoot, { home, sinceMs });
-  const { automated: automatedPrompts, matchedFiles, ...ownerPrompts } = promptData;
-  const queue = includeExternal ? collectQueueAndThreads(mainRoot, resolved, commonDir, home, sinceMs) : {};
   const priorHistory = readRetroHistory(commonDir);
   const lastRetroMs = Date.parse(priorHistory.at(-1)?.at ?? '');
+  const promptData = collectOwnerPrompts(mainRoot, { home, sinceMs });
+  const { automated: automatedPrompts, matchedFiles, ...ownerPrompts } = promptData;
+  const queue = includeExternal
+    ? collectQueueAndThreads(mainRoot, resolved, commonDir, home, sinceMs, {
+        lastRetroMs: Number.isFinite(lastRetroMs) ? lastRetroMs : null,
+      })
+    : {};
   const codeHealth = collectCodeHealth(resolved, days);
   const { commits: outcomeCommits, greenCommits } = collectCommitOutcomes(
     resolved,
@@ -1803,7 +1916,11 @@ export function collectRetro(
     collectedAt: new Date().toISOString(),
     codeHealth,
     days,
-    git: collectGitYield(resolved, days),
+    git: collectGitYield(
+      resolved,
+      days,
+      Number.isFinite(lastRetroMs) ? lastRetroMs : null
+    ),
     impossible: collectImpossibleList(resolved),
     launchAgents: includeExternal ? collectLaunchAgents(mainRoot, home) : [],
     mainRoot,
