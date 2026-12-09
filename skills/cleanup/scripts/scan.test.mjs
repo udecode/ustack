@@ -1210,6 +1210,20 @@ test('filterActiveWorktreeCwds ignores detached ppid=1 turbo daemons and Next te
   );
   assert.equal(
     isDetachedWorktreeDaemon({
+      command: 'turbo run daemon --no-daemon',
+      ppid: 1,
+    }),
+    false
+  );
+  assert.equal(
+    isDetachedWorktreeDaemon({
+      command: 'turbo run daemon',
+      ppid: 1,
+    }),
+    false
+  );
+  assert.equal(
+    isDetachedWorktreeDaemon({
       command: 'turbo run dev --no-daemon',
       ppid: 1,
     }),

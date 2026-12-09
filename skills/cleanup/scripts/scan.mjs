@@ -181,14 +181,28 @@ function cwdProcesses() {
   }
 }
 
-const DETACHED_WORKTREE_DAEMON_RE =
-  /(?:(?:^|\/|\s)turbo(?:\.exe)?\s+(?:(?!\s--no-daemon(?:\s|$)).)*?\sdaemon(?:\s|$)|next\/dist\/telemetry\/detached-flush\.js)/u;
+const TURBO_BIN_RE = /(?:^|\/)turbo(?:\.exe)?$/u;
+const NEXT_DETACHED_FLUSH_RE = /next\/dist\/telemetry\/detached-flush\.js(?:\s|$)/u;
+
+function isTurboDaemonCommand(command) {
+  const tokens = command.trim().split(/\s+/u).filter(Boolean);
+  if (tokens.length < 2) return false;
+  let binIdx = 0;
+  if (/(?:^|\/)(?:env|node|bun)$/u.test(tokens[0])) binIdx = 1;
+  if (!tokens[binIdx] || !TURBO_BIN_RE.test(tokens[binIdx])) return false;
+  const rest = tokens.slice(binIdx + 1);
+  if (rest.includes('--no-daemon')) return false;
+  const firstPositional = rest.find((arg) => !arg.startsWith('-'));
+  return firstPositional === 'daemon';
+}
 
 export function isDetachedWorktreeDaemon(proc) {
+  if (Number(proc?.ppid) !== 1 || typeof proc?.command !== 'string') {
+    return false;
+  }
   return (
-    Number(proc?.ppid) === 1 &&
-    typeof proc?.command === 'string' &&
-    DETACHED_WORKTREE_DAEMON_RE.test(proc.command)
+    NEXT_DETACHED_FLUSH_RE.test(proc.command) ||
+    isTurboDaemonCommand(proc.command)
   );
 }
 
