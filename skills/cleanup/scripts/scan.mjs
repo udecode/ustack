@@ -181,8 +181,54 @@ function cwdProcesses() {
   }
 }
 
-export function processCwds() {
-  return cwdProcesses()?.map((each) => each.cwd) ?? null;
+const DETACHED_WORKTREE_DAEMON_RE =
+  /(?:(?:^|\/|\s)turbo(?:\.exe)?\s+(?:(?!\s--no-daemon(?:\s|$)).)*?\sdaemon(?:\s|$)|next\/dist\/telemetry\/detached-flush\.js)/u;
+
+export function isDetachedWorktreeDaemon(proc) {
+  return (
+    Number(proc?.ppid) === 1 &&
+    typeof proc?.command === 'string' &&
+    DETACHED_WORKTREE_DAEMON_RE.test(proc.command)
+  );
+}
+
+function processMetaByPid(pids) {
+  const unique = [...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0))];
+  const byPid = new Map();
+  if (unique.length === 0) return byPid;
+  const res = spawnSync('ps', ['-ww', '-o', 'pid=,ppid=,command=', '-p', unique.join(',')], {
+    encoding: 'utf8',
+    maxBuffer: 16 << 20,
+    timeout: 5000,
+  });
+  if (!res.stdout) return byPid;
+  for (const line of res.stdout.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/u);
+    if (!m) continue;
+    byPid.set(Number(m[1]), { command: m[3], pid: Number(m[1]), ppid: Number(m[2]) });
+  }
+  return byPid;
+}
+
+export function filterActiveWorktreeCwds(rows, worktrees, metaByPid = null) {
+  if (!rows) return null;
+  const wtPaths = worktrees.map((entry) => entry.path);
+  const candidatePids = [];
+  for (const row of rows) {
+    if (!row?.cwd || !row?.pid) continue;
+    const resolved = real(row.cwd);
+    if (wtPaths.some((wt) => within(resolved, wt))) candidatePids.push(row.pid);
+  }
+  const meta = metaByPid ?? processMetaByPid(candidatePids);
+  return rows
+    .filter((row) => !isDetachedWorktreeDaemon(meta.get(row.pid)))
+    .map((row) => row.cwd);
+}
+
+export function processCwds(worktrees = null) {
+  const rows = cwdProcesses();
+  if (!rows) return null;
+  return worktrees ? filterActiveWorktreeCwds(rows, worktrees) : rows.map((each) => each.cwd);
 }
 
 // lsof exits 1 with nothing on stderr when no process has any of the files open.
@@ -243,6 +289,15 @@ function cleanupVerdict(facts) {
       }
       if (!facts.t3?.matched) {
         return ['safe', 'no active thread or process and worktree is clean and landed'];
+      }
+      if (facts.t3?.ephemeral) {
+        if (facts.hoursQuiet < 1) {
+          return ['keep', 'delegated T3 worktree was active in the last hour'];
+        }
+        if (facts.hoursWritten < 1) {
+          return ['keep', 'a file it has not committed changed in the last hour'];
+        }
+        return ['safe', 'delegated T3 thread is settled and worktree is clean, landed, and quiet for an hour'];
       }
       if (facts.hoursQuiet < 24) {
         return ['keep', 'T3 thread is settled and active in the last day'];
@@ -694,11 +749,13 @@ function loadT3Threads(main) {
   return { ok: true, threads: merged };
 }
 
+const T3_EPHEMERAL_THREAD_RE = /^(?:thread:delegated-task:|thread:subagent:)/u;
+
 function t3StateFor(path, t3Threads) {
-  if (!t3Threads) return { archived: false, keep: null, lastActivityMs: 0, matched: false, settled: false };
-  if (!t3Threads.ok) return { archived: false, keep: t3Threads.reason, lastActivityMs: 0, matched: false, settled: false };
+  if (!t3Threads) return { archived: false, ephemeral: false, keep: null, lastActivityMs: 0, matched: false, settled: false };
+  if (!t3Threads.ok) return { archived: false, ephemeral: false, keep: t3Threads.reason, lastActivityMs: 0, matched: false, settled: false };
   const matches = t3Threads.threads.filter((thread) => thread?.worktreePath && within(real(thread.worktreePath), path));
-  if (matches.length === 0) return { archived: false, keep: null, lastActivityMs: 0, matched: false, settled: false };
+  if (matches.length === 0) return { archived: false, ephemeral: false, keep: null, lastActivityMs: 0, matched: false, settled: false };
   let lastActivityMs = 0;
   for (const thread of matches) {
     if (thread.deleted) continue;
@@ -713,12 +770,16 @@ function t3StateFor(path, t3Threads) {
       T3_ACTIVE_STATUSES.has(thread.status) ||
       thread.blockedOnThreadWait === true ||
       (Array.isArray(thread.pendingBackgroundTasks) && thread.pendingBackgroundTasks.length > 0);
-    if (live) return { archived: false, keep: `T3 thread "${title}" is ${thread.status ?? 'running'}`, lastActivityMs, matched: true, settled: false };
-    if (thread.pinned) return { archived: false, keep: `T3 thread "${title}" is pinned`, lastActivityMs, matched: true, settled: false };
-    if (!thread.settled && !thread.archived) return { archived: false, keep: `T3 thread "${title}" is unsettled`, lastActivityMs, matched: true, settled: false };
+    if (live) return { archived: false, ephemeral: false, keep: `T3 thread "${title}" is ${thread.status ?? 'running'}`, lastActivityMs, matched: true, settled: false };
+    if (thread.pinned) return { archived: false, ephemeral: false, keep: `T3 thread "${title}" is pinned`, lastActivityMs, matched: true, settled: false };
+    if (!thread.settled && !thread.archived) return { archived: false, ephemeral: false, keep: `T3 thread "${title}" is unsettled`, lastActivityMs, matched: true, settled: false };
   }
+  const activeMatches = matches.filter((thread) => !thread.deleted);
   return {
     archived: matches.every((thread) => Boolean(thread.archived || thread.deleted)),
+    ephemeral:
+      activeMatches.length > 0 &&
+      activeMatches.every((thread) => T3_EPHEMERAL_THREAD_RE.test(String(thread.threadId ?? ''))),
     keep: null,
     lastActivityMs,
     matched: true,
@@ -1366,7 +1427,7 @@ function contextFor(repo, main, sessions, now, { t3Threads: cachedT3, worktrees:
   const t3Root = t3WorktreesRoot();
   const hasT3 = worktrees.some((entry) => within(entry.path, t3Root));
   const t3Threads = cachedT3 !== undefined ? cachedT3 : hasT3 ? loadT3Threads(main) : null;
-  return { codex: codexCwds(now), cwds: processCwds(), here: [real(repo), real(process.cwd())], now, projects, sessions, t3Threads, worktrees };
+  return { codex: codexCwds(now), cwds: processCwds(worktrees), here: [real(repo), real(process.cwd())], now, projects, sessions, t3Threads, worktrees };
 }
 
 export function scan({ repo, sessions = [], sizes = true, now = Date.now(), worktreesOnly = false }) {
@@ -1495,7 +1556,7 @@ function removeFolder(main, item, { prune = true } = {}) {
   if (item.kind === 'worktree' && prune) git(main, ['worktree', 'prune']);
 }
 
-const usageNow = (main, entry, context) => usageVerdict(usageFacts(main, entry, { ...context, cwds: processCwds() }));
+const usageNow = (main, entry, context) => usageVerdict(usageFacts(main, entry, { ...context, cwds: processCwds(context.worktrees) }));
 
 function rejudgeWorktree(repo, main, sessions, path, cached, { cleanLandedOnly = false } = {}) {
   const context = contextFor(repo, main, sessions, Date.now(), cached);
@@ -1600,6 +1661,31 @@ export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = fals
         }
         if (entry && 'locked' in entry && AUTO_LOCK_RE.test(entry.locked ?? '')) {
           git(main, ['worktree', 'unlock', item.path]);
+        }
+        // Stop any detached orphan daemons (e.g. ppid=1 turbo daemon) holding
+        // cwd in this verified-safe worktree right before removal; if a real
+        // process appeared since rejudge, abort and keep the worktree.
+        const livePids = processesIn(item.path);
+        if (livePids === null) {
+          if (item.saved && existsSync(item.path)) {
+            rmSync(item.saved, { force: true, recursive: true });
+            item.saved = undefined;
+          }
+          Object.assign(item, { verdict: 'keep', reason: 'kept after saving: lsof could not list the processes working in it' });
+          continue;
+        }
+        if (livePids.length > 0) {
+          const meta = processMetaByPid(livePids);
+          const realPids = livePids.filter((pid) => !isDetachedWorktreeDaemon(meta.get(pid)));
+          if (realPids.length > 0) {
+            if (item.saved && existsSync(item.path)) {
+              rmSync(item.saved, { force: true, recursive: true });
+              item.saved = undefined;
+            }
+            Object.assign(item, { verdict: 'keep', reason: `kept after saving: ${realPids.length} running processes work in it` });
+            continue;
+          }
+          stopProcesses(livePids);
         }
       }
       removeFolder(main, item, { prune: false });

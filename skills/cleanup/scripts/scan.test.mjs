@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
-import { autoCleanup, brief, deleteSafe, drainCleanup, findCaches, findRunawayWorktreeProcesses, landed, parsePsElapsedSeconds, reapRunawayWorktreeProcesses, removeLanded, scan } from './scan.mjs';
+import { autoCleanup, brief, deleteSafe, drainCleanup, filterActiveWorktreeCwds, findCaches, findRunawayWorktreeProcesses, isDetachedWorktreeDaemon, landed, parsePsElapsedSeconds, reapRunawayWorktreeProcesses, removeLanded, scan } from './scan.mjs';
 
 Object.assign(process.env, { CODEX_HOME: mkdtempSync(join(tmpdir(), 'cleanup-codex-')), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 
@@ -1176,4 +1176,188 @@ test('parsePsElapsedSeconds and reapRunawayWorktreeProcesses target only >1h >=2
   } finally {
     rmSync(root, { force: true, recursive: true });
   }
+});
+
+test('filterActiveWorktreeCwds ignores detached ppid=1 turbo daemons and Next telemetry flushers while keeping live processes', () => {
+  assert.equal(
+    isDetachedWorktreeDaemon({
+      command: '/Users/zbeyens/.t3/worktrees/plate/wt-a/node_modules/.pnpm/turbo-darwin-arm64@2.6.1/node_modules/turbo-darwin-arm64/bin/turbo --skip-infer daemon',
+      ppid: 1,
+    }),
+    true
+  );
+  assert.equal(
+    isDetachedWorktreeDaemon({
+      command: '/usr/local/bin/node /repo/node_modules/next/dist/telemetry/detached-flush.js',
+      ppid: 1,
+    }),
+    true
+  );
+  // Non-orphaned (ppid !== 1) or active dev/agent processes must never be ignored.
+  assert.equal(
+    isDetachedWorktreeDaemon({
+      command: 'turbo --skip-infer daemon',
+      ppid: 4200,
+    }),
+    false
+  );
+  assert.equal(
+    isDetachedWorktreeDaemon({
+      command: 'node next dev',
+      ppid: 1,
+    }),
+    false
+  );
+  assert.equal(
+    isDetachedWorktreeDaemon({
+      command: 'turbo run dev --no-daemon',
+      ppid: 1,
+    }),
+    false
+  );
+  assert.equal(
+    isDetachedWorktreeDaemon({
+      command: 'turbo run build --filter=sync-daemon',
+      ppid: 1,
+    }),
+    false
+  );
+  assert.equal(isDetachedWorktreeDaemon(undefined), false);
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-daemon-filter-')));
+  try {
+    const wtA = join(root, 'wt-a');
+    const wtB = join(root, 'wt-b');
+    mkdirSync(wtA);
+    mkdirSync(wtB);
+    const rows = [
+      { cwd: wtA, pid: 101 },
+      { cwd: wtB, pid: 202 },
+      { cwd: wtB, pid: 303 },
+    ];
+    const meta = new Map([
+      [101, { command: `${wtA}/node_modules/.bin/turbo --skip-infer daemon`, pid: 101, ppid: 1 }],
+      [202, { command: 'node next dev', pid: 202, ppid: 1 }],
+      // pid 303 missing from ps output -> fail closed and keep as active.
+    ]);
+    const active = filterActiveWorktreeCwds(rows, [{ path: wtA }, { path: wtB }], meta);
+    assert.deepEqual(active, [wtB, wtB]);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('scan drains clean+landed settled delegated-task/subagent T3 worktrees after 1h quiet while keeping fresh, dirty, unmerged, and top-level <24h worktrees', () => {
+  const f = fixture();
+  const remote = join(f.root, 'remote.git');
+  git(f.root, 'init', '-q', '--bare', '-b', 'next', remote);
+  git(f.main, 'remote', 'add', 'origin', remote);
+  git(f.main, 'push', '-q', 'origin', 'next');
+  git(f.main, 'remote', 'set-head', 'origin', 'next');
+
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-delegated-ttl-')));
+  const wtRoot = join(home, '.t3', 'worktrees', 'repo');
+  mkdirSync(wtRoot, { recursive: true });
+  const delegatedQuiet = join(wtRoot, 't3-delegated-quiet');
+  const delegatedFresh = join(wtRoot, 't3-delegated-fresh');
+  const delegatedDirty = join(wtRoot, 't3-delegated-dirty');
+  const delegatedUnmerged = join(wtRoot, 't3-delegated-unmerged');
+  const topLevelSettled = join(wtRoot, 't3-top-level-settled');
+
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/delegated-quiet', delegatedQuiet);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/delegated-fresh', delegatedFresh);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/delegated-dirty', delegatedDirty);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/delegated-unmerged', delegatedUnmerged);
+  git(f.main, 'worktree', 'add', '-q', '-b', 't3/top-level-settled', topLevelSettled);
+
+  for (const p of [delegatedQuiet, delegatedDirty, delegatedUnmerged, topLevelSettled]) {
+    quietGit(p, 0.2); // ~4.8h old (>1h, <24h)
+  }
+  writeFileSync(join(delegatedDirty, 'a.txt'), 'dirty edit\n');
+  writeFileSync(join(delegatedUnmerged, 'extra.txt'), 'ahead\n');
+  git(delegatedUnmerged, 'add', 'extra.txt');
+  git(delegatedUnmerged, 'commit', '-q', '-m', 'unmerged');
+  quietGit(delegatedUnmerged, 0.2);
+
+  const now = Date.now();
+  const twoHoursAgo = new Date(now - 2 * 3_600_000).toISOString();
+  const tenMinsAgo = new Date(now - 10 * 60_000).toISOString();
+
+  const threads = [
+    {
+      archived: false,
+      pinned: false,
+      settled: true,
+      settledAt: twoHoursAgo,
+      status: 'completed',
+      threadId: 'thread:delegated-task:command%3Amcp%3Aparent%3Adelegate-task%3Aworker-1',
+      title: 'Delegated quiet',
+      updatedAt: twoHoursAgo,
+      worktreePath: delegatedQuiet,
+    },
+    {
+      archived: false,
+      pinned: false,
+      settled: true,
+      settledAt: tenMinsAgo,
+      status: 'completed',
+      threadId: 'thread:subagent:abc123',
+      title: 'Delegated fresh',
+      updatedAt: tenMinsAgo,
+      worktreePath: delegatedFresh,
+    },
+    {
+      archived: false,
+      pinned: false,
+      settled: true,
+      settledAt: twoHoursAgo,
+      status: 'completed',
+      threadId: 'thread:delegated-task:command%3Amcp%3Aparent%3Adelegate-task%3Aworker-dirty',
+      title: 'Delegated dirty',
+      updatedAt: twoHoursAgo,
+      worktreePath: delegatedDirty,
+    },
+    {
+      archived: false,
+      pinned: false,
+      settled: true,
+      settledAt: twoHoursAgo,
+      status: 'completed',
+      threadId: 'thread:delegated-task:command%3Amcp%3Aparent%3Adelegate-task%3Aworker-ahead',
+      title: 'Delegated unmerged',
+      updatedAt: twoHoursAgo,
+      worktreePath: delegatedUnmerged,
+    },
+    {
+      archived: false,
+      pinned: false,
+      settled: true,
+      settledAt: twoHoursAgo,
+      status: 'completed',
+      threadId: 'mcp:top-level-thread-1',
+      title: 'Top level settled 2h ago',
+      updatedAt: twoHoursAgo,
+      worktreePath: topLevelSettled,
+    },
+  ];
+  const elsewhere = realpathSync(mkdtempSync(join(f.root, 'tmp-')));
+  const env = { ...process.env, CLEANUP_T3_THREADS_JSON: JSON.stringify(threads), HOME: home, TMPDIR: elsewhere };
+
+  const scanRun = spawnSync(process.execPath, [SCAN, '--repo', f.main, '--no-sizes', '--json'], { encoding: 'utf8', env });
+  assert.equal(scanRun.status, 0, scanRun.stderr);
+  const byPath = Object.fromEntries(JSON.parse(scanRun.stdout).items.map((item) => [item.path, item]));
+
+  assert.equal(byPath[delegatedQuiet]?.verdict, 'safe');
+  assert.equal(byPath[delegatedQuiet]?.cleanLanded, true);
+  assert.equal(byPath[delegatedFresh]?.verdict, 'keep');
+  assert.equal(byPath[delegatedDirty]?.verdict, 'keep');
+  assert.equal(byPath[delegatedUnmerged]?.verdict, 'keep');
+  assert.equal(byPath[topLevelSettled]?.verdict, 'keep');
+
+  const drainRun = spawnSync(process.execPath, [SCAN, '--repo', f.main, '--delete', '--clean-landed-only', '--json'], { encoding: 'utf8', env });
+  assert.equal(drainRun.status, 0, drainRun.stderr);
+  const drained = JSON.parse(drainRun.stdout).removed.map((item) => item.path);
+  assert.deepEqual(drained, [delegatedQuiet]);
+  assert.ok(!existsSync(delegatedQuiet));
+  assert.ok(existsSync(delegatedFresh) && existsSync(delegatedDirty) && existsSync(delegatedUnmerged) && existsSync(topLevelSettled));
 });
