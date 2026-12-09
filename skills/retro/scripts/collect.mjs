@@ -30,7 +30,7 @@ const CMD_TIMEOUT_MS = 20_000;
 const AUTO_PROMPT_RE =
   /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|research|review|design|test|general) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Note:\s+Stop on this thread\b|Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
 const TRIVIAL_REPLY_RE =
-  /^(?:go|ok|y|yes|no|n|sure|continue|proceed|done|thanks|thx|ok go|go all|yes go|looks good|lgtm|(?:ok\s+)?[/$]retro(?:\s+\S+)?)[.!?]*$/iu;
+  /^(?:go|ok|y|yes|no|n|sure|continue|proceed|done|thanks|thx|ok go|go all|yes go|looks good|lgtm|(?:ok\s+)?[/$]?retro(?:\s+\S+)?)[.!?]*$/iu;
 const CORRECTION_RE =
   /\b(?:again|wrong|broken|stuck|miss(?:ed)?|fix|ouch|wtf|is that true|did you test|not working|not catching|not shared|fail(?:ed|ing)?|timeout|stale|duplicate|too slow|bloat|repeat(?:ed)?|never|still\s+(?:broken|failing|red|stuck|orange|missing|here|there|not|slow|shows?|happening|don'?t|dont)|why\s+(?:did|is|was|are|still|not|didn'?t|wasn'?t|isn'?t|can'?t\s+you)|stop\s+(?:using|doing|running|spawning|sending|creating|looping|retrying|editing|touching)|don'?t\s+(?!know\b|mind\b|we\b|need\s+to\b))\b/iu;
 const ASSISTANT_HANDOFF_RE =
@@ -734,19 +734,67 @@ export function collectCheckTimings(
   };
 }
 
-function collectLocalCiEvents(commonDir, sinceMs) {
+const LOCAL_CI_RUN_KINDS = new Set(['flake', 'green', 'passed', 'red']);
+const isDeployStep = (step) => typeof step === 'string' && step.startsWith('deploy-');
+const isPerfStep = (step) => step === 'cross-editor-perf-gate';
+
+export function deriveActiveLocalCiReds(state, events, isAncestor = () => false) {
+  const active = new Map();
+  for (const event of events) {
+    if (!event || event.dry || event.offNext || !LOCAL_CI_RUN_KINDS.has(event.kind)) continue;
+    if (event.kind === 'green') {
+      for (const step of [...active.keys()]) {
+        if (!isDeployStep(step) && !isPerfStep(step)) active.delete(step);
+      }
+    } else if (event.kind === 'passed') {
+      if (event.step) active.delete(event.step);
+    } else if (event.kind === 'red' || event.kind === 'flake') {
+      if (event.step) active.set(event.step, event);
+    }
+  }
+  const passed = state?.passed ?? {};
+  for (const [step, event] of [...active]) {
+    const passedTip = passed[step];
+    if (passedTip && event.tip && passedTip !== event.tip && isAncestor(event.tip, passedTip)) {
+      active.delete(step);
+    }
+  }
+  return [...active.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([step, event]) => ({
+      kind: event.kind,
+      since: event.redSince ?? event.at ?? null,
+      step,
+      tip: event.tip ? String(event.tip).slice(0, 10) : null,
+    }));
+}
+
+function readLocalCiEventRows(commonDir) {
   const file = path.join(commonDir, 'plate-local-ci/events.jsonl');
   if (!existsSync(file)) return null;
+  const rows = [];
+  for (const line of readTailUtf8(file).split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object') rows.push(parsed);
+    } catch {
+      // Ignore malformed lines.
+    }
+  }
+  return rows;
+}
+
+function collectLocalCiEvents(commonDir, sinceMs, nowMs = Date.now(), preloadedRows = null) {
+  const rows = preloadedRows ?? readLocalCiEventRows(commonDir);
+  if (!rows) return null;
   const counts = {};
   const redTips = new Set();
   let redStart = null;
   let redMinutes = 0;
   let redStretchesOver30m = 0;
   let maxRedStretchMin = 0;
-  for (const line of readTailUtf8(file).split('\n')) {
-    if (!line.trim()) continue;
-    let r;
-    try { r = JSON.parse(line); } catch { continue; }
+  for (const r of rows) {
     const ts = Date.parse(r.at ?? r.ts ?? '');
     if (!Number.isFinite(ts) || ts < sinceMs) continue;
     const kind = r.kind ?? r.event ?? r.type ?? 'unknown';
@@ -763,7 +811,14 @@ function collectLocalCiEvents(commonDir, sinceMs) {
       redStart = null;
     }
   }
-  return { counts, distinctRedTips: redTips.size, maxRedStretchMin, redMinutes, redStretchesOver30m };
+  let ongoingRedMinutes = 0;
+  if (redStart !== null && nowMs > redStart) {
+    ongoingRedMinutes = Math.round((nowMs - redStart) / 60_000);
+    redMinutes += ongoingRedMinutes;
+    if (ongoingRedMinutes >= 30) redStretchesOver30m += 1;
+    if (ongoingRedMinutes > maxRedStretchMin) maxRedStretchMin = ongoingRedMinutes;
+  }
+  return { counts, distinctRedTips: redTips.size, maxRedStretchMin, ongoingRedMinutes, redMinutes, redStretchesOver30m };
 }
 
 function summarizeAutomatedThreads(threads, sinceMs) {
@@ -838,11 +893,22 @@ export function findStalledClaims(threads, claims, nowMs = Date.now(), threshold
   return stalled.sort((a, b) => b.silentMinutes - a.silentMinutes);
 }
 
-function collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) {
+export function collectQueueAndThreads(
+  mainRoot,
+  targetRoot,
+  commonDir,
+  home,
+  sinceMs,
+  { includeT3 = true } = {}
+) {
   const out = {};
-  const dispatchScript = path.join(mainRoot, 'tooling/scripts/dispatch.mjs');
-  if (existsSync(dispatchScript)) {
-    const res = runCmd(process.execPath, [dispatchScript, '--queue', '--json'], { cwd: mainRoot, timeout: 60_000 });
+  const warnings = [];
+  const targetDispatch = path.join(targetRoot, 'tooling/scripts/dispatch.mjs');
+  const mainDispatch = path.join(mainRoot, 'tooling/scripts/dispatch.mjs');
+  const dispatchRoot = existsSync(targetDispatch) ? targetRoot : existsSync(mainDispatch) ? mainRoot : null;
+  const dispatchScript = dispatchRoot ? path.join(dispatchRoot, 'tooling/scripts/dispatch.mjs') : null;
+  if (dispatchScript) {
+    const res = runCmd(process.execPath, [dispatchScript, '--queue', '--json'], { cwd: dispatchRoot, timeout: 60_000 });
     const p = res.ok ? parseJsonSafe(res.stdout) : null;
     out.dispatch = p
       ? {
@@ -855,21 +921,63 @@ function collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) {
           queueCount: p.queue?.length ?? 0,
           queueHead: (p.queue ?? []).slice(0, 10),
           reason: p.reason,
+          sourceRoot: dispatchRoot,
         }
-      : { error: res.stderr || res.stdout || 'dispatch --queue failed' };
+      : { error: res.stderr || res.stdout || 'dispatch --queue failed', sourceRoot: dispatchRoot };
   }
 
+  const privDir = path.join(mainRoot, '.git-private');
+  if (existsSync(privDir)) {
+    const privBehindRes = runCmd('git', ['--no-optional-locks', '--git-dir', privDir, 'rev-list', '--count', 'HEAD..origin/next'], { cwd: mainRoot });
+    if (privBehindRes.ok && /^\d+$/u.test(privBehindRes.stdout)) {
+      const behind = Number(privBehindRes.stdout);
+      out.mainPrivateBehind = behind;
+      if (behind > 0) {
+        warnings.push(`main checkout .git-private HEAD is ${behind} commits behind origin/next`);
+      }
+    }
+  }
+
+  const localCiRows = readLocalCiEventRows(commonDir);
   const localCiState = readJsonSafe(path.join(commonDir, 'plate-local-ci/state.json'));
   if (localCiState) {
+    const ancestorCache = new Map();
+    const isAncestor = (ancestor, descendant) => {
+      if (ancestor === descendant) return true;
+      const key = `${ancestor}:${descendant}`;
+      if (ancestorCache.has(key)) return ancestorCache.get(key);
+      const ok = runCmd('git', ['--no-optional-locks', 'merge-base', '--is-ancestor', ancestor, descendant], { cwd: mainRoot }).ok;
+      ancestorCache.set(key, ok);
+      return ok;
+    };
+    const activeReds = localCiRows ? deriveActiveLocalCiReds(localCiState, localCiRows, isAncestor) : [];
+    let greenBehindCommits = null;
+    let greenAgeHours = null;
+    if (localCiState.green) {
+      const tipRef = runCmd('git', ['--no-optional-locks', 'rev-parse', '--verify', '--quiet', 'origin/next'], { cwd: mainRoot }).ok
+        ? 'origin/next'
+        : 'HEAD';
+      const behindRes = runCmd('git', ['--no-optional-locks', 'rev-list', '--count', `${localCiState.green}..${tipRef}`], { cwd: mainRoot });
+      if (behindRes.ok && /^\d+$/u.test(behindRes.stdout)) {
+        greenBehindCommits = Number(behindRes.stdout);
+      }
+      const tsRes = runCmd('git', ['--no-optional-locks', 'show', '-s', '--format=%ct', localCiState.green], { cwd: mainRoot });
+      if (tsRes.ok && /^\d+$/u.test(tsRes.stdout)) {
+        greenAgeHours = Math.round(((Date.now() - Number(tsRes.stdout) * 1000) / 3_600_000) * 10) / 10;
+      }
+    }
     out.localCi = {
       green: localCiState.green?.slice(0, 10) ?? null,
-      red: Object.entries(localCiState.red ?? {}).filter(([, v]) => Boolean(v)).map(([k]) => k),
+      greenAgeHours,
+      greenBehindCommits,
+      red: activeReds.map((entry) => entry.step),
+      redDetails: activeReds,
       tip: localCiState.tip?.slice(0, 10) ?? null,
     };
   }
 
-  const t3Res = runCmd('t3', ['thread', 'list', '--project', mainRoot, '--json']);
-  const t3Parsed = t3Res.ok ? parseJsonSafe(t3Res.stdout) : null;
+  const t3Res = includeT3 ? runCmd('t3', ['thread', 'list', '--project', mainRoot, '--json']) : null;
+  const t3Parsed = t3Res?.ok ? parseJsonSafe(t3Res.stdout) : null;
   if (t3Parsed) {
     const allThreads = Array.isArray(t3Parsed) ? t3Parsed : (t3Parsed.threads ?? []);
     const dispatchClaims = readJsonSafe(path.join(commonDir, 'plate-local-ci/dispatch-claims.json')) ?? {};
@@ -896,8 +1004,9 @@ function collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) {
       stalledClaims: findStalledClaims(allThreads, dispatchClaims),
     };
   }
-  const localCiEvents = collectLocalCiEvents(commonDir, sinceMs);
+  const localCiEvents = collectLocalCiEvents(commonDir, sinceMs, Date.now(), localCiRows);
   if (localCiEvents) out.localCiEvents = localCiEvents;
+  if (warnings.length > 0) out.warnings = warnings;
 
   const aswapBin = path.join(home, '.local/bin/aswap');
   const aswapRes = existsSync(aswapBin) ? runCmd(aswapBin, ['--status', '--json']) : null;
@@ -1035,6 +1144,7 @@ export function collectCodeHealth(targetRoot, days) {
       if (parsed?.signals) {
         return {
           demos: { totalDemos: parsed.demos?.totalDemos ?? 0 },
+          deployLag: parsed.deployLag ?? null,
           directoryBursts: parsed.directoryBursts
             ? {
                 bursts: Array.isArray(parsed.directoryBursts.bursts)
@@ -1117,7 +1227,7 @@ export function collectRetro(
   const sinceMs = Date.now() - days * 86_400_000;
   const promptData = collectOwnerPrompts(mainRoot, { home, sinceMs });
   const { automated: automatedPrompts, ...ownerPrompts } = promptData;
-  const queue = includeExternal ? collectQueueAndThreads(mainRoot, commonDir, home, sinceMs) : {};
+  const queue = includeExternal ? collectQueueAndThreads(mainRoot, resolved, commonDir, home, sinceMs) : {};
   const priorHistory = readRetroHistory(commonDir);
   const lastRetroMs = Date.parse(priorHistory.at(-1)?.at ?? '');
   const report = {

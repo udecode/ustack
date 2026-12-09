@@ -12,7 +12,9 @@ import {
   collectCheckTimings,
   collectCodeHealth,
   collectOwnerPrompts,
+  collectQueueAndThreads,
   collectRetro,
+  deriveActiveLocalCiReds,
   extractPromptsFromJsonl,
   findStalledClaims,
   summarizeAutomatedPrompts,
@@ -725,4 +727,113 @@ test('collectCodeHealth preserves directoryBursts, unsafeInternalsProbes, and gi
   assert.equal(out.directoryBursts?.bursts.length, 1);
   assert.equal(out.unsafeInternalsProbes?.length, 1);
   assert.equal(out.gitState?.privateWorktreeOrphans, 3);
+});
+
+test('deriveActiveLocalCiReds mirrors local-ci active red tracking and bare retro replies classify as approval', () => {
+  assert.equal(classifyPrompt('Retro again'), 'approval');
+  assert.equal(classifyPrompt('retro'), 'approval');
+  assert.equal(classifyPrompt('ok retro'), 'approval');
+
+  const events = [
+    { at: '2026-12-08T10:00:00Z', kind: 'red', step: 'entrypoint-graph', tip: 'aaa1111111' },
+    { at: '2026-12-08T10:05:00Z', kind: 'red', step: 'deploy-space', tip: 'aaa1111111' },
+    { at: '2026-12-08T10:10:00Z', kind: 'red', step: 'cli-test', tip: 'aaa1111111' },
+    { at: '2026-12-08T10:15:00Z', kind: 'passed', step: 'cli-test', tip: 'bbb2222222' },
+    { at: '2026-12-08T10:20:00Z', dry: true, kind: 'red', step: 'ignored-dry', tip: 'bbb2222222' },
+    { at: '2026-12-08T10:25:00Z', kind: 'red', step: 'already-fixed', tip: 'aaa1111111' },
+  ];
+  const active = deriveActiveLocalCiReds(
+    { passed: { 'already-fixed': 'ccc3333333' } },
+    events,
+    (anc, desc) => anc === 'aaa1111111' && desc === 'ccc3333333'
+  );
+  assert.deepEqual(
+    active.map((r) => r.step),
+    ['deploy-space', 'entrypoint-graph']
+  );
+
+  const afterGreen = deriveActiveLocalCiReds(
+    {},
+    [...events, { at: '2026-12-08T10:30:00Z', kind: 'green', tip: 'ddd4444444' }],
+    () => false
+  );
+  assert.deepEqual(
+    afterGreen.map((r) => r.step),
+    ['deploy-space'],
+    'green clears routine steps but keeps deploy red until deploy passed'
+  );
+});
+
+test('collectRetro derives localCi reds, greenBehindCommits, targetRoot dispatch, and mainPrivateBehind warning', (t) => {
+  const base = mkdtempSync(path.join(tmpdir(), 'retro-localci-'));
+  t.after(() => rmSync(base, { force: true, recursive: true }));
+  const mainRepo = path.join(base, 'main');
+  const wtRepo = path.join(base, 'wt');
+  const privRemote = path.join(base, 'priv.git');
+  mkdirSync(mainRepo, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'next'], { cwd: mainRepo });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: mainRepo });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: mainRepo });
+  writeFileSync(path.join(mainRepo, 'README.md'), 'v1\n');
+  mkdirSync(path.join(mainRepo, 'tooling/scripts'), { recursive: true });
+  writeFileSync(
+    path.join(mainRepo, 'tooling/scripts/dispatch.mjs'),
+    `console.log(JSON.stringify({ queue: [{ id: 'stale-main' }] }));\n`
+  );
+  execFileSync('git', ['add', '.'], { cwd: mainRepo });
+  execFileSync('git', ['commit', '-q', '-m', 'c1'], { cwd: mainRepo });
+  const c1 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: mainRepo, encoding: 'utf-8' }).trim();
+
+  writeFileSync(path.join(mainRepo, 'README.md'), 'v2\n');
+  execFileSync('git', ['add', 'README.md'], { cwd: mainRepo });
+  execFileSync('git', ['commit', '-q', '-m', 'c2'], { cwd: mainRepo });
+  const c2 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: mainRepo, encoding: 'utf-8' }).trim();
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/next', c2], { cwd: mainRepo });
+
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'feat/wt', wtRepo], { cwd: mainRepo });
+  writeFileSync(
+    path.join(wtRepo, 'tooling/scripts/dispatch.mjs'),
+    `console.log(JSON.stringify({ queue: [{ id: 'fresh-wt-1' }, { id: 'fresh-wt-2' }] }));\n`
+  );
+
+  // Set up stale .git-private in mainRepo (HEAD 1 commit behind origin/next).
+  const privGit = path.join(mainRepo, '.git-private');
+  execFileSync('git', ['init', '-q', '--bare', privRemote]);
+  execFileSync('git', ['init', '-q', '--separate-git-dir', privGit, path.join(base, 'priv-work')]);
+  const privWork = path.join(base, 'priv-work');
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: privWork });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: privWork });
+  execFileSync('git', ['checkout', '-q', '-b', 'next'], { cwd: privWork });
+  writeFileSync(path.join(privWork, 'p.txt'), '1\n');
+  execFileSync('git', ['add', 'p.txt'], { cwd: privWork });
+  execFileSync('git', ['commit', '-q', '-m', 'p1'], { cwd: privWork });
+  const p1 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: privWork, encoding: 'utf-8' }).trim();
+  writeFileSync(path.join(privWork, 'p.txt'), '2\n');
+  execFileSync('git', ['add', 'p.txt'], { cwd: privWork });
+  execFileSync('git', ['commit', '-q', '-m', 'p2'], { cwd: privWork });
+  const p2 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: privWork, encoding: 'utf-8' }).trim();
+  execFileSync('git', ['--git-dir', privGit, 'update-ref', 'refs/remotes/origin/next', p2]);
+  execFileSync('git', ['--git-dir', privGit, 'update-ref', 'refs/heads/next', p1]);
+
+  const ciDir = path.join(mainRepo, '.git/plate-local-ci');
+  mkdirSync(ciDir, { recursive: true });
+  writeFileSync(path.join(ciDir, 'state.json'), JSON.stringify({ green: c1, passed: {}, tip: c2 }));
+  writeFileSync(
+    path.join(ciDir, 'events.jsonl'),
+    JSON.stringify({ at: new Date().toISOString(), kind: 'red', step: 'entrypoint-graph', tip: c2 }) + '\n'
+  );
+
+  const queue = collectQueueAndThreads(
+    mainRepo,
+    wtRepo,
+    path.join(mainRepo, '.git'),
+    path.join(base, 'home'),
+    Date.now() - 7 * 86_400_000,
+    { includeT3: false }
+  );
+  assert.equal(queue.dispatch.queueCount, 2, 'prefers targetRoot dispatch over stale mainRoot copy');
+  assert.deepEqual(queue.localCi.red, ['entrypoint-graph']);
+  assert.equal(queue.localCi.greenBehindCommits, 1);
+  assert.equal(queue.mainPrivateBehind, 1);
+  assert.ok(queue.warnings.some((w) => w.includes('1 commits behind')));
 });
