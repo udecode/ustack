@@ -33,12 +33,14 @@ const SKIP_DIRS = new Set([
   'node_modules',
   'out',
   'packages',
+  'plate-verify',
   'playwright-report',
   'public',
   'registry',
   'scripts',
   'static',
   'templates',
+  'test',
   'test-results',
   'tests',
   'tooling',
@@ -47,6 +49,11 @@ const SKIP_DIRS = new Set([
 const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?)$/u;
 const TEST_OR_DTS_RE = /(?:\.(?:test|spec)\.[^.]+|\.d\.[cm]?ts)$/u;
 const NEXT_CONFIG_RE = /^next\.config\.(?:ts|mjs|js)$/u;
+const NON_RUNTIME_CONFIG_RE =
+  /^(?:oxfmt|oxlint|postcss|playwright(?:\.[^.]+)?|source)\.config\.[cm]?[jt]s$/u;
+// Gitignored copies materialized on demand by private-apps/*/tooling/sync-plate.mjs.
+const MATERIALIZED_PRIVATE_APP_RE =
+  /^private-apps\/[^/]+\/src\/(?:server\/plate-security\/security-kernel(?:\/|$)|lib\/doc-share\/(?:doc-share-store\.ts|doc-share-worker\.ts|README\.md)$)/u;
 const AI_GUARD_NAMES = new Set([
   'ai-models.ts',
   'ai-route-guard.ts',
@@ -233,6 +240,8 @@ function collectFiles(root) {
     for (const entry of entries) {
       const name = entry.name;
       const full = path.join(dir, name);
+      const rel = toPosix(path.relative(root, full));
+      if (MATERIALIZED_PRIVATE_APP_RE.test(rel)) continue;
       if (entry.isDirectory()) {
         if (
           SKIP_DIRS.has(name) ||
@@ -246,14 +255,17 @@ function collectFiles(root) {
         continue;
       }
       if (!entry.isFile()) continue;
-      const rel = toPosix(path.relative(root, full));
       if (name === 'wrangler.jsonc' || name === 'wrangler.json') {
         wranglerFiles.push(rel);
       } else if (name === 'vercel.json') {
         vercelFiles.push(rel);
       } else if (NEXT_CONFIG_RE.test(name)) {
         nextConfigFiles.push(rel);
-      } else if (CODE_FILE_RE.test(name) && !TEST_OR_DTS_RE.test(name)) {
+      } else if (
+        CODE_FILE_RE.test(name) &&
+        !TEST_OR_DTS_RE.test(name) &&
+        !NON_RUNTIME_CONFIG_RE.test(name)
+      ) {
         codeFiles.push(rel);
         if (AI_GUARD_NAMES.has(name)) aiGuardFiles.push(rel);
       }
@@ -594,6 +606,7 @@ function checkCodeFiles(root, codeFiles, aiGuardFiles, addFinding) {
     const hasCfIp = /cf-connecting-ip/iu.test(raw);
     const hasPuppeteer = raw.includes('puppeteer.launch(');
     const hasTimingSafe = raw.includes('timingSafeEqual(');
+    const hasRecursiveCte = /\bwith\s+recursive\b/iu.test(raw);
     const isServerAiFile = /(?:^|\/)server\/ai\.ts$/u.test(rel);
     const isServerFilesFile = /(?:^|\/)server\/files\.ts$/u.test(rel);
     if (
@@ -602,6 +615,7 @@ function checkCodeFiles(root, codeFiles, aiGuardFiles, addFinding) {
       !hasCfIp &&
       !hasPuppeteer &&
       !hasTimingSafe &&
+      !hasRecursiveCte &&
       !isServerAiFile &&
       !isServerFilesFile
     ) {
@@ -769,6 +783,29 @@ function checkCodeFiles(root, codeFiles, aiGuardFiles, addFinding) {
             rel,
             'File calling page.pdf() must bound rendering with a timeout (Promise.race / TIMEOUT)'
           );
+        }
+      }
+    }
+
+    // 28. sqlite-distinct-cte-join-scan
+    if (hasRecursiveCte) {
+      const sqlBlocks = stripped.match(/sql`[\s\S]*?`/gu) ?? [stripped];
+      for (const block of sqlBlocks) {
+        if (!/\bwith\s+recursive\b/iu.test(block)) continue;
+        const hasUnsafeCteJoin =
+          /\bfrom\s+(?:chain|\(\s*select\s+distinct\b[^)]*\bfrom\s+chain\b[^)]*\))(?:\s+as\s+[a-z_][a-z0-9_]*)?\s+(?:(?:inner|left(?:\s+outer)?)\s+)?join\s+"Document"/iu.test(
+            block
+          ) ||
+          /\bfrom\s+"Document"(?:\s+as\s+[a-z_][a-z0-9_]*)?\s+(?:(?:inner|left(?:\s+outer)?)\s+)?join\s+chain\b/iu.test(
+            block
+          );
+        if (hasUnsafeCteJoin) {
+          addFinding(
+            'sqlite-distinct-cte-join-scan',
+            rel,
+            'SQLite recursive CTE joining "Document" without CROSS JOIN lets the planner flip "Document" to the outer loop and full-scan all tenants; drive from the CTE/deduped subquery with CROSS JOIN "Document"'
+          );
+          break;
         }
       }
     }
@@ -1057,6 +1094,165 @@ function checkRepoSpecificGuards(root, addFinding) {
         'stripe-billing-guards',
         apiIndexRel,
         'Org seat invitations must reserve seats atomically via reserveOrgLicenseSeat before calling inviteGitHubMember'
+      );
+    }
+  }
+
+  // 29. space-search-access-guards (doc-share search sync, live collaborator check, AI ancestor gate)
+  const spaceDocShareRel = 'private-apps/space/src/server/doc-share.ts';
+  const spaceDocShareFull = path.join(root, spaceDocShareRel);
+  if (existsSync(spaceDocShareFull)) {
+    const text = stripCodeComments(readFileSync(spaceDocShareFull, 'utf-8'));
+    const mirrorIdx = text.indexOf('const mirrorMemberToCollaboratorTable');
+    if (mirrorIdx !== -1) {
+      const mirrorSlice = text.slice(mirrorIdx, mirrorIdx + 1800);
+      const deletesWithSwallow =
+        /\.delete\s*\(\s*documentCollaborator\s*\)[\s\S]{0,300}?\.catch\s*\(/u.test(
+          mirrorSlice
+        );
+      if (!/\bsyncWorkspaceQueryDocs\s*\(/u.test(mirrorSlice) || deletesWithSwallow) {
+        addFinding(
+          'space-search-access-guards',
+          spaceDocShareRel,
+          'mirrorMemberToCollaboratorTable must call syncWorkspaceQueryDocs([docId]) and must not swallow delete(documentCollaborator) failures'
+        );
+      }
+    }
+  }
+
+  const spaceQueryRel = 'private-apps/space/src/server/workspace-query.ts';
+  const spaceQueryFull = path.join(root, spaceQueryRel);
+  if (existsSync(spaceQueryFull)) {
+    const text = stripCodeComments(readFileSync(spaceQueryFull, 'utf-8'));
+    if (/\bsearchWorkspaceDocuments\b/u.test(text)) {
+      const hydrationIdx = text.indexOf('const loadLiveSearchHydration');
+      const hydrationSlice =
+        hydrationIdx === -1 ? '' : text.slice(hydrationIdx, hydrationIdx + 3600);
+      const hasCorrelatedLiveCheck =
+        /\bnot\s+d\."isArchived"/iu.test(hydrationSlice) &&
+        /c\."documentId"\s*=\s*d\.id/iu.test(hydrationSlice) &&
+        /c\."userId"\s*=/iu.test(hydrationSlice) &&
+        /\bplate_doc_members\b/iu.test(hydrationSlice) &&
+        /\bm\.revoked_at_ms\s+is\s+not\s+null/iu.test(hydrationSlice);
+      if (!hasCorrelatedLiveCheck) {
+        addFinding(
+          'space-search-access-guards',
+          spaceQueryRel,
+          'workspace-query.ts loadLiveSearchHydration must live-verify non-archived owner/correlated DocumentCollaborator access and plate_doc_members revocations before returning hits or covers'
+        );
+      }
+    }
+  }
+
+  const spaceAiRel = 'private-apps/space/src/server/workspace-ai.ts';
+  const spaceAiFull = path.join(root, spaceAiRel);
+  if (existsSync(spaceAiFull)) {
+    const text = stripCodeComments(readFileSync(spaceAiFull, 'utf-8'));
+    const searchIdx = text.indexOf('tools.search_workspace');
+    if (searchIdx !== -1) {
+      const nextToolIdx = text.indexOf("if (decisionFor('", searchIdx + 22);
+      const slice =
+        nextToolIdx === -1
+          ? text.slice(searchIdx)
+          : text.slice(searchIdx, nextToolIdx);
+      if (
+        /\bhit\.ancestors\b/u.test(slice) &&
+        (!/\blistOwnedLivePageFlags\b/u.test(slice) ||
+          !/\blistSettingsForPages\b/u.test(slice) ||
+          !/\blistGrantsForPages\b/u.test(slice))
+      ) {
+        addFinding(
+          'space-search-access-guards',
+          spaceAiRel,
+          'search_workspace must batch-verify live non-archived ownership, settings, and grants for all hit.ancestors before formatting paths for the model'
+        );
+      }
+    }
+  }
+
+  // 30. doc-share-room-token-live-access (live member/policy revocation + non-User projection guard)
+  for (const template of [
+    { app: 'space', verifier: 'verifySpaceDocShareRoomTokenGrant' },
+    { app: 'paper', verifier: 'verifyPaperDocShareRoomTokenGrant' },
+  ]) {
+    for (const file of ['sync-routes.ts', 'document-room.ts']) {
+      const rel = `private-apps/${template.app}/src/server/sync/${file}`;
+      const full = path.join(root, rel);
+      if (!existsSync(full)) continue;
+      const text = stripCodeComments(readFileSync(full, 'utf-8'));
+      if (!text.includes('pdr1.')) continue;
+      const hasFailOpenLinkOnly =
+        /isRevoked\s*:[\s\S]{0,220}!\s*shareLinkId[\s\S]{0,60}return\s+false\b/u.test(
+          text
+        ) || !new RegExp(`\\b${template.verifier}\\s*\\(`, 'u').test(text);
+      if (hasFailOpenLinkOnly) {
+        addFinding(
+          'doc-share-room-token-live-access',
+          rel,
+          `pdr1. room tokens must verify live member/guest access via ${template.verifier}() (never link-only or fail-open isRevoked)`
+        );
+      }
+    }
+
+    const docShareRel = `private-apps/${template.app}/src/server/doc-share.ts`;
+    const docShareFull = path.join(root, docShareRel);
+    if (existsSync(docShareFull)) {
+      const text = stripCodeComments(readFileSync(docShareFull, 'utf-8'));
+      const verifierIdx = text.indexOf(`export const ${template.verifier}`);
+      if (verifierIdx !== -1) {
+        const slice = text.slice(verifierIdx, verifierIdx + 4200);
+        const failsClosedAndResolves =
+          /if\s*\(\s*!store\s*\)\s*return\s+null\b/u.test(slice) &&
+          /\bresolveEffectiveDocAccess\s*\(/u.test(slice);
+        if (!failsClosedAndResolves) {
+          addFinding(
+            'doc-share-room-token-live-access',
+            docShareRel,
+            `${template.verifier} must fail closed when D1 docShareStore is unavailable and revalidate via resolveEffectiveDocAccess()`
+          );
+        }
+      }
+    }
+  }
+
+  const spaceProjectionRel =
+    'private-apps/space/src/server/sync/d1-projection.ts';
+  const spaceProjectionFull = path.join(root, spaceProjectionRel);
+  if (existsSync(spaceProjectionFull)) {
+    const text = stripCodeComments(readFileSync(spaceProjectionFull, 'utf-8'));
+    if (/\brecordAutoVersion\s*\(/u.test(text)) {
+      const recordIdx = text.indexOf('recordAutoVersion(');
+      const recordSlice = text.slice(recordIdx, recordIdx + 600);
+      const usesRawActor = /userId\s*:\s*options\?\.actorUserId\b/u.test(
+        recordSlice
+      );
+      if (
+        usesRawActor ||
+        !/\bparseGuestActorId\s*\(/u.test(text) ||
+        !/\bresolveProjectionActorUserId\s*\(/u.test(text)
+      ) {
+        addFinding(
+          'doc-share-room-token-live-access',
+          spaceProjectionRel,
+          'd1-projection.ts must validate actorUserId against real User rows (excluding guest/non-User principals) before calling recordAutoVersion/notifyNewPageLinks'
+        );
+      }
+    }
+  }
+
+  const spaceCollaboratorRel =
+    'private-apps/space/src/server/functions/collaborator.server.ts';
+  const spaceCollaboratorFull = path.join(root, spaceCollaboratorRel);
+  if (existsSync(spaceCollaboratorFull)) {
+    const text = stripCodeComments(readFileSync(spaceCollaboratorFull, 'utf-8'));
+    if (
+      /\bplate_doc_members\b/u.test(text) &&
+      !/\bupdate\s+plate_doc_members\s+set\s+role\s*=/iu.test(text)
+    ) {
+      addFinding(
+        'doc-share-room-token-live-access',
+        spaceCollaboratorRel,
+        'collaborator.server.ts upsertCollaborator must update active plate_doc_members.role (and clear revoked_at_ms) so legacy role downgrades take effect for pdr1 and session access'
       );
     }
   }

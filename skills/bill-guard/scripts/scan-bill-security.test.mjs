@@ -620,3 +620,150 @@ test('rules 26-27 & og dup params: fumadocs advanced .GET, dev studio preview ga
     assert.deepEqual(fixed.findings, []);
   });
 });
+
+test('rules 28-29: SQLite CTE Document full-scan and Space search/AI access guards', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'private-apps/space/src/server/functions/document.server.ts',
+      `const q = sql\`with recursive chain(id, depth) as (select id, 1 from "Document") select distinct d.id from chain as c join "Document" as d on d.id = c.id\`;\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/doc-share.ts',
+      `const mirrorMemberToCollaboratorTable = async (docId: string) => { await db.delete(documentCollaborator).where(x).catch(() => {}); await syncWorkspaceQueryDocs([docId]); };\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/workspace-query.ts',
+      `const ingest = sql\`where not d."isArchived" and exists (select 1 from "DocumentCollaborator")\`; export const searchWorkspaceDocuments = async () => ({ hits: [] });\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/workspace-ai.ts',
+      `tools.search_workspace = { execute: async () => hits.map((hit) => hit.ancestors.map((a) => a.title).join('/')) };\n`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.deepEqual(
+      new Set(rulesOf(bad)),
+      new Set([
+        'space-search-access-guards',
+        'sqlite-distinct-cte-join-scan',
+      ])
+    );
+    assert.equal(
+      bad.findings.filter((f) => f.rule === 'space-search-access-guards').length,
+      3
+    );
+
+    write(
+      root,
+      'private-apps/space/src/server/functions/document.server.ts',
+      `const q = sql\`with recursive chain(id, depth) as (select d.id, 1 from "Document" as d join chain as c on d.id = c.id) select d.id from (select distinct id from chain) as c join "Document" as d on d.id = c.id\`;\n`
+    );
+    assert.ok(
+      rulesOf(scanBillSecurity(root)).includes('sqlite-distinct-cte-join-scan')
+    );
+
+    write(
+      root,
+      'private-apps/space/src/server/functions/document.server.ts',
+      `const q = sql\`with recursive chain(id, depth) as (select id, 1 from "Document") select d.id from (select distinct id from chain) as c cross join "Document" as d on d.id = c.id\`;\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/doc-share.ts',
+      `const mirrorMemberToCollaboratorTable = async (docId: string) => { await db.delete(documentCollaborator).where(x); await syncWorkspaceQueryDocs([docId]); };\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/workspace-query.ts',
+      `const loadLiveSearchHydration = async (userId: string) => sql\`where not d."isArchived" and exists (select 1 from "DocumentCollaborator" as c where c."documentId" = d.id and c."userId" = \${userId} and not exists (select 1 from plate_doc_members as m where m.revoked_at_ms is not null))\`; export const searchWorkspaceDocuments = async () => loadLiveSearchHydration('u');\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/workspace-ai.ts',
+      `tools.search_workspace = { execute: async () => { await store.listOwnedLivePageFlags(); await store.listSettingsForPages(); await store.listGrantsForPages(); return hits.map((hit) => hit.ancestors); } };\n`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
+
+test('rule 30: doc-share pdr1 room-token live revocation and Space D1 projection guest principal guard', () => {
+  withTempRepo((root) => {
+    write(
+      root,
+      'private-apps/space/src/server/sync/sync-routes.ts',
+      `export async function handleSyncUpgradeRequest(token: string) { if (token.startsWith('pdr1.')) { await verifyDocShareRoomToken(token, s, { isRevoked: async (_jti, shareLinkId) => { if (!shareLinkId || !docShareStore) return false; return false; } }); } }\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/sync/document-room.ts',
+      `export const auth = async (token: string) => token.startsWith('pdr1.') ? verifyDocShareRoomToken(token, s, { isRevoked: async (_jti, shareLinkId) => { if (!shareLinkId) return false; return false; } }) : null;\n`
+    );
+    write(
+      root,
+      'private-apps/paper/src/server/sync/sync-routes.ts',
+      `export async function handleSyncUpgradeRequest(token: string) { if (token.startsWith('pdr1.')) { await verifyDocShareRoomToken(token, s, { isRevoked: async (_jti, shareLinkId) => { if (!shareLinkId) return false; return false; } }); } }\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/sync/d1-projection.ts',
+      `const resolveProjectionActorUserId = async (id?: string) => (id && !parseGuestActorId(id) ? id : 'owner'); export const projectDocumentToD1 = async (options?: { actorUserId?: string }) => recordAutoVersion({ userId: options?.actorUserId ?? 'owner' });\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/functions/collaborator.server.ts',
+      `export const upsertCollaborator = async () => db.run(sql\`delete from plate_doc_members where revoked_at_ms is not null\`);\n`
+    );
+
+    const bad = scanBillSecurity(root);
+    assert.equal(
+      bad.findings.filter((f) => f.rule === 'doc-share-room-token-live-access')
+        .length,
+      5
+    );
+
+    write(
+      root,
+      'private-apps/space/src/server/doc-share.ts',
+      `export const verifySpaceDocShareRoomTokenGrant = async (store: unknown) => { if (!store) return null; return resolveEffectiveDocAccess({} as never); };\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/sync/sync-routes.ts',
+      `export async function handleSyncUpgradeRequest(token: string) { if (token.startsWith('pdr1.')) { return verifySpaceDocShareRoomTokenGrant({ token }); } }\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/sync/document-room.ts',
+      `export const auth = async (token: string) => token.startsWith('pdr1.') ? verifySpaceDocShareRoomTokenGrant({ token }) : null;\n`
+    );
+    write(
+      root,
+      'private-apps/paper/src/server/doc-share.ts',
+      `export const verifyPaperDocShareRoomTokenGrant = async (store: unknown) => { if (!store) return null; return resolveEffectiveDocAccess({} as never); };\n`
+    );
+    write(
+      root,
+      'private-apps/paper/src/server/sync/sync-routes.ts',
+      `export async function handleSyncUpgradeRequest(token: string) { if (token.startsWith('pdr1.')) { return verifyPaperDocShareRoomTokenGrant({ token }); } }\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/sync/d1-projection.ts',
+      `const resolveProjectionActorUserId = async (actorUserId?: string) => (actorUserId && !parseGuestActorId(actorUserId) ? actorUserId : 'owner'); export const projectDocumentToD1 = async (actorUserId?: string) => { const effectiveActorUserId = await resolveProjectionActorUserId(actorUserId); return recordAutoVersion({ userId: effectiveActorUserId }); };\n`
+    );
+    write(
+      root,
+      'private-apps/space/src/server/functions/collaborator.server.ts',
+      `export const upsertCollaborator = async () => db.run(sql\`update plate_doc_members set role = \${docShareRole}, revoked_at_ms = null, revoked_by = null\`);\n`
+    );
+
+    const fixed = scanBillSecurity(root);
+    assert.deepEqual(fixed.findings, []);
+  });
+});
