@@ -14,10 +14,13 @@ import {
   collectOwnerPrompts,
   collectQueueAndThreads,
   collectRetro,
+  computeConvergenceOverrides,
   computeOnNextRedWindow,
   deriveActiveLocalCiReds,
   extractPromptsFromJsonl,
+  extractUsageFromJsonl,
   findStalledClaims,
+  summarizeAgentUsage,
   summarizeAutomatedPrompts,
   summarizeGitLog,
   summarizeOwnerRepeatThemes,
@@ -916,4 +919,181 @@ test('computeOnNextRedWindow honors per-step passed events and excludes deploy/p
   );
   assert.equal(hist.priorLanes.find((l) => l.lane === 'fresh-lane')?.status, 'fresh');
   assert.equal(hist.priorLanes.find((l) => l.lane === 'stale-lane')?.status, 'stale');
+});
+
+test('collectCodeHealth surfaces degraded timeout errors and computeConvergenceOverrides flags blind spots', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'retro-degraded-'));
+  try {
+    mkdirSync(path.join(dir, 'tooling/scripts/ceo'), { recursive: true });
+    writeFileSync(path.join(dir, 'tooling/scripts/ceo/health-snapshot.mjs'), '// stub\n');
+
+    const degraded = collectCodeHealth(dir, 7, {
+      runner: (cmd) => {
+        if (cmd === process.execPath) {
+          return { error: 'ETIMEDOUT', ok: false, stderr: 'timed out', stdout: '', timedOut: true };
+        }
+        return { error: null, ok: true, stderr: '', stdout: '10\t2\tfoo.ts\n', timedOut: false };
+      },
+    });
+    assert.equal(degraded.source, 'git-fallback');
+    assert.equal(degraded.status, 'degraded');
+    assert.equal(degraded.healthError?.reason, 'timeout');
+    assert.equal(degraded.healthError?.timedOut, true);
+
+    const overrides = computeConvergenceOverrides(
+      {
+        codeHealth: {
+          ...degraded,
+          deliveryBytes: {
+            commit: 'aaa111',
+            headCommit: 'bbb222',
+            plateReactGzipKb: 1137.2,
+            staleReason: 'sha-behind',
+            status: 'stale',
+          },
+        },
+        queue: {
+          localCi: { greenBehindCommits: 67 },
+          localCiEvents: { onNextRedPct: 68.6 },
+        },
+      },
+      [{ metrics: { plateReactGzipKb: 1102.6 } }]
+    );
+    const ids = overrides.map((o) => o.id);
+    assert.ok(ids.includes('degraded-health-sensor'));
+    assert.ok(ids.includes('stale-delivery-bytes'));
+    assert.ok(ids.includes('delivery-bytes-regression:plateReactGzipKb'));
+    assert.ok(ids.includes('high-on-next-red-pct'));
+    assert.ok(ids.includes('green-ref-lag'));
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test('extractUsageFromJsonl is idempotent on cumulative/duplicate events and summarizeAgentUsage joins verified landings', () => {
+  const codexLines = [
+    JSON.stringify({
+      payload: {
+        info: {
+          total_token_usage: {
+            cached_input_tokens: 1000,
+            cache_write_input_tokens: 0,
+            input_tokens: 5000,
+            output_tokens: 200,
+            reasoning_output_tokens: 50,
+            total_tokens: 5200,
+          },
+        },
+        type: 'token_count',
+      },
+      timestamp: '2026-12-09T10:00:00Z',
+      type: 'event_msg',
+    }),
+    JSON.stringify({
+      payload: {
+        info: {
+          total_token_usage: {
+            cached_input_tokens: 4000,
+            cache_write_input_tokens: 0,
+            input_tokens: 10000,
+            output_tokens: 600,
+            reasoning_output_tokens: 150,
+            total_tokens: 10600,
+          },
+        },
+        type: 'token_count',
+      },
+      timestamp: '2026-12-09T10:05:00Z',
+      type: 'event_msg',
+    }),
+  ];
+  const once = extractUsageFromJsonl(codexLines.join('\n'), { runtime: 'codex' });
+  const replayed = extractUsageFromJsonl([...codexLines, ...codexLines].join('\n'), { runtime: 'codex' });
+  assert.deepEqual(replayed.totalTokens, once.totalTokens);
+  assert.equal(once.totalTokens, 10600);
+  assert.equal(once.reasoningTokens, 150);
+
+  const claudeText = [
+    JSON.stringify({
+      message: {
+        id: 'msg_1',
+        usage: {
+          cache_creation_input_tokens: 500,
+          cache_read_input_tokens: 2000,
+          input_tokens: 10,
+          output_tokens: 100,
+          output_tokens_details: { thinking_tokens: 20 },
+        },
+      },
+      timestamp: '2026-12-09T10:00:00Z',
+      type: 'assistant',
+    }),
+    JSON.stringify({
+      message: {
+        id: 'msg_1',
+        usage: {
+          cache_creation_input_tokens: 500,
+          cache_read_input_tokens: 2000,
+          input_tokens: 10,
+          output_tokens: 180,
+          output_tokens_details: { thinking_tokens: 40 },
+        },
+      },
+      timestamp: '2026-12-09T10:00:01Z',
+      type: 'assistant',
+    }),
+  ].join('\n');
+  const claudeOnce = extractUsageFromJsonl(claudeText, { runtime: 'claude' });
+  const claudeReplayed = extractUsageFromJsonl(`${claudeText}\n${claudeText}`, { runtime: 'claude' });
+  assert.equal(claudeOnce.outputTokens, 180);
+  assert.equal(claudeOnce.totalTokens, 2690);
+  assert.equal(claudeReplayed.totalTokens, claudeOnce.totalTokens);
+
+  const agyText = [
+    JSON.stringify({
+      cache_read_tokens: 3000,
+      created_at: '2026-12-09T10:00:00Z',
+      input_tokens: 4000,
+      output_tokens: 300,
+      step_index: 3,
+      type: 'PLANNER_RESPONSE',
+    }),
+    JSON.stringify({
+      cache_read_tokens: 3000,
+      created_at: '2026-12-09T10:00:01Z',
+      input_tokens: 4000,
+      output_tokens: 300,
+      step_index: 3,
+      type: 'PLANNER_RESPONSE',
+    }),
+  ].join('\n');
+  const agy = extractUsageFromJsonl(agyText, { runtime: 'antigravity' });
+  assert.equal(agy.totalTokens, 7300);
+
+  const summary = summarizeAgentUsage(
+    [
+      { file: '/tmp/sess-a.jsonl', runtime: 'codex', sessionId: 'sess-a', text: codexLines.join('\n') },
+      { file: '/tmp/sess-b.jsonl', runtime: 'claude', sessionId: 'sess-b', text: claudeText },
+    ],
+    {
+      commits: [
+        { session: 'mcp:sess-a', sha: 'sha1' },
+        { session: 'mcp:sess-other', sha: 'sha2' },
+      ],
+      greenCommits: new Set(['sha1']),
+      retries: 3,
+    }
+  );
+  assert.equal(summary.totals.sessionsWithUsage, 2);
+  assert.equal(summary.totals.inputTokens, 6010);
+  assert.equal(summary.totals.cachedInputTokens, 6000);
+  assert.equal(summary.totals.totalTokens, 13290);
+  assert.equal(summary.totals.usdSpend, null);
+  assert.equal(summary.outcomes.landedCommits, 2);
+  assert.equal(summary.outcomes.verifiedGreenCommits, 1);
+  assert.equal(summary.outcomes.unverifiedLandedCommits, 1);
+  assert.equal(summary.outcomes.matchedSessionTranscripts, 1);
+  assert.equal(summary.outcomes.retries, 3);
+  assert.equal(summary.outcomes.tokensPerLandedCommit, 6645);
+  assert.equal(summary.outcomes.tokensPerVerifiedGreenCommit, 13290);
 });

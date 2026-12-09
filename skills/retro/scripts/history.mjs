@@ -75,10 +75,18 @@ export function snapshotMetrics(report) {
   const heaviest = report.stepTimings?.last24h?.heaviest?.[0] ?? report.stepTimings?.heaviest?.[0] ?? null;
   const events = report.queue?.localCiEvents?.counts ?? report.scanners?.checkAudit?.events ?? null;
   const ch = report.codeHealth?.signals ?? {};
+  const usage = report.agentUsage ?? null;
   return {
+    agentCacheHitPct: usage?.totals?.cacheHitPct ?? null,
+    agentSessionsWithUsage: usage?.totals?.sessionsWithUsage ?? null,
+    agentTokensPerLandedCommit: usage?.outcomes?.tokensPerLandedCommit ?? null,
+    agentTotalTokens: usage?.totals?.totalTokens ?? null,
+    codeHealthDegraded: report.codeHealth?.status === 'degraded',
     commits: report.git?.total ?? 0,
+    convergenceOverrideCount: report.convergenceOverrides?.length ?? 0,
     corrections: report.ownerPrompts?.counts?.correction ?? 0,
     deleteToAddPct: ch.deleteToAddPct ?? null,
+    deliveryBytesStatus: report.codeHealth?.deliveryBytes?.status ?? null,
     demoCount: ch.demoCount ?? null,
     distTotalMb: ch.distTotalMb ?? null,
     executedStepHours24h: report.stepTimings?.last24h?.executedHours ?? null,

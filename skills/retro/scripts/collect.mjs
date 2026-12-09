@@ -513,11 +513,326 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
   return {
     automated: summarizeAutomatedPrompts(automated),
     counts,
+    matchedFiles: matched,
     matchedTranscripts: matched.length,
     recentCorrections: deduped.filter((e) => e.kind === 'correction').slice(0, MAX_PROMPTS),
     recentRequests: deduped.filter((e) => e.kind === 'request').slice(0, 20),
     repeatThemes: summarizeOwnerRepeatThemes(deduped),
   };
+}
+
+const numOrZero = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+
+/**
+ * Extract idempotent per-session token usage from a transcript JSONL.
+ * Codex token_count is cumulative (take terminal/max counter once);
+ * Claude assistant rows dedupe by message.id/requestId;
+ * Antigravity PLANNER_RESPONSE rows dedupe by step_index.
+ */
+export function extractUsageFromJsonl(text, { runtime, sinceMs = Number.NaN } = {}) {
+  let inputTokens = 0;
+  let cachedInputTokens = 0;
+  let cacheWriteTokens = 0;
+  let outputTokens = 0;
+  let reasoningTokens = 0;
+  let totalTokens = 0;
+  let turns = 0;
+  let hasUsage = false;
+
+  if (runtime === 'codex') {
+    let best = null;
+    for (const line of text.split('\n')) {
+      if (!line || !line.includes('token_count')) continue;
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (row.type !== 'event_msg' || row.payload?.type !== 'token_count') continue;
+      const ts = Date.parse(row.timestamp ?? '');
+      if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) continue;
+      const u = row.payload?.info?.total_token_usage;
+      if (!u || typeof u !== 'object') continue;
+      const rawInput = numOrZero(u.input_tokens);
+      const cached = numOrZero(u.cached_input_tokens);
+      const cacheWrite = numOrZero(u.cache_write_input_tokens);
+      const uncachedInput = Math.max(0, rawInput - cached - cacheWrite);
+      const output = numOrZero(u.output_tokens);
+      const curTotal = numOrZero(u.total_tokens) || rawInput + output;
+      if (!best || curTotal >= best.totalTokens) {
+        best = {
+          cachedInputTokens: cached,
+          cacheWriteTokens: cacheWrite,
+          inputTokens: uncachedInput,
+          outputTokens: output,
+          reasoningTokens: numOrZero(u.reasoning_output_tokens),
+          totalTokens: curTotal,
+        };
+      }
+      turns += 1;
+    }
+    if (best) {
+      hasUsage = true;
+      ({
+        cachedInputTokens,
+        cacheWriteTokens,
+        inputTokens,
+        outputTokens,
+        reasoningTokens,
+        totalTokens,
+      } = best);
+    }
+  } else if (runtime === 'claude') {
+    const byMsg = new Map();
+    let seq = 0;
+    for (const line of text.split('\n')) {
+      if (!line || !line.includes('"usage"')) continue;
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (row.type !== 'assistant') continue;
+      const u = row.message?.usage;
+      if (!u || typeof u !== 'object') continue;
+      const ts = Date.parse(row.timestamp ?? '');
+      if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) continue;
+      const key = row.message?.id || row.requestId || row.uuid || `seq:${seq++}`;
+      const entry = {
+        cachedInputTokens: numOrZero(u.cache_read_input_tokens),
+        cacheWriteTokens: numOrZero(u.cache_creation_input_tokens),
+        inputTokens: numOrZero(u.input_tokens),
+        outputTokens: numOrZero(u.output_tokens),
+        reasoningTokens: numOrZero(u.output_tokens_details?.thinking_tokens),
+      };
+      const prev = byMsg.get(key);
+      if (!prev || entry.outputTokens >= prev.outputTokens) {
+        byMsg.set(key, entry);
+      }
+    }
+    for (const u of byMsg.values()) {
+      hasUsage = true;
+      turns += 1;
+      inputTokens += u.inputTokens;
+      cachedInputTokens += u.cachedInputTokens;
+      cacheWriteTokens += u.cacheWriteTokens;
+      outputTokens += u.outputTokens;
+      reasoningTokens += u.reasoningTokens;
+    }
+    totalTokens = inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens;
+  } else if (runtime === 'antigravity') {
+    const byStep = new Map();
+    let seq = 0;
+    for (const line of text.split('\n')) {
+      if (!line || !line.includes('"PLANNER_RESPONSE"')) continue;
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (row.type !== 'PLANNER_RESPONSE') continue;
+      const ts = Date.parse(row.created_at ?? '');
+      if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) continue;
+      if (typeof row.input_tokens !== 'number' && typeof row.output_tokens !== 'number') {
+        continue;
+      }
+      const key = Number.isInteger(row.step_index) ? `step:${row.step_index}` : `seq:${seq++}`;
+      byStep.set(key, {
+        cachedInputTokens: numOrZero(row.cache_read_tokens),
+        cacheWriteTokens: numOrZero(row.cache_write_tokens),
+        inputTokens: numOrZero(row.input_tokens),
+        outputTokens: numOrZero(row.output_tokens),
+        reasoningTokens: numOrZero(row.thinking_tokens ?? row.reasoning_tokens),
+      });
+    }
+    for (const u of byStep.values()) {
+      hasUsage = true;
+      turns += 1;
+      inputTokens += u.inputTokens;
+      cachedInputTokens += u.cachedInputTokens;
+      cacheWriteTokens += u.cacheWriteTokens;
+      outputTokens += u.outputTokens;
+      reasoningTokens += u.reasoningTokens;
+    }
+    totalTokens = inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens;
+  }
+
+  return {
+    cachedInputTokens,
+    cacheWriteTokens,
+    hasUsage,
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    runtime,
+    totalTokens,
+    turns,
+  };
+}
+
+export function summarizeAgentUsage(
+  matchedTranscripts,
+  {
+    commits = [],
+    greenCommits = new Set(),
+    retries = 0,
+    sinceMs = Number.NaN,
+  } = {}
+) {
+  const providers = {
+    antigravity: {
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      sessionsScanned: 0,
+      sessionsWithUsage: 0,
+      totalTokens: 0,
+    },
+    claude: {
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      sessionsScanned: 0,
+      sessionsWithUsage: 0,
+      totalTokens: 0,
+    },
+    codex: {
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      sessionsScanned: 0,
+      sessionsWithUsage: 0,
+      totalTokens: 0,
+    },
+  };
+  const landedSessionIds = new Set();
+  const verifiedSessionIds = new Set();
+  for (const commit of commits) {
+    if (!commit?.session) continue;
+    landedSessionIds.add(commit.session);
+    if (greenCommits.has(commit.sha)) verifiedSessionIds.add(commit.session);
+  }
+
+  let matchedSessionTranscripts = 0;
+  for (const item of matchedTranscripts) {
+    const bucket = providers[item.runtime];
+    if (!bucket) continue;
+    bucket.sessionsScanned += 1;
+    const u = extractUsageFromJsonl(item.text, { runtime: item.runtime, sinceMs });
+    if (!u.hasUsage) continue;
+    bucket.sessionsWithUsage += 1;
+    bucket.inputTokens += u.inputTokens;
+    bucket.cachedInputTokens += u.cachedInputTokens;
+    bucket.cacheWriteTokens += u.cacheWriteTokens;
+    bucket.outputTokens += u.outputTokens;
+    bucket.reasoningTokens += u.reasoningTokens;
+    bucket.totalTokens += u.totalTokens;
+    const sessionKey = item.sessionId ?? threadIdForSourceFile(item.file, item.runtime);
+    if (
+      sessionKey &&
+      ([...verifiedSessionIds].some((id) => id.includes(sessionKey)) ||
+        [...landedSessionIds].some((id) => id.includes(sessionKey)))
+    ) {
+      matchedSessionTranscripts += 1;
+    }
+  }
+
+  const totals = {
+    cachedInputTokens: 0,
+    cacheHitPct: null,
+    cacheWriteTokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    sessionsScanned: 0,
+    sessionsWithUsage: 0,
+    totalTokens: 0,
+    usdSpend: null,
+  };
+  for (const p of Object.values(providers)) {
+    totals.sessionsScanned += p.sessionsScanned;
+    totals.sessionsWithUsage += p.sessionsWithUsage;
+    totals.inputTokens += p.inputTokens;
+    totals.cachedInputTokens += p.cachedInputTokens;
+    totals.cacheWriteTokens += p.cacheWriteTokens;
+    totals.outputTokens += p.outputTokens;
+    totals.reasoningTokens += p.reasoningTokens;
+    totals.totalTokens += p.totalTokens;
+  }
+  const inputDenominator =
+    totals.inputTokens + totals.cachedInputTokens + totals.cacheWriteTokens;
+  if (inputDenominator > 0) {
+    totals.cacheHitPct = Math.round((totals.cachedInputTokens * 1000) / inputDenominator) / 10;
+  }
+
+  const landedCommits = commits.length;
+  const verifiedGreenCommits = commits.filter((c) => greenCommits.has(c.sha)).length;
+  const unverifiedLandedCommits = landedCommits - verifiedGreenCommits;
+  return {
+    byProvider: providers,
+    outcomes: {
+      landedCommits,
+      landedSessions: landedSessionIds.size,
+      matchedSessionTranscripts,
+      retries,
+      tokensPerLandedCommit:
+        landedCommits > 0 && totals.totalTokens > 0
+          ? Math.round(totals.totalTokens / landedCommits)
+          : null,
+      tokensPerVerifiedGreenCommit:
+        verifiedGreenCommits > 0 && totals.totalTokens > 0
+          ? Math.round(totals.totalTokens / verifiedGreenCommits)
+          : null,
+      unverifiedLandedCommits,
+      verifiedGreenCommits,
+    },
+    totals,
+  };
+}
+
+function collectCommitOutcomes(targetRoot, days, localCiGreen) {
+  const res = runCmd(
+    'git',
+    ['log', `--since=${days} days ago`, '--format=%H%x1f%b%x1e'],
+    { cwd: targetRoot }
+  );
+  const commits = [];
+  if (res.ok && res.stdout) {
+    for (const record of res.stdout.split('\x1e')) {
+      const trimmed = record.trim();
+      if (!trimmed) continue;
+      const [sha, body = ''] = trimmed.split('\x1f');
+      if (!sha) continue;
+      const sessionMatch = body.match(/^Session:\s*(.+)$/mu);
+      commits.push({
+        session: sessionMatch ? sessionMatch[1].trim() : null,
+        sha: sha.trim(),
+      });
+    }
+  }
+  const greenCommits = new Set();
+  if (localCiGreen && commits.length > 0) {
+    const greenRes = runCmd(
+      'git',
+      ['rev-list', `--since=${days} days ago`, localCiGreen],
+      { cwd: targetRoot }
+    );
+    if (greenRes.ok && greenRes.stdout) {
+      for (const sha of greenRes.stdout.split('\n')) {
+        if (sha.trim()) greenCommits.add(sha.trim());
+      }
+    }
+  }
+  return { commits, greenCommits };
 }
 
 export function summarizeGitLog(rawLog, rawNumstat = '') {
@@ -1261,12 +1576,17 @@ function collectSiblingScanners(targetRoot) {
   return out;
 }
 
-export function collectCodeHealth(targetRoot, days) {
+export function collectCodeHealth(
+  targetRoot,
+  days,
+  { runner = runCmd, timeoutMs = 90_000 } = {}
+) {
   const plateHealth = path.join(targetRoot, 'tooling/scripts/ceo/health-snapshot.mjs');
+  let healthError = null;
   if (existsSync(plateHealth)) {
-    const res = runCmd(process.execPath, [plateHealth, '--days', String(Math.max(days, 14)), '--json'], {
+    const res = runner(process.execPath, [plateHealth, '--days', String(Math.max(days, 14)), '--json'], {
       cwd: targetRoot,
-      timeout: 45_000,
+      timeout: timeoutMs,
     });
     if (res.ok && res.stdout) {
       const parsed = parseJsonSafe(res.stdout);
@@ -1289,11 +1609,13 @@ export function collectCodeHealth(targetRoot, days) {
           dist: parsed.dist ?? null,
           giantTop: (parsed.giantFiles?.top ?? []).slice(0, 8),
           gitState: parsed.gitState ?? null,
+          healthError: null,
           hostLoad: parsed.hostLoad ?? null,
           knip: parsed.knip ?? null,
           securityKernel: parsed.securityKernel ?? null,
           signals: parsed.signals,
           source: 'health-snapshot',
+          status: 'ok',
           substrateUndisposed: (parsed.substrateDisposition?.undisposed ?? []).map((r) => ({
             hacks: r.hacks.map((h) => `${h.file} (${h.lines})`),
             id: r.id,
@@ -1306,9 +1628,22 @@ export function collectCodeHealth(targetRoot, days) {
           workflowHealth: parsed.workflowHealth ?? null,
         };
       }
+      healthError = {
+        error: 'invalid-json',
+        reason: 'invalid-json',
+        stderr: (res.stderr ?? '').slice(0, 300),
+        timedOut: false,
+      };
+    } else {
+      healthError = {
+        error: res.error || 'nonzero-exit',
+        reason: res.timedOut ? 'timeout' : 'exec-failed',
+        stderr: (res.stderr ?? '').slice(0, 300),
+        timedOut: Boolean(res.timedOut),
+      };
     }
   }
-  const statRes = runCmd('git', ['log', `--since=${Math.max(days, 14)} days ago`, '--numstat', '--pretty=format:'], {
+  const statRes = runner('git', ['log', `--since=${Math.max(days, 14)} days ago`, '--numstat', '--pretty=format:'], {
     cwd: targetRoot,
   });
   let linesAdded = 0;
@@ -1323,12 +1658,64 @@ export function collectCodeHealth(targetRoot, days) {
     }
   }
   return {
+    healthError,
     signals: {
       deleteToAddPct: linesAdded > 0 ? Math.round((linesDeleted * 1000) / linesAdded) / 10 : null,
       netLines: linesAdded - linesDeleted,
     },
     source: 'git-fallback',
+    status: healthError ? 'degraded' : 'fallback',
   };
+}
+
+export function computeConvergenceOverrides(report, priorHistory = []) {
+  const overrides = [];
+  if (report.codeHealth?.status === 'degraded') {
+    overrides.push({
+      detail: `health-snapshot failed (${report.codeHealth.healthError?.reason ?? 'unknown'}) and fell back to git-only metrics`,
+      id: 'degraded-health-sensor',
+      severity: 'block',
+    });
+  }
+  const delivery = report.codeHealth?.deliveryBytes;
+  if (delivery?.status === 'stale') {
+    overrides.push({
+      detail: `deliveryBytes stale (${delivery.staleReason ?? 'unknown'}): measured at ${delivery.commit ?? 'unknown'}, HEAD ${delivery.headCommit ?? 'unknown'}`,
+      id: 'stale-delivery-bytes',
+      severity: 'block',
+    });
+  }
+  const prevRow = [...priorHistory].reverse().find((row) => row?.metrics);
+  if (delivery && prevRow?.metrics) {
+    for (const key of ['pliteCoreGzipKb', 'pliteReactGzipKb', 'plateReactGzipKb', 'spaceDocPreloadGzipKb']) {
+      const cur = delivery[key];
+      const prev = prevRow.metrics[key];
+      if (typeof cur === 'number' && typeof prev === 'number' && cur - prev >= 10) {
+        overrides.push({
+          detail: `${key} grew by +${Math.round((cur - prev) * 10) / 10} KB (${prev} -> ${cur} KB)`,
+          id: `delivery-bytes-regression:${key}`,
+          severity: 'block',
+        });
+      }
+    }
+  }
+  const redPct = report.queue?.localCiEvents?.onNextRedPct;
+  if (typeof redPct === 'number' && redPct >= 25) {
+    overrides.push({
+      detail: `onNextRedPct is ${redPct}% (>= 25% threshold)`,
+      id: 'high-on-next-red-pct',
+      severity: 'block',
+    });
+  }
+  const greenLag = report.queue?.localCi?.greenBehindCommits;
+  if (typeof greenLag === 'number' && greenLag >= 15) {
+    overrides.push({
+      detail: `Local CI green ref is ${greenLag} commits behind HEAD (>= 15 threshold)`,
+      id: 'green-ref-lag',
+      severity: 'block',
+    });
+  }
+  return overrides;
 }
 
 function collectCheckAuditOnly(targetRoot) {
@@ -1378,18 +1765,43 @@ export function collectRetro(
 
   const sinceMs = Date.now() - days * 86_400_000;
   const promptData = collectOwnerPrompts(mainRoot, { home, sinceMs });
-  const { automated: automatedPrompts, ...ownerPrompts } = promptData;
+  const { automated: automatedPrompts, matchedFiles, ...ownerPrompts } = promptData;
   const queue = includeExternal ? collectQueueAndThreads(mainRoot, resolved, commonDir, home, sinceMs) : {};
   const priorHistory = readRetroHistory(commonDir);
   const lastRetroMs = Date.parse(priorHistory.at(-1)?.at ?? '');
+  const codeHealth = collectCodeHealth(resolved, days);
+  const { commits: outcomeCommits, greenCommits } = collectCommitOutcomes(
+    resolved,
+    days,
+    queue.localCi?.green ?? null
+  );
+  const agentUsage = summarizeAgentUsage(matchedFiles ?? [], {
+    commits: outcomeCommits,
+    greenCommits,
+    retries: queue.localCiEvents?.counts?.['resume-failed'] ?? 0,
+    sinceMs,
+  });
+  if (codeHealth.status === 'degraded') {
+    queue.warnings = [
+      ...(queue.warnings ?? []),
+      `codeHealth degraded (${codeHealth.healthError?.reason ?? 'error'}): health-snapshot fell back to git-only metrics`,
+    ];
+  }
+  if (codeHealth.deliveryBytes?.status === 'stale') {
+    queue.warnings = [
+      ...(queue.warnings ?? []),
+      `deliveryBytes stale (${codeHealth.deliveryBytes.staleReason ?? 'stale'}): measured at ${codeHealth.deliveryBytes.commit ?? 'unknown'}, HEAD ${codeHealth.deliveryBytes.headCommit ?? 'unknown'}`,
+    ];
+  }
   const report = {
+    agentUsage,
     automatedPrompts: {
       ...automatedPrompts,
       ...(queue.threads?.automated ? { threads: queue.threads.automated } : {}),
       ...(queue.localCiEvents ? { localCiEvents: queue.localCiEvents } : {}),
     },
     collectedAt: new Date().toISOString(),
-    codeHealth: collectCodeHealth(resolved, days),
+    codeHealth,
     days,
     git: collectGitYield(resolved, days),
     impossible: collectImpossibleList(resolved),
@@ -1413,6 +1825,7 @@ export function collectRetro(
     ),
     target: resolved,
   };
+  report.convergenceOverrides = computeConvergenceOverrides(report, priorHistory);
   const metrics = snapshotMetrics(report);
   report.history = summarizeRetroHistory(metrics, priorHistory);
   return report;

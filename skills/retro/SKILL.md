@@ -28,7 +28,7 @@ Run once (`--days 7` default; `--product` for `/retro product`):
 node <skill>/scripts/collect.mjs <target> [--product] [--days 7] [--json]
 ```
 
-Gathers owner corrections, automated churn, git yield, `codeHealth` (`tooling/scripts/ceo/health-snapshot.mjs` or git fallback), launchd glue, check timings, `impossible.tsv`, scanners (`skill-audit`, `check-audit`, `pstack-doctor`), and `retro-history.jsonl` deltas.
+Gathers owner corrections, automated churn, git yield, `agentUsage` (idempotent token/cache/reasoning spend per verified landing), `codeHealth` (`tooling/scripts/ceo/health-snapshot.mjs` with explicit degraded warnings on timeout/failure), `convergenceOverrides`, launchd glue, check timings, `impossible.tsv`, scanners (`skill-audit`, `check-audit`, `pstack-doctor`), and `retro-history.jsonl` deltas.
 
 In **`/retro product`** (`--product`), Stage 0 skips ops scanners and adds `product` signals: flagship parity ledgers, UI-sync state, native `<select>` hits, published README export drift, Playwright mobile coverage. Target GA production (skip pre-GA beta URL/channel splits as P0/P1), reuse triage/claims (no second backlog), and pick **3-4 product lanes**:
 - **2 Live Dogfooding (`Neon @high`, read-only repo, clean `/tmp`):** (a) cold install + docs/README check; (b) live flagship browser drive (desktop + mobile).
@@ -67,4 +67,4 @@ Lead (`Neon @xhigh`) + skeptic (`claude-fable-5-2 @high` or `gpt-6.2-sol @xhigh`
 node <skill>/scripts/collect.mjs <target> --days <n> --no-scanners --record --lanes '<lane1,lane2,...>' --cuts '[{"id":"<slug>","title":"<short title>","status":"executed|deferred|dropped","commit":"<sha>","reason":"<why>","resolvesThemes":["<theme>"]}]'
 ```
 
-3. **Post-fix convergence loop (mandatory; never stop on Stage 0):** After landing approved cuts, rerun Stage 0-2 on unmeasured lanes (plus adversarial Pass 2 on high-stakes security/perf/UX cuts) until: (a) `0` `P0`/`P1` and `0` `>= 20%` cuts survive Stage 2, (b) only owner Bucket B calls remain, or (c) `3` auto rounds hit cap.
+3. **Post-fix convergence loop (mandatory; never stop on Stage 0):** After landing approved cuts, rerun Stage 0-2 on unmeasured lanes (plus adversarial Pass 2 on high-stakes security/perf/UX cuts) until: (a) `0` `P0`/`P1`, `0` `>= 20%` cuts, and `0` live `convergenceOverrides` (degraded sensors, stale-SHA bundle metrics, live bundle growth, high red time, or green-ref lag) survive Stage 2, (b) only owner Bucket B calls remain, or (c) `3` auto rounds hit cap.
