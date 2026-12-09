@@ -548,6 +548,15 @@ test('rule 25: betterAuth must keep trustedProviders empty so emailVerified is n
     write(
       root,
       'private-apps/space/src/server/auth/auth.ts',
+      `const TRUSTED = ['google']; export const auth = betterAuth({ account: { accountLinking: { enabled: true, trustedProviders: TRUSTED } } });\n`
+    );
+
+    const badVar = scanBillSecurity(root);
+    assert.deepEqual(rulesOf(badVar), ['better-auth-trusted-providers']);
+
+    write(
+      root,
+      'private-apps/space/src/server/auth/auth.ts',
       `export const auth = betterAuth({ account: { accountLinking: { enabled: true, trustedProviders: [] } } });\n`
     );
 

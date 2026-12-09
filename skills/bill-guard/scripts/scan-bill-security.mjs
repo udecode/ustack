@@ -667,7 +667,7 @@ function checkCodeFiles(root, codeFiles, aiGuardFiles, addFinding) {
       });
 
       // 25. better-auth-trusted-providers
-      if (/\btrustedProviders\s*:\s*\[[^\]]*['"`]/u.test(stripped)) {
+      if (/\btrustedProviders\b(?!\s*:\s*\[\s*\])/u.test(stripped)) {
         addFinding(
           'better-auth-trusted-providers',
           rel,
