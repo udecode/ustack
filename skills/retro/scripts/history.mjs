@@ -81,6 +81,7 @@ export function snapshotMetrics(report) {
     agentSessionsWithUsage: usage?.totals?.sessionsWithUsage ?? null,
     agentTokensPerLandedCommit: usage?.outcomes?.tokensPerLandedCommit ?? null,
     agentTotalTokens: usage?.totals?.totalTokens ?? null,
+    agentUncachedPlusOutputTokens: usage?.totals?.uncachedPlusOutputTokens ?? null,
     codeHealthDegraded: report.codeHealth?.status === 'degraded',
     commits: report.git?.total ?? 0,
     convergenceOverrideCount: report.convergenceOverrides?.length ?? 0,

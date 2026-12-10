@@ -25,10 +25,13 @@ const MAX_PROMPTS = 40;
 const MAX_SCAN_FILES = 160;
 const MAX_SUBAGENT_SCAN_FILES = 160;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
+const STREAM_CHUNK_BYTES = 512 * 1024;
+const MAX_STREAM_LINE_BYTES = 32 * 1024 * 1024;
 const CMD_TIMEOUT_MS = 20_000;
 
 const AUTO_PROMPT_RE =
-  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|research|review|design|test|general) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Note:\s+Stop on this thread\b|Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
+  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|research|review|design|test|general) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |You are the (?:independent read-only Reviewer|Synthetic Founder gate|Round \d+ Audit Lead)\b|You are a thin Pandora decision relay\b|We are running a Pandora'?s Box loop\b|Here are the latest numbers after the last commit\b|(?:Pull|Take|Go with|Run|Do)\s+Cut\b|Go with\s+#\d+\b|Fix\s+(?:these|the|three|four|five|six)\b|Before (?:moving (?:to|on)|this closes)\b|(?:Good|Solid) architectural direction\b|Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Note:\s+Stop on this thread\b|Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
+const PANDORA_TRANSCRIPT_START_RE = /^We are running a Pandora'?s Box loop\b/iu;
 const TRIVIAL_REPLY_RE =
   /^(?:go|ok|y|yes|no|n|sure|continue|proceed|done|thanks|thx|ok go|go all|yes go|looks good|lgtm|(?:ok\s+)?[/$]?retro(?:\s+\S+)?)[.!?]*$/iu;
 const CORRECTION_RE =
@@ -61,6 +64,7 @@ export function cleanUserText(raw) {
     .replace(/<t3_code_instructions>[\s\S]*?(?:<\/t3_code_instructions>|$)/gu, '')
     .replace(/<SYSTEM_MESSAGE>[\s\S]*?(?:<\/SYSTEM_MESSAGE>|$)/gu, '')
     .replace(/<t3_context[^>]*>[\s\S]*?(?:<\/t3_context>|$)/gu, '')
+    .replace(/<assistant_citations\b[^>]*>[\s\S]*?(?:<\/assistant_citations>|$)/gu, '')
     .replace(/<runtime_info>[\s\S]*?(?:<\/runtime_info>|$)/gu, '')
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?(?:<\/ADDITIONAL_METADATA>|$)/gu, '')
     .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?(?:<\/USER_SETTINGS_CHANGE>|$)/gu, '')
@@ -68,6 +72,7 @@ export function cleanUserText(raw) {
     .replace(/<task-notification>[\s\S]*?(?:<\/task-notification>|$)/gu, '')
     .replace(/<CONTEXT_SUMMARY>[\s\S]*?(?:<\/CONTEXT_SUMMARY>|$)/gu, '')
     .replace(/<\/?(?:USER_REQUEST|user_request)>/gu, '')
+    .replace(/\[(?:Response|Thread|Image):(?:[^[\]]|\[[^\]]*\])*?;\s*ref=[^\]]+\]/gu, '')
     .replace(/\s+/gu, ' ')
     .trim();
   if (hadHarness && HARNESS_PREFIX_ONLY_RE.test(text)) return '';
@@ -207,6 +212,7 @@ export function extractPromptsFromJsonl(
 ) {
   const candidates = [];
   const truncatedSteps = new Set();
+  let firstUserCandidate = null;
   for (const line of text.split('\n')) {
     if (!line) continue;
     if (runtime === 'antigravity' && !line.includes('"USER_INPUT"')) continue;
@@ -221,6 +227,7 @@ export function extractPromptsFromJsonl(
 
     let raw = '';
     let ts = Number.NaN;
+    let isTruncated = false;
     if (runtime === 'antigravity') {
       if (
         row.type !== 'USER_INPUT' ||
@@ -233,13 +240,10 @@ export function extractPromptsFromJsonl(
       }
       raw = typeof row.content === 'string' ? row.content : '';
       ts = Date.parse(row.created_at ?? '');
-      if (
+      isTruncated =
         Array.isArray(row.truncated_fields) &&
         row.truncated_fields.includes('content') &&
-        Number.isInteger(row.step_index)
-      ) {
-        truncatedSteps.add(row.step_index);
-      }
+        Number.isInteger(row.step_index);
     } else if (runtime === 'claude') {
       if (
         row.type !== 'user' ||
@@ -273,13 +277,24 @@ export function extractPromptsFromJsonl(
       ts = Date.parse(row.timestamp ?? '');
     }
 
+    const candidate = { raw, stepIndex: row.step_index, ts };
+    if (firstUserCandidate === null) {
+      firstUserCandidate = candidate;
+      if (isTruncated) truncatedSteps.add(row.step_index);
+    }
     if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) {
       continue;
     }
-    candidates.push({ raw, stepIndex: row.step_index, ts });
+    if (isTruncated) truncatedSteps.add(row.step_index);
+    candidates.push(candidate);
   }
 
   const fullByStep = runtime === 'antigravity' ? loadFullUserContents(sourceFile, truncatedSteps) : new Map();
+  const isPandoraTranscript =
+    firstUserCandidate !== null &&
+    PANDORA_TRANSCRIPT_START_RE.test(
+      cleanUserText(fullByStep.get(firstUserCandidate.stepIndex) ?? firstUserCandidate.raw)
+    );
   const out = [];
   for (const candidate of candidates) {
     const raw = fullByStep.get(candidate.stepIndex) ?? candidate.raw;
@@ -287,7 +302,7 @@ export function extractPromptsFromJsonl(
     if (assistantPrefixes && cleaned.length >= 50 && assistantPrefixes.has(cleaned.slice(0, 60))) {
       continue;
     }
-    const kind = classifyPrompt(cleaned);
+    const kind = !cleaned ? 'empty' : isPandoraTranscript ? 'automated' : classifyPrompt(cleaned);
     if (kind === 'empty') continue;
     if (kind === 'automated' && !includeAutomated) continue;
     out.push({
@@ -307,8 +322,8 @@ const listRecentTranscripts = (home, sinceMs) => {
   const push = (file, runtime) => {
     try {
       const st = statSync(file);
-      if (st.isFile() && st.mtimeMs >= sinceMs && st.size <= MAX_FILE_BYTES) {
-        files.push({ file, mtimeMs: st.mtimeMs, runtime });
+      if (st.isFile() && st.mtimeMs >= sinceMs) {
+        files.push({ file, mtimeMs: st.mtimeMs, runtime, size: st.size });
       }
     } catch {
       // Skip unreadable or vanished transcript files.
@@ -361,7 +376,7 @@ const listRecentTranscripts = (home, sinceMs) => {
 };
 
 const SUBAGENT_TRANSCRIPT_HEAD_RE =
-  /Act as the (?:implementation|research|review|design|test|general) sub-agent for this task\.|You are an ephemeral (?:aswap|operator|pinned-\w+) |Read (?:and (?:follow|execute) )?`?\/[^\s`]+\/(?:docs\/plans\/artifacts|pstack\/skills\/poteto-mode|providers\/antigravity)\//u;
+  /Act as the (?:implementation|research|review|design|test|general) sub-agent for this task\.|You are an ephemeral (?:aswap|operator|pinned-\w+) |You are the (?:independent read-only Reviewer|Synthetic Founder gate|Round \d+ Audit Lead)\b|You are a thin Pandora decision relay\b|We are running a Pandora'?s Box loop\b|Here are the latest numbers after the last commit\b|Read (?:and (?:follow|execute) )?`?\/[^\s`]+\/(?:docs\/plans\/artifacts|pstack\/skills\/poteto-mode|providers\/antigravity)\//u;
 
 const OWNER_REPEAT_THEMES = [
   {
@@ -447,6 +462,19 @@ export function summarizeAutomatedPrompts(entries) {
   };
 }
 
+function readHeadUtf8(file, buf) {
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, n).toString('utf-8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = {}) {
   const repoName = path.basename(targetRoot);
   const esc = repoName.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -455,21 +483,29 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
   const all = [];
   const automated = [];
   const matched = [];
+  const usageFiles = [];
   const assistantPrefixes = new Set();
+  const headBuf = Buffer.allocUnsafe(12_000);
 
   let humanScanned = 0;
   let autoScanned = 0;
 
-  for (const { file, runtime } of transcripts) {
-    if (humanScanned >= MAX_SCAN_FILES && autoScanned >= MAX_SUBAGENT_SCAN_FILES) break;
-    let text;
-    try {
-      text = readFileSync(file, 'utf-8');
-    } catch {
-      continue;
+  for (const { file, runtime, size } of transcripts) {
+    const fileMatched = matcher.test(file);
+    const needPrompts =
+      size <= MAX_FILE_BYTES &&
+      (humanScanned < MAX_SCAN_FILES || autoScanned < MAX_SUBAGENT_SCAN_FILES);
+    let head = null;
+    if (!fileMatched || needPrompts) {
+      head = readHeadUtf8(file, headBuf);
+      if (head === null) continue;
     }
-    const head = text.slice(0, 12_000);
-    if (!matcher.test(file) && !matcher.test(head)) continue;
+    if (!fileMatched && !matcher.test(head)) continue;
+
+    const usageEntry = { file, runtime, size };
+    usageFiles.push(usageEntry);
+
+    if (!needPrompts) continue;
     const isSubagent = SUBAGENT_TRANSCRIPT_HEAD_RE.test(head);
     if (isSubagent) {
       if (autoScanned >= MAX_SUBAGENT_SCAN_FILES) continue;
@@ -478,6 +514,13 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
       if (humanScanned >= MAX_SCAN_FILES) continue;
       humanScanned += 1;
     }
+    let text;
+    try {
+      text = readFileSync(file, 'utf-8');
+    } catch {
+      continue;
+    }
+    usageEntry.text = text;
     matched.push({ file, runtime, text });
     collectAssistantPrefixes(text, runtime, assistantPrefixes);
   }
@@ -518,159 +561,250 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
     recentCorrections: deduped.filter((e) => e.kind === 'correction').slice(0, MAX_PROMPTS),
     recentRequests: deduped.filter((e) => e.kind === 'request').slice(0, 20),
     repeatThemes: summarizeOwnerRepeatThemes(deduped),
+    totalMatchedTranscripts: usageFiles.length,
+    usageFiles,
   };
 }
 
 const numOrZero = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
 
+const USAGE_LINE_NEEDLES = {
+  antigravity: '"PLANNER_RESPONSE"',
+  claude: '"usage"',
+  codex: 'token_count',
+};
+const USAGE_LINE_NEEDLE_BUFS = {
+  antigravity: Buffer.from(USAGE_LINE_NEEDLES.antigravity),
+  claude: Buffer.from(USAGE_LINE_NEEDLES.claude),
+  codex: Buffer.from(USAGE_LINE_NEEDLES.codex),
+};
+
+function createUsageAccumulator(runtime, sinceMs = Number.NaN) {
+  let bestCodex = null;
+  let codexTurns = 0;
+  const byKey = new Map();
+  let seq = 0;
+
+  return {
+    feedLine(line) {
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (runtime === 'codex') {
+        if (row.type !== 'event_msg' || row.payload?.type !== 'token_count') return;
+        const ts = Date.parse(row.timestamp ?? '');
+        if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) return;
+        const u = row.payload?.info?.total_token_usage;
+        if (!u || typeof u !== 'object') return;
+        const rawInput = numOrZero(u.input_tokens);
+        const cached = numOrZero(u.cached_input_tokens);
+        const cacheWrite = numOrZero(u.cache_write_input_tokens);
+        const uncachedInput = Math.max(0, rawInput - cached - cacheWrite);
+        const output = numOrZero(u.output_tokens);
+        const curTotal = numOrZero(u.total_tokens) || rawInput + output;
+        if (!bestCodex || curTotal >= bestCodex.totalTokens) {
+          bestCodex = {
+            cachedInputTokens: cached,
+            cacheWriteTokens: cacheWrite,
+            inputTokens: uncachedInput,
+            outputTokens: output,
+            reasoningTokens: numOrZero(u.reasoning_output_tokens),
+            totalTokens: curTotal,
+          };
+        }
+        codexTurns += 1;
+      } else if (runtime === 'claude') {
+        if (row.type !== 'assistant') return;
+        const u = row.message?.usage;
+        if (!u || typeof u !== 'object') return;
+        const ts = Date.parse(row.timestamp ?? '');
+        if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) return;
+        const key = row.message?.id || row.requestId || row.uuid || `seq:${seq++}`;
+        const entry = {
+          cachedInputTokens: numOrZero(u.cache_read_input_tokens),
+          cacheWriteTokens: numOrZero(u.cache_creation_input_tokens),
+          inputTokens: numOrZero(u.input_tokens),
+          outputTokens: numOrZero(u.output_tokens),
+          reasoningTokens: numOrZero(u.output_tokens_details?.thinking_tokens),
+        };
+        const prev = byKey.get(key);
+        if (!prev || entry.outputTokens >= prev.outputTokens) {
+          byKey.set(key, entry);
+        }
+      } else if (runtime === 'antigravity') {
+        if (row.type !== 'PLANNER_RESPONSE') return;
+        const ts = Date.parse(row.created_at ?? '');
+        if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) return;
+        if (typeof row.input_tokens !== 'number' && typeof row.output_tokens !== 'number') {
+          return;
+        }
+        const key = Number.isInteger(row.step_index) ? `step:${row.step_index}` : `seq:${seq++}`;
+        byKey.set(key, {
+          cachedInputTokens: numOrZero(row.cache_read_tokens),
+          cacheWriteTokens: numOrZero(row.cache_write_tokens),
+          inputTokens: numOrZero(row.input_tokens),
+          outputTokens: numOrZero(row.output_tokens),
+          reasoningTokens: numOrZero(row.thinking_tokens ?? row.reasoning_tokens),
+        });
+      }
+    },
+    finish() {
+      let inputTokens = 0;
+      let cachedInputTokens = 0;
+      let cacheWriteTokens = 0;
+      let outputTokens = 0;
+      let reasoningTokens = 0;
+      let totalTokens = 0;
+      let turns = 0;
+      let hasUsage = false;
+
+      if (runtime === 'codex') {
+        if (bestCodex) {
+          hasUsage = true;
+          turns = codexTurns;
+          ({
+            cachedInputTokens,
+            cacheWriteTokens,
+            inputTokens,
+            outputTokens,
+            reasoningTokens,
+            totalTokens,
+          } = bestCodex);
+        }
+      } else if (runtime === 'claude' || runtime === 'antigravity') {
+        for (const u of byKey.values()) {
+          hasUsage = true;
+          turns += 1;
+          inputTokens += u.inputTokens;
+          cachedInputTokens += u.cachedInputTokens;
+          cacheWriteTokens += u.cacheWriteTokens;
+          outputTokens += u.outputTokens;
+          reasoningTokens += u.reasoningTokens;
+        }
+        totalTokens = inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens;
+      }
+
+      return {
+        cachedInputTokens,
+        cacheWriteTokens,
+        hasUsage,
+        inputTokens,
+        outputTokens,
+        reasoningTokens,
+        runtime,
+        totalTokens,
+        turns,
+        uncachedPlusOutputTokens: Math.max(0, totalTokens - cachedInputTokens),
+      };
+    },
+  };
+}
+
+function scanFileMatchingLines(file, needleBuf, onLine, { chunkBuf, maxLineBytes = MAX_STREAM_LINE_BYTES } = {}) {
+  const buf = chunkBuf ?? Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+  let fd;
+  let truncated = false;
+  try {
+    fd = openSync(file, 'r');
+    let carry = Buffer.alloc(0);
+    let skippingLongLine = false;
+    const overlap = Math.max(0, needleBuf.length - 1);
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      let slice = buf.subarray(0, n);
+      if (skippingLongLine) {
+        const combined = carry.length > 0 ? Buffer.concat([carry, slice]) : slice;
+        const firstNl = combined.indexOf(10);
+        if (firstNl === -1) {
+          if (combined.indexOf(needleBuf) !== -1) truncated = true;
+          carry = overlap > 0 && combined.length > overlap
+            ? Buffer.from(combined.subarray(combined.length - overlap))
+            : Buffer.from(combined);
+          continue;
+        }
+        if (combined.subarray(0, firstNl).indexOf(needleBuf) !== -1) truncated = true;
+        skippingLongLine = false;
+        carry = Buffer.alloc(0);
+        slice = combined.subarray(firstNl + 1);
+        if (slice.length === 0) continue;
+      }
+      const data = carry.length > 0 ? Buffer.concat([carry, slice]) : slice;
+      const lastNl = data.lastIndexOf(10);
+      if (lastNl === -1) {
+        if (data.length > maxLineBytes) {
+          if (data.indexOf(needleBuf) !== -1) truncated = true;
+          skippingLongLine = true;
+          carry = overlap > 0 ? Buffer.from(data.subarray(data.length - overlap)) : Buffer.alloc(0);
+        } else {
+          carry = Buffer.from(data);
+        }
+        continue;
+      }
+      const complete = data.subarray(0, lastNl);
+      let searchPos = 0;
+      while (searchPos < complete.length) {
+        const hit = complete.indexOf(needleBuf, searchPos);
+        if (hit === -1) break;
+        const prevNl = complete.lastIndexOf(10, hit);
+        const lineStart = prevNl === -1 ? 0 : prevNl + 1;
+        const nextNl = complete.indexOf(10, hit);
+        const lineEnd = nextNl === -1 ? complete.length : nextNl;
+        onLine(complete.subarray(lineStart, lineEnd).toString('utf-8'));
+        if (nextNl === -1) break;
+        searchPos = nextNl + 1;
+      }
+      carry = lastNl + 1 < data.length ? Buffer.from(data.subarray(lastNl + 1)) : Buffer.alloc(0);
+    }
+    if (!skippingLongLine && carry.length > 0 && carry.indexOf(needleBuf) !== -1) {
+      onLine(carry.toString('utf-8'));
+    }
+  } catch {
+    return { readFailed: true, truncated };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  return { readFailed: false, truncated };
+}
+
 /**
- * Extract idempotent per-session token usage from a transcript JSONL.
+ * Extract idempotent per-session token usage from a transcript JSONL string.
  * Codex token_count is cumulative (take terminal/max counter once);
  * Claude assistant rows dedupe by message.id/requestId;
  * Antigravity PLANNER_RESPONSE rows dedupe by step_index.
  */
 export function extractUsageFromJsonl(text, { runtime, sinceMs = Number.NaN } = {}) {
-  let inputTokens = 0;
-  let cachedInputTokens = 0;
-  let cacheWriteTokens = 0;
-  let outputTokens = 0;
-  let reasoningTokens = 0;
-  let totalTokens = 0;
-  let turns = 0;
-  let hasUsage = false;
-
-  if (runtime === 'codex') {
-    let best = null;
+  const acc = createUsageAccumulator(runtime, sinceMs);
+  const needle = USAGE_LINE_NEEDLES[runtime];
+  if (needle && typeof text === 'string') {
     for (const line of text.split('\n')) {
-      if (!line || !line.includes('token_count')) continue;
-      let row;
-      try {
-        row = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (row.type !== 'event_msg' || row.payload?.type !== 'token_count') continue;
-      const ts = Date.parse(row.timestamp ?? '');
-      if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) continue;
-      const u = row.payload?.info?.total_token_usage;
-      if (!u || typeof u !== 'object') continue;
-      const rawInput = numOrZero(u.input_tokens);
-      const cached = numOrZero(u.cached_input_tokens);
-      const cacheWrite = numOrZero(u.cache_write_input_tokens);
-      const uncachedInput = Math.max(0, rawInput - cached - cacheWrite);
-      const output = numOrZero(u.output_tokens);
-      const curTotal = numOrZero(u.total_tokens) || rawInput + output;
-      if (!best || curTotal >= best.totalTokens) {
-        best = {
-          cachedInputTokens: cached,
-          cacheWriteTokens: cacheWrite,
-          inputTokens: uncachedInput,
-          outputTokens: output,
-          reasoningTokens: numOrZero(u.reasoning_output_tokens),
-          totalTokens: curTotal,
-        };
-      }
-      turns += 1;
+      if (!line || !line.includes(needle)) continue;
+      acc.feedLine(line);
     }
-    if (best) {
-      hasUsage = true;
-      ({
-        cachedInputTokens,
-        cacheWriteTokens,
-        inputTokens,
-        outputTokens,
-        reasoningTokens,
-        totalTokens,
-      } = best);
-    }
-  } else if (runtime === 'claude') {
-    const byMsg = new Map();
-    let seq = 0;
-    for (const line of text.split('\n')) {
-      if (!line || !line.includes('"usage"')) continue;
-      let row;
-      try {
-        row = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (row.type !== 'assistant') continue;
-      const u = row.message?.usage;
-      if (!u || typeof u !== 'object') continue;
-      const ts = Date.parse(row.timestamp ?? '');
-      if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) continue;
-      const key = row.message?.id || row.requestId || row.uuid || `seq:${seq++}`;
-      const entry = {
-        cachedInputTokens: numOrZero(u.cache_read_input_tokens),
-        cacheWriteTokens: numOrZero(u.cache_creation_input_tokens),
-        inputTokens: numOrZero(u.input_tokens),
-        outputTokens: numOrZero(u.output_tokens),
-        reasoningTokens: numOrZero(u.output_tokens_details?.thinking_tokens),
-      };
-      const prev = byMsg.get(key);
-      if (!prev || entry.outputTokens >= prev.outputTokens) {
-        byMsg.set(key, entry);
-      }
-    }
-    for (const u of byMsg.values()) {
-      hasUsage = true;
-      turns += 1;
-      inputTokens += u.inputTokens;
-      cachedInputTokens += u.cachedInputTokens;
-      cacheWriteTokens += u.cacheWriteTokens;
-      outputTokens += u.outputTokens;
-      reasoningTokens += u.reasoningTokens;
-    }
-    totalTokens = inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens;
-  } else if (runtime === 'antigravity') {
-    const byStep = new Map();
-    let seq = 0;
-    for (const line of text.split('\n')) {
-      if (!line || !line.includes('"PLANNER_RESPONSE"')) continue;
-      let row;
-      try {
-        row = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (row.type !== 'PLANNER_RESPONSE') continue;
-      const ts = Date.parse(row.created_at ?? '');
-      if (Number.isFinite(sinceMs) && Number.isFinite(ts) && ts < sinceMs) continue;
-      if (typeof row.input_tokens !== 'number' && typeof row.output_tokens !== 'number') {
-        continue;
-      }
-      const key = Number.isInteger(row.step_index) ? `step:${row.step_index}` : `seq:${seq++}`;
-      byStep.set(key, {
-        cachedInputTokens: numOrZero(row.cache_read_tokens),
-        cacheWriteTokens: numOrZero(row.cache_write_tokens),
-        inputTokens: numOrZero(row.input_tokens),
-        outputTokens: numOrZero(row.output_tokens),
-        reasoningTokens: numOrZero(row.thinking_tokens ?? row.reasoning_tokens),
-      });
-    }
-    for (const u of byStep.values()) {
-      hasUsage = true;
-      turns += 1;
-      inputTokens += u.inputTokens;
-      cachedInputTokens += u.cachedInputTokens;
-      cacheWriteTokens += u.cacheWriteTokens;
-      outputTokens += u.outputTokens;
-      reasoningTokens += u.reasoningTokens;
-    }
-    totalTokens = inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens;
   }
+  return acc.finish();
+}
 
-  return {
-    cachedInputTokens,
-    cacheWriteTokens,
-    hasUsage,
-    inputTokens,
-    outputTokens,
-    reasoningTokens,
-    runtime,
-    totalTokens,
-    turns,
-  };
+/** Stream-extract idempotent per-session token usage from any size JSONL file with bounded memory. */
+export function extractUsageFromFile(
+  file,
+  { chunkBuf, maxLineBytes = MAX_STREAM_LINE_BYTES, runtime, sinceMs = Number.NaN } = {}
+) {
+  const acc = createUsageAccumulator(runtime, sinceMs);
+  const needleBuf = USAGE_LINE_NEEDLE_BUFS[runtime];
+  if (!needleBuf) {
+    return { ...acc.finish(), readFailed: false, truncated: false };
+  }
+  const { readFailed, truncated } = scanFileMatchingLines(
+    file,
+    needleBuf,
+    (line) => acc.feedLine(line),
+    { chunkBuf, maxLineBytes }
+  );
+  return { ...acc.finish(), readFailed, truncated };
 }
 
 export function summarizeAgentUsage(
@@ -679,40 +813,26 @@ export function summarizeAgentUsage(
     commits = [],
     greenCommits = new Set(),
     retries = 0,
+    sampled = false,
     sinceMs = Number.NaN,
+    skippedOversizedFiles = 0,
   } = {}
 ) {
+  const makeBucket = () => ({
+    cachedInputTokens: 0,
+    cacheWriteTokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    sessionsScanned: 0,
+    sessionsWithUsage: 0,
+    totalTokens: 0,
+    uncachedPlusOutputTokens: 0,
+  });
   const providers = {
-    antigravity: {
-      cachedInputTokens: 0,
-      cacheWriteTokens: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      reasoningTokens: 0,
-      sessionsScanned: 0,
-      sessionsWithUsage: 0,
-      totalTokens: 0,
-    },
-    claude: {
-      cachedInputTokens: 0,
-      cacheWriteTokens: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      reasoningTokens: 0,
-      sessionsScanned: 0,
-      sessionsWithUsage: 0,
-      totalTokens: 0,
-    },
-    codex: {
-      cachedInputTokens: 0,
-      cacheWriteTokens: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      reasoningTokens: 0,
-      sessionsScanned: 0,
-      sessionsWithUsage: 0,
-      totalTokens: 0,
-    },
+    antigravity: makeBucket(),
+    claude: makeBucket(),
+    codex: makeBucket(),
   };
   const landedSessionIds = new Set();
   for (const commit of commits) {
@@ -720,11 +840,22 @@ export function summarizeAgentUsage(
     landedSessionIds.add(commit.session);
   }
 
+  let totalSkippedOversized = Math.max(0, Number(skippedOversizedFiles) || 0);
+  const streamBuf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+
   for (const item of matchedTranscripts) {
     const bucket = providers[item.runtime];
     if (!bucket) continue;
     bucket.sessionsScanned += 1;
-    const u = extractUsageFromJsonl(item.text, { runtime: item.runtime, sinceMs });
+    let u;
+    if (typeof item.text === 'string') {
+      u = extractUsageFromJsonl(item.text, { runtime: item.runtime, sinceMs });
+    } else if (typeof item.file === 'string') {
+      u = extractUsageFromFile(item.file, { chunkBuf: streamBuf, runtime: item.runtime, sinceMs });
+      if (u.truncated || u.readFailed) totalSkippedOversized += 1;
+    } else {
+      continue;
+    }
     if (!u.hasUsage) continue;
     bucket.sessionsWithUsage += 1;
     bucket.inputTokens += u.inputTokens;
@@ -733,8 +864,10 @@ export function summarizeAgentUsage(
     bucket.outputTokens += u.outputTokens;
     bucket.reasoningTokens += u.reasoningTokens;
     bucket.totalTokens += u.totalTokens;
+    bucket.uncachedPlusOutputTokens += u.uncachedPlusOutputTokens;
   }
 
+  const usageSampled = Boolean(sampled || totalSkippedOversized > 0);
   const totals = {
     cachedInputTokens: 0,
     cacheHitPct: null,
@@ -744,7 +877,10 @@ export function summarizeAgentUsage(
     reasoningTokens: 0,
     sessionsScanned: 0,
     sessionsWithUsage: 0,
+    skippedOversizedFiles: totalSkippedOversized,
     totalTokens: 0,
+    uncachedPlusOutputTokens: 0,
+    usageSampled,
     usdSpend: null,
   };
   for (const p of Object.values(providers)) {
@@ -756,6 +892,7 @@ export function summarizeAgentUsage(
     totals.outputTokens += p.outputTokens;
     totals.reasoningTokens += p.reasoningTokens;
     totals.totalTokens += p.totalTokens;
+    totals.uncachedPlusOutputTokens += p.uncachedPlusOutputTokens;
   }
   const inputDenominator =
     totals.inputTokens + totals.cachedInputTokens + totals.cacheWriteTokens;
@@ -773,11 +910,11 @@ export function summarizeAgentUsage(
       landedSessions: landedSessionIds.size,
       retries,
       tokensPerLandedCommit:
-        landedCommits > 0 && totals.totalTokens > 0
+        !usageSampled && landedCommits > 0 && totals.totalTokens > 0
           ? Math.round(totals.totalTokens / landedCommits)
           : null,
       tokensPerVerifiedGreenCommit:
-        verifiedGreenCommits > 0 && totals.totalTokens > 0
+        !usageSampled && verifiedGreenCommits > 0 && totals.totalTokens > 0
           ? Math.round(totals.totalTokens / verifiedGreenCommits)
           : null,
       unverifiedLandedCommits,
@@ -1778,7 +1915,20 @@ export function computeConvergenceOverrides(report, priorHistory = []) {
     });
   }
   const delivery = report.codeHealth?.deliveryBytes;
-  if (delivery?.status === 'stale') {
+  const activeReds = Array.isArray(report.queue?.localCi?.red)
+    ? report.queue.localCi.red
+    : [];
+  const bundleRedSteps = activeReds.filter(
+    (step) => step === 'consumer-bundle-budget' || step === 'consumer-bundle-packages'
+  );
+  if (bundleRedSteps.length > 0) {
+    overrides.push({
+      detail: `Local CI bundle budget check is red (${bundleRedSteps.join(', ')})`,
+      id: 'consumer-bundle-budget-red',
+      severity: 'block',
+    });
+  }
+  if (delivery?.status === 'stale' && delivery.staleReason !== 'sha-behind') {
     overrides.push({
       detail: `deliveryBytes stale (${delivery.staleReason ?? 'unknown'}): measured at ${delivery.commit ?? 'unknown'}, HEAD ${delivery.headCommit ?? 'unknown'}`,
       id: 'stale-delivery-bytes',
@@ -1864,7 +2014,7 @@ export function collectRetro(
   const priorHistory = readRetroHistory(commonDir);
   const lastRetroMs = Date.parse(priorHistory.at(-1)?.at ?? '');
   const promptData = collectOwnerPrompts(mainRoot, { home, sinceMs });
-  const { automated: automatedPrompts, matchedFiles, ...ownerPrompts } = promptData;
+  const { automated: automatedPrompts, matchedFiles, usageFiles, ...ownerPrompts } = promptData;
   const queue = includeExternal
     ? collectQueueAndThreads(mainRoot, resolved, commonDir, home, sinceMs, {
         lastRetroMs: Number.isFinite(lastRetroMs) ? lastRetroMs : null,
@@ -1876,7 +2026,7 @@ export function collectRetro(
     days,
     queue.localCi?.green ?? null
   );
-  const agentUsage = summarizeAgentUsage(matchedFiles ?? [], {
+  const agentUsage = summarizeAgentUsage(usageFiles ?? matchedFiles ?? [], {
     commits: outcomeCommits,
     greenCommits,
     retries: queue.localCiEvents?.counts?.['resume-failed'] ?? 0,
@@ -1888,7 +2038,10 @@ export function collectRetro(
       `codeHealth degraded (${codeHealth.healthError?.reason ?? 'error'}): health-snapshot fell back to git-only metrics`,
     ];
   }
-  if (codeHealth.deliveryBytes?.status === 'stale') {
+  if (
+    codeHealth.deliveryBytes?.status === 'stale' &&
+    codeHealth.deliveryBytes.staleReason !== 'sha-behind'
+  ) {
     queue.warnings = [
       ...(queue.warnings ?? []),
       `deliveryBytes stale (${codeHealth.deliveryBytes.staleReason ?? 'stale'}): measured at ${codeHealth.deliveryBytes.commit ?? 'unknown'}, HEAD ${codeHealth.deliveryBytes.headCommit ?? 'unknown'}`,

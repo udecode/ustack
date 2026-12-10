@@ -19,6 +19,7 @@ import {
   computeOnNextRedWindow,
   deriveActiveLocalCiReds,
   extractPromptsFromJsonl,
+  extractUsageFromFile,
   extractUsageFromJsonl,
   findStalledClaims,
   summarizeAgentUsage,
@@ -942,7 +943,7 @@ test('collectCodeHealth surfaces degraded timeout errors and computeConvergenceO
     assert.equal(degraded.healthError?.reason, 'timeout');
     assert.equal(degraded.healthError?.timedOut, true);
 
-    const overrides = computeConvergenceOverrides(
+    const shaBehindNotBlocking = computeConvergenceOverrides(
       {
         codeHealth: {
           ...degraded,
@@ -955,19 +956,36 @@ test('collectCodeHealth surfaces degraded timeout errors and computeConvergenceO
           },
         },
         queue: {
-          localCi: { greenAgeHours: 6, greenBehindCommits: 67 },
+          localCi: { greenAgeHours: 6, greenBehindCommits: 67, red: [] },
           localCiEvents: { onNextRedPct: 68.6 },
         },
       },
       [{ metrics: { plateReactGzipKb: 1102.6 } }]
     );
-    const ids = overrides.map((o) => o.id);
+    const ids = shaBehindNotBlocking.map((o) => o.id);
     assert.ok(ids.includes('degraded-health-sensor'));
-    assert.ok(ids.includes('stale-delivery-bytes'));
+    assert.ok(!ids.includes('stale-delivery-bytes'), 'sha-behind ceiling does not block when consumer-bundle-budget is not red');
     assert.ok(ids.includes('delivery-bytes-regression:plateReactGzipKb'));
     assert.ok(!ids.includes('high-on-next-red-pct'), 'async reds on next are intentional for fast dev');
     assert.ok(!ids.includes('green-ref-lag'), 'commit lag alone does not block fast dev');
     assert.ok(!ids.includes('green-ref-stalled'), 'green advanced 6h ago is not stalled');
+
+    const bundleRedAndAgeStale = computeConvergenceOverrides({
+      codeHealth: {
+        deliveryBytes: {
+          commit: 'aaa111',
+          headCommit: 'bbb222',
+          staleReason: 'age',
+          status: 'stale',
+        },
+        status: 'ok',
+      },
+      queue: { localCi: { greenAgeHours: 2, greenBehindCommits: 1, red: ['consumer-bundle-budget'] } },
+    });
+    assert.deepEqual(
+      bundleRedAndAgeStale.map((o) => o.id),
+      ['consumer-bundle-budget-red', 'stale-delivery-bytes']
+    );
 
     const quietRepo = computeConvergenceOverrides({
       codeHealth: { status: 'ok' },
@@ -1103,6 +1121,11 @@ test('extractUsageFromJsonl is idempotent on cumulative/duplicate events and sum
   assert.equal(summary.totals.inputTokens, 6010);
   assert.equal(summary.totals.cachedInputTokens, 6000);
   assert.equal(summary.totals.totalTokens, 13290);
+  assert.equal(summary.totals.uncachedPlusOutputTokens, 7290);
+  assert.equal(summary.byProvider.codex.uncachedPlusOutputTokens, 6600);
+  assert.equal(summary.byProvider.claude.uncachedPlusOutputTokens, 690);
+  assert.equal(summary.totals.skippedOversizedFiles, 0);
+  assert.equal(summary.totals.usageSampled, false);
   assert.equal(summary.totals.usdSpend, null);
   assert.equal(summary.outcomes.landedCommits, 2);
   assert.equal(summary.outcomes.verifiedGreenCommits, 1);
@@ -1110,6 +1133,162 @@ test('extractUsageFromJsonl is idempotent on cumulative/duplicate events and sum
   assert.equal(summary.outcomes.retries, 3);
   assert.equal(summary.outcomes.tokensPerLandedCommit, 6645);
   assert.equal(summary.outcomes.tokensPerVerifiedGreenCommit, 13290);
+
+  // Sampled or skipped oversized transcripts suppress misleading per-commit ratios.
+  const sampled = summarizeAgentUsage(
+    [{ file: '/tmp/sess-a.jsonl', runtime: 'codex', text: codexLines.join('\n') }],
+    { commits: [{ sha: 'sha1' }], greenCommits: new Set(['sha1']), skippedOversizedFiles: 1 }
+  );
+  assert.equal(sampled.totals.usageSampled, true);
+  assert.equal(sampled.totals.skippedOversizedFiles, 1);
+  assert.equal(sampled.outcomes.tokensPerLandedCommit, null);
+  assert.equal(sampled.outcomes.tokensPerVerifiedGreenCommit, null);
+});
+
+test('cleanUserText strips T3 quote prefixes and assistant_citations before correction/theme matching and filters Pandora turns', (t) => {
+  const quotedApproval =
+    '[Response: agents-write is live and still broken, did we miss a gate?; ref=response_msg-123] go all';
+  assert.equal(cleanUserText(quotedApproval), 'go all');
+  assert.equal(classifyPrompt(cleanUserText(quotedApproval)), 'approval');
+
+  const quotedThreadAndImage =
+    'ship this [Thread: still red on next (5/7); ref=thread_abc-1] [Image: broken-err.png; ref=image_def-2]<assistant_citations>[{"title":"still broken"}]</assistant_citations>';
+  assert.equal(cleanUserText(quotedThreadAndImage), 'ship this');
+  assert.equal(classifyPrompt(cleanUserText(quotedThreadAndImage)), 'request');
+
+  assert.deepEqual(
+    summarizeOwnerRepeatThemes([
+      { kind: classifyPrompt(cleanUserText(quotedApproval)), text: cleanUserText(quotedApproval), thread: 't1' },
+      { kind: classifyPrompt(cleanUserText(quotedThreadAndImage)), text: cleanUserText(quotedThreadAndImage), thread: 't2' },
+    ]),
+    []
+  );
+
+  for (const pandoraTurn of [
+    'You are the independent read-only Reviewer (Neon @xhigh). Do NOT edit any repository files.',
+    'You are the Synthetic Founder gate for round 2 (attempt 1).',
+    'Here are the latest numbers after the last commit. Goal stays the same: 2x faster typing.',
+    'Pull Cut 2 and delete the wrapper layer.',
+    'Take Cut 1 now.',
+    'Go with Cut 3 and repair callers cleanly.',
+    'Run Cut 4 without caches.',
+    'Do Cut 1 first.',
+    'Go with #2 and land it cleanly.',
+    'Fix these concrete security breaks before moving to Round 2.',
+    'Fix the three regressions in packages/plitejs.',
+    'Fix three crashes before landing.',
+    'Fix four leaks found by the panel.',
+    'Fix five edge cases in selection.',
+    'Fix six broken tests.',
+    'Before moving to Round 3, repair the anchor bug.',
+    'Before moving on, delete the dead shim.',
+    'Before this closes the Ink Gauntlet, fix five real bugs exposed in the commit.',
+    'Good architectural direction, now finish the cleanup.',
+    'Solid architectural direction on the engine cut.',
+    "We are running a Pandora's Box loop toward #1 typing speed.",
+  ]) {
+    assert.equal(classifyPrompt(pandoraTurn), 'automated', `expected automated for: ${pandoraTurn}`);
+  }
+
+  // Every turn inside a transcript whose first prompt starts with Pandora's Box loop is automated,
+  // even if the first turn predates sinceMs and a later synthetic turn lacks standard prefixes.
+  const pandoraJsonl = [
+    JSON.stringify({
+      content: "<USER_REQUEST>\nWe are running a Pandora's Box loop for core perf.\n</USER_REQUEST>",
+      created_at: '2026-12-01T00:00:00Z',
+      source: 'USER_EXPLICIT',
+      step_index: 1,
+      type: 'USER_INPUT',
+    }),
+    JSON.stringify({
+      content: '<USER_REQUEST>\nThat wrapper is still broken, rip it out completely.\n</USER_REQUEST>',
+      created_at: '2026-12-09T12:00:00Z',
+      source: 'USER_EXPLICIT',
+      step_index: 2,
+      type: 'USER_INPUT',
+    }),
+  ].join('\n');
+  const sinceMs = Date.parse('2026-12-05T00:00:00Z');
+  assert.deepEqual(extractPromptsFromJsonl(pandoraJsonl, { runtime: 'antigravity', sinceMs }), []);
+  const withAuto = extractPromptsFromJsonl(pandoraJsonl, {
+    includeAutomated: true,
+    runtime: 'antigravity',
+    sinceMs,
+  });
+  assert.equal(withAuto.length, 1);
+  assert.equal(withAuto[0].kind, 'automated');
+
+  // Streaming usage extraction works without loading full file into prompt scan and handles chunk boundaries.
+  const base = mkdtempSync(path.join(tmpdir(), 'retro-stream-usage-'));
+  t.after(() => rmSync(base, { force: true, recursive: true }));
+  const streamFile = path.join(base, 'large-transcript.jsonl');
+  const paddingLine = JSON.stringify({ payload: 'x'.repeat(20_000), type: 'TOOL_RESULT' });
+  const usageRows = [
+    paddingLine,
+    paddingLine,
+    JSON.stringify({
+      cache_read_tokens: 1500,
+      cache_write_tokens: 200,
+      created_at: '2026-12-09T10:00:00Z',
+      input_tokens: 300,
+      output_tokens: 100,
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+    }),
+    paddingLine,
+    JSON.stringify({
+      cache_read_tokens: 2500,
+      cache_write_tokens: 0,
+      created_at: '2026-12-09T10:05:00Z',
+      input_tokens: 400,
+      output_tokens: 200,
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+    }),
+  ];
+  writeFileSync(streamFile, `${usageRows.join('\n')}\n`);
+  const streamed = extractUsageFromFile(streamFile, {
+    chunkBuf: Buffer.allocUnsafe(4096),
+    runtime: 'antigravity',
+    sinceMs,
+  });
+  assert.equal(streamed.readFailed, false);
+  assert.equal(streamed.truncated, false);
+  assert.equal(streamed.totalTokens, 5200);
+  assert.equal(streamed.uncachedPlusOutputTokens, 1200);
+
+  // Uncapped collectOwnerPrompts captures usageFiles beyond the 160+160 prompt scan cap.
+  const repo = path.join(base, 'demo-uncapped');
+  const fakeHome = path.join(base, 'home');
+  mkdirSync(repo, { recursive: true });
+  const claudeDir = path.join(fakeHome, '.claude/projects/-tmp-demo-uncapped');
+  mkdirSync(claudeDir, { recursive: true });
+  const nowIso = new Date().toISOString();
+  const sampleClaude = JSON.stringify({
+    message: {
+      id: 'm1',
+      usage: { cache_creation_input_tokens: 50, cache_read_input_tokens: 100, input_tokens: 20, output_tokens: 30 },
+    },
+    timestamp: nowIso,
+    type: 'assistant',
+  });
+  for (let i = 0; i < 165; i += 1) {
+    writeFileSync(path.join(claudeDir, `sess-${i}.jsonl`), `${sampleClaude}\n`);
+  }
+  const collected = collectOwnerPrompts(repo, { home: fakeHome, sinceMs: Date.now() - 86_400_000 });
+  assert.equal(collected.matchedTranscripts, 160, 'prompt scan stays capped at MAX_SCAN_FILES');
+  assert.equal(collected.totalMatchedTranscripts, 165, 'usage scan is uncapped across all matched transcripts');
+  const uncappedUsage = summarizeAgentUsage(collected.usageFiles, {
+    commits: [{ sha: 'c1' }],
+    greenCommits: new Set(['c1']),
+    sinceMs: Date.now() - 86_400_000,
+  });
+  assert.equal(uncappedUsage.totals.sessionsScanned, 165);
+  assert.equal(uncappedUsage.totals.sessionsWithUsage, 165);
+  assert.equal(uncappedUsage.totals.totalTokens, 165 * 200);
+  assert.equal(uncappedUsage.totals.uncachedPlusOutputTokens, 165 * 100);
+  assert.equal(uncappedUsage.totals.usageSampled, false);
+  assert.equal(uncappedUsage.outcomes.tokensPerLandedCommit, 165 * 200);
 });
 
 test('detectRetroRelapses scans all-time history and collectLocalCiEvents exposes sinceLastRetro + 30d horizons', () => {
