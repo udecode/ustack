@@ -331,29 +331,10 @@ export function computeProdLocDelta(
   };
 }
 
-export function checkAntiBloatGate({
-  cumulativeNetProdLoc = 0,
-  maxNetProdLoc = DEFAULT_MAX_NET_PROD_LOC.converge,
-  filesNearCeiling = [],
-} = {}) {
-  const reasons = [];
-  if (cumulativeNetProdLoc > maxNetProdLoc) {
-    reasons.push(
-      `cumulative net prod LOC +${cumulativeNetProdLoc} exceeds budget +${maxNetProdLoc}`
-    );
-  }
-  if (filesNearCeiling.length >= 3) {
-    const names = filesNearCeiling
-      .slice(0, 5)
-      .map((f) => `${f.path} (${f.lines}L)`)
-      .join(', ');
-    reasons.push(
-      `${filesNearCeiling.length} grown prod files crowd the file-size ceiling (${names})`
-    );
-  }
+export function checkAntiBloatGate() {
   return {
-    reason: reasons.join('; '),
-    triggered: reasons.length > 0,
+    reason: '',
+    triggered: false,
   };
 }
 
@@ -420,7 +401,7 @@ export function formatLaunchProposal({
     '',
     `- **Auto-picked mode:** \`${resolvedMode}\` (${modeReason})`,
     `- **Vision-aligned goal:** ${goal}`,
-    `- **Vision guardrails:** ${visionSource ? `\`${visionSource}\` + ` : ''}first-principles redesign (KISS, hard cuts over glue), zero speculative substrate/core bloat, net prod LOC budget \`+${maxNetProdLoc}\` (exceeding forces a subtraction round).`,
+    `- **Vision guardrails:** ${visionSource ? `\`${visionSource}\` + ` : ''}first-principles redesign (KISS, hard cuts over glue), zero speculative substrate/core bloat, architectural simplicity without arbitrary line caps.`,
   ];
   if (resolvedMode === 'converge') {
     lines.push(

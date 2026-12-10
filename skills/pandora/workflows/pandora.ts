@@ -521,27 +521,11 @@ function buildAntiBloatBanner(args: {
   maxNetProdLoc: number;
   nearCeilingFiles: ReadonlyArray<{ path: string; lines: number }>;
 }): { triggered: boolean; banner: string } {
-  const reasons: string[] = [];
-  if (args.cumulativeNetProdLoc > args.maxNetProdLoc) {
-    reasons.push(
-      `cumulative net prod LOC is +${args.cumulativeNetProdLoc}, above budget +${args.maxNetProdLoc}`
-    );
-  }
-  if (args.nearCeilingFiles.length >= 3) {
-    const sample = args.nearCeilingFiles
-      .slice(0, 5)
-      .map((f) => `${f.path} (${f.lines}L)`)
-      .join(', ');
-    reasons.push(
-      `${args.nearCeilingFiles.length} grown prod files crowd the file-size ceiling (${sample})`
-    );
-  }
-  const triggered = reasons.length > 0;
   const sign = args.cumulativeNetProdLoc >= 0 ? '+' : '';
-  const banner = triggered
-    ? `ANTI-BLOAT RATCHET ACTIVE (${reasons.join('; ')}): REJECT additive cuts. This round MUST be a first-principles subtraction or unification cut (net prod LOC <= 0) that deletes glue, merges duplicate paths, or shrinks bloated files before any new capability is allowed.`
-    : `Net prod LOC budget: ${sign}${args.cumulativeNetProdLoc} / +${args.maxNetProdLoc} (stay lean; prefer deleting/unifying over adding glue).`;
-  return { triggered, banner };
+  return {
+    triggered: false,
+    banner: `Cumulative net prod LOC observed: ${sign}${args.cumulativeNetProdLoc} (informational only, no hard file-line or net-LOC cap; stay lean by deleting/unifying duplicate layers instead of code-golfing).`,
+  };
 }
 
 function buildConvergeScoutPrompt(args: {
@@ -654,7 +638,7 @@ SCOPE:
 - Reference peers: ${peerLine}
 - Downstream consumers to inspect on disk right now: ${consumerLine}
 - Explicit out-of-scope / blocked (NEVER flag these as majorGaps): ${outLine}
-- Cumulative net prod LOC so far: ${sign}${args.cumulativeNetProdLoc} / +${args.maxNetProdLoc}
+- Cumulative net prod LOC observed so far: ${sign}${args.cumulativeNetProdLoc} (informational only; judge architectural bloat, never line counts)
 
 CURRENT ROADMAP (for context on deferred taste/P2 items only; verify claims directly in source):
 \`\`\`markdown
@@ -1292,7 +1276,6 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
             `- Peers: ${peers.length > 0 ? peers.join(', ') : '(Scout discovers)'}`,
             `- Consumers: ${consumers.length > 0 ? consumers.join(', ') : '(Scout audits)'}`,
             `- Out of scope / blocked: ${outOfScope.length > 0 ? outOfScope.join('; ') : '(none)'}`,
-            `- Net prod LOC budget: +0 / +${maxNetProdLoc}`,
             '',
             '## Known Context & Dead Ends',
             contextNotes || '(none)',
@@ -1301,7 +1284,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
             '- (populated by Scout r1)',
             '',
             '## Cumulative Net Prod LOC',
-            `- Total: +0 / +${maxNetProdLoc}`,
+            '- Total: +0',
             '',
             '## Landed Wins',
             '(none yet)',
@@ -3009,7 +2992,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
               const rSign = roundLocDelta!.net >= 0 ? '+' : '';
               const cSign = cumulativeNetProdLoc >= 0 ? '+' : '';
               appendRoadmapLines(init.runDir, '## Cumulative Net Prod LOC', [
-                `- [r${round}] ${rSign}${roundLocDelta!.net} prod LOC (+${roundLocDelta!.added}/-${roundLocDelta!.deleted} across ${roundLocDelta!.prodFiles} files) | Total: ${cSign}${cumulativeNetProdLoc} / +${maxNetProdLoc}`,
+                `- [r${round}] ${rSign}${roundLocDelta!.net} prod LOC (+${roundLocDelta!.added}/-${roundLocDelta!.deleted} across ${roundLocDelta!.prodFiles} files) | Total: ${cSign}${cumulativeNetProdLoc}`,
               ]);
             })
           );
@@ -3060,7 +3043,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                 const cSign = cumulativeNetProdLoc >= 0 ? '+' : '';
                 logArgs.push(
                   '--impact',
-                  `${activeMode} (net prod LOC ${rSign}${roundLocDelta.net}, total ${cSign}${cumulativeNetProdLoc}/+${maxNetProdLoc})`
+                  `${activeMode} (net prod LOC ${rSign}${roundLocDelta.net}, total ${cSign}${cumulativeNetProdLoc})`
                 );
               } else {
                 logArgs.push('--impact', 'n/a (no scoreCmd)');

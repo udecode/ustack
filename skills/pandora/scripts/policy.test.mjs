@@ -498,7 +498,7 @@ describe('pandora policy and T3 workflow', () => {
       );
       assert.equal(
         checkAntiBloatGate({ cumulativeNetProdLoc: 1600, maxNetProdLoc: 1500 }).triggered,
-        true
+        false
       );
       assert.equal(
         checkAntiBloatGate({
@@ -510,7 +510,7 @@ describe('pandora policy and T3 workflow', () => {
           ],
           maxNetProdLoc: 1500,
         }).triggered,
-        true
+        false
       );
 
       writeFileSync(
