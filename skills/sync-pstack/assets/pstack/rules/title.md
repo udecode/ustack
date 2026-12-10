@@ -5,14 +5,15 @@
 
 | State | Title | Notes |
 | --- | --- | --- |
-| Casual / read-only / Settled | `<name>` | Plain name, no emoji. |
-| Active pstack | `🥔 <name>` or `🥔 <name> (ticked/total)` | Update count on step land. |
-| Queued | `⏳ <name>` | Behind `maxAutoStart`; `operator` flips to `🥔` when waking. |
-| Waiting on owner | `🟠 <name>` or `🟠 <name> (ticked/total)` | Any open question, proposal, partial/blocked scope, or stop; never auto-settled. |
-| Landed, awaiting Local CI | `⚪ <name>` | 100% landed, zero owner calls; `operator` strips `⚪` and settles once CI verifies. |
-| Local CI red / blocker | `🔴 <name>` | Flip to `🥔` or `⚪` once the fix lands on `origin/{{branch}}`. |
+| Casual / Settled | `<name>` | Plain name, no emoji. |
+| Active pstack | `🥔 <name>` or `🥔 <name> (done/total)` | Update on step land. |
+| Active Pandora | `🔥 <name>` | Keep `🔥` across rounds; never flip to `🥔`/`⚪`, no `SLOT_FREE`, never auto-settle. |
+| Queued | `⏳ <name>` | Behind `maxAutoStart`; `operator` flips to `🥔` on wake. |
+| Waiting on owner | `🟠 <name>` or `🟠 <name> (done/total)` | Open ask, proposal, blocked scope, or stop; never auto-settled. |
+| Awaiting Local CI | `⚪ <name>` | Landed, zero owner calls; `operator` strips `⚪` and settles when green. |
+| Local CI red | `🔴 <name>` | Flip to `🥔` or `⚪` once fixed on `origin/{{branch}}`. |
 | Pinned (`📌`) | Unchanged | Never rename, settle, or archive. |
 
-  - `<name>`: 1-2 telling words (or `<issue id> <1-2 words>`); keep owner's custom name. Put turn-end renames last in the final tool turn; compaction needs no rename.
-  - **Slot free ping.** When a non-pinned worker finishes (`⚪` or `🟠`), send a 1-line `SLOT_FREE [<title>] <sha or 🟠>` ping to `operator` via `t3_thread_send` in its final turn.
-  - **Settling.** Workers never self-settle; `operator` solely settles verified `⚪` threads (stripping `⚪`/`🔴`, never auto-archiving).
+  - `<name>`: 1-2 words (or `<issue id> <1-2 words>`); keep custom names. Put renames in the final tool turn; skip on compaction.
+  - **Slot free ping.** When a non-pinned, non-`🔥` worker finishes (`⚪` or `🟠`), ping `operator` with `SLOT_FREE [<title>] <sha or 🟠>` via `t3_thread_send`.
+  - **Settling.** Workers never self-settle; `operator` settles verified `⚪` threads (stripping `⚪`/`🔴`, never auto-archiving).

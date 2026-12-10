@@ -173,6 +173,12 @@ const DEFAULT_XHIGH_MODEL = {
   options: [{ id: 'thought_level', value: 'xhigh' }],
 };
 
+const DEFAULT_LIGHT_MODEL = {
+  instanceId: 'BA',
+  model: 'gemini-4-hydrogen',
+  options: [{ id: 'thought_level', value: 'low' }],
+};
+
 function slugify(text: string): string {
   return (
     text
@@ -704,6 +710,18 @@ function makePandoraBody(version: 1 | 2 | 3) {
         })
       );
 
+    const finalizeBuilderTitle = (reason: string) =>
+      isV3 && workerThread
+        ? agent.try('finalize-title', {
+            project: init.projectRoot,
+            brief: `Call t3_thread_update with { threadId: "${workerThread.threadId}", action: "rename", title: "⚪ ${init.slug}" } so the finished Pandora Builder (${reason}) drops its 🔥 marker and awaits Local CI settling. Make no other tool calls and reply "done".`,
+            model: DEFAULT_LIGHT_MODEL,
+            runtimeMode: 'full-access',
+            title: `pandora-finalize ${init.slug}`,
+            timeout: '5 minutes',
+          })
+        : Effect.void;
+
     let metaResolved = false;
 
     for (let round = startRound; round <= maxRounds; round += 1) {
@@ -726,6 +744,7 @@ function makePandoraBody(version: 1 | 2 | 3) {
           Effect.tryPromise(() => runShell(payload.goalCheckCmd!, worktreePath))
         );
         if (check.exitCode === 0) {
+          yield* finalizeBuilderTitle('goal_achieved');
           return { status: 'goal_achieved', rounds: round - 1, landedCuts };
         }
       }
@@ -922,6 +941,7 @@ function makePandoraBody(version: 1 | 2 | 3) {
           }
 
           if (enforced.action === 'goal_met') {
+            yield* finalizeBuilderTitle('goal_met');
             return { status: 'goal_met', rounds: round - 1, landedCuts };
           }
 
@@ -1300,6 +1320,7 @@ function makePandoraBody(version: 1 | 2 | 3) {
       }
     }
 
+    yield* finalizeBuilderTitle('max_rounds_reached');
     return { status: 'max_rounds_reached', rounds: maxRounds, landedCuts };
   });
 }

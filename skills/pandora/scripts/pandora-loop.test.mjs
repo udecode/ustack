@@ -420,6 +420,7 @@ describe('pandora v2 policy, prompts, and schemas', () => {
     assert.match(wfSource, /notify-door-r/);
     assert.match(wfSource, /🟠 \$\{settledTitle\}/);
     assert.match(wfSource, /Owner refinement \(must follow\)/);
+    assert.match(wfSource, /finalize-title/);
     assert.match(wfSource, /within\(\s*'pandora-score',\s*\{\s*limit:\s*1\s*\}/);
     assert.match(wfSource, /builderThreadId/);
     assert.match(wfSource, /scoreCmd/);
