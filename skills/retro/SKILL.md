@@ -53,7 +53,7 @@ Lead (`Neon @xhigh`) + skeptic (`claude-fable-5-2 @high` or `gpt-6.2-sol @xhigh`
 ## Stage 3: Dashboard + 2-Bucket Owner Menu
 
 1. If `health-snapshot.mjs` exists, refresh `docs/team/factory-health.html`, check `height <= 2000` via `html_preview`, render via `html_render` (no prose restatement).
-2. Lead with a 1-sentence blunt verdict + key deltas, then **at most 6 items** in two buckets:
+2. **Print the full 2-bucket owner menu inline in the chat reply** (overrides generic short `/bro` hand-backs; never bury Bucket A/B behind a `report.md` link or cite `Bucket A`/`B1..B3` labels without listing every item inline, even on hybrid `bold-bet` cards). Lead with a 1-sentence blunt verdict + key deltas, then **at most 6 items** in two buckets:
    - **Bucket A: Missing Mechanical Gates, Graduated `bold-bet` Categories, Auto-`/ceo` & `/retro` Self-Upgrades**
    - **Bucket B: Bold "Third-Eye" Cuts & Bets**
    Each item: **Evidence** (count/file), **Premise killed / invariant**, **Route** (`fix now`, `/pstack:correct`, `/refactoring`, `worktree thread`, `defer`). End with 1 pick line (`go all`, `go A`, `go 1,3`, `drop`) and wait.
