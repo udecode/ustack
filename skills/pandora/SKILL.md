@@ -9,11 +9,11 @@ metadata:
 
 # Pandora
 
-**Builder -> Founder -> Reviewer -> Score.** Long-running **Builder** (`BA/gemini-4-neon @high`, worktree, plain 2am text, no `outputSchema`), fresh **Founder** (`BA/gemini-4-neon @xhigh`, `verdict.schema.json`), single **Reviewer** (`👁️ pandora-reviewer r<N>`, `BA/gemini-4-neon @xhigh`, `audit.schema.json`, parallel `gpt-6.2-sol @xhigh` + `claude-fable-5-2 @high` seats), optional **Score** (`scoreCmd`). Reviewer blocks (max 1 repair) only on proven crashes, corruption, missing security checks, or hacks; non-crash debt logs in `roadmap.md`; revert only hacks/bloat.
+**Builder -> Founder -> Reviewer -> Score.** Visible **Builder** (`BA/gemini-4-neon @high`, worktree, plain 2am text), fresh **Founder** (`BA/gemini-4-neon @xhigh`), single **Reviewer** (`BA/gemini-4-neon @xhigh` + parallel `gpt-6.2-sol @xhigh` & `claude-fable-5-2 @high`), optional **Score** (`scoreCmd`). Reviewer blocks (1 repair max) only on proven crashes, corruption, security breaks, or hacks; other debt logs to `roadmap.md`.
 
 ## Modes
 
-- **Visible Builder + T3 Workflow (default, 0 coordinator tokens):** Sync `workflows/pandora.ts` to `~/.t3/workflows/pandora.ts`, launch ONE visible Builder (`t3_thread_launch`, `title:'🔥 <slug>'`, worktree, `runtimeMode:'full-access'`, `BA/gemini-4-neon @high`, idle), then run `t3 workflow start pandora --key <slug> --input '{"goal":"...","project":"<repo>","builderThreadId":"<id>"}'`. Founder/Reviewer live under **Cmd+K > Open workflows**; `ask` doors open a visible `🟠 <slug>: <cut>` sidebar thread (Hydrogen `@low`, auto-signals workflow + settles on your reply, with **Workflows > Needs you** as fallback); 3-line `[1/5..5/5]` cards log to `docs/plans/artifacts/pandora-inbox.md`.
+- **T3 Workflow (default, 0 coordinator tokens):** Sync `workflows/pandora.ts` to `~/.t3/workflows/pandora.ts`, launch visible Builder (`t3_thread_launch`, `title:'🔥 <slug>'`, worktree, `full-access`, `BA/gemini-4-neon @high`, idle), run `t3 workflow start pandora --key <slug> --input '{"goal":"...","project":"<repo>","builderThreadId":"<id>"}'`. `ask` doors open a visible `🟠 <slug>: <cut>` sidebar thread (Hydrogen `@low`, signals + settles on reply; **Workflows > Needs you** fallback). Cards log to `docs/plans/artifacts/pandora-inbox.md`.
 - **CLI fallback:** `node <skill>/scripts/pandora-loop.mjs --help`.
 
 ## Doors (`scripts/policy.mjs`, code-enforced)
