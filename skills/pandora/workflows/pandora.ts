@@ -59,9 +59,12 @@ const PayloadSchema = Schema.Struct({
   initialMeasureFile: Schema.optional(Schema.String),
   review: Schema.optional(Schema.Boolean),
   audit: Schema.optional(Schema.Boolean),
+  scout: Schema.optional(Schema.Boolean),
+  researchHints: Schema.optional(Schema.String),
   builderModel: Schema.optional(ModelSchema),
   workerModel: Schema.optional(ModelSchema),
   founderModel: Schema.optional(ModelSchema),
+  scoutModel: Schema.optional(ModelSchema),
   reviewerModel: Schema.optional(ModelSchema),
   auditorModel: Schema.optional(ModelSchema),
 });
@@ -159,6 +162,15 @@ const RoundSummarySchema = Schema.Struct({
 const DoorNotifySchema = Schema.Struct({
   threadId: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
+});
+
+const ScoutSchema = Schema.Struct({
+  smokingGun: Schema.String,
+  plateauAlert: Schema.Boolean,
+  plateauReason: Schema.String,
+  targetsMined: Schema.Array(Schema.String),
+  stolenMechanisms: Schema.Array(Schema.String),
+  confessionDirective: Schema.String,
 });
 
 const DEFAULT_WORKER_MODEL = {
@@ -349,12 +361,76 @@ function policyDoorArgs(payload: {
   return args;
 }
 
+function appendScoutPriors(
+  runDir: string,
+  round: number,
+  targetsMined: ReadonlyArray<string>,
+  smokingGun: string
+): void {
+  if (targetsMined.length === 0 && !smokingGun.trim()) return;
+  const current = readRoadmap(runDir);
+  const line = `- [r${round}] ${targetsMined.join('; ')}${smokingGun ? ` | Smoking gun: ${smokingGun.slice(0, 180)}` : ''}`;
+  const next = current.includes('## External Priors Mined')
+    ? `${current.trim()}\n${line}\n`
+    : `${current.trim()}\n\n## External Priors Mined\n${line}\n`;
+  writeFileSync(resolve(runDir, 'roadmap.md'), next);
+}
+
+function buildScoutPrompt(args: {
+  goal: string;
+  measureSummary: string;
+  roadmap: string;
+  lastDiffStat: string;
+  lastCommitMsg: string;
+  researchHints: string;
+  round: number;
+}): string {
+  return `You are the read-only Dynamic External Architecture Scout for round ${args.round}.
+NEVER edit any repository files. Your job is to stop inward-only tunnel vision and surface deep lower-level architectures we can FUSE (combining the strongest invariants of multiple winning systems + first-principles improvements that go even deeper than any single repo).
+
+OBJECTIVE GOAL:
+${args.goal}
+
+LIVE ROADMAP (includes prior rounds and "## External Priors Mined", DO NOT repeat already-mined repos/mechanisms):
+\`\`\`markdown
+${truncateTail(args.roadmap || '(first round)', 4000)}
+\`\`\`
+
+LATEST REAL MEASUREMENTS:
+\`\`\`
+${truncateTail(args.measureSummary || '(none)', 7000)}
+\`\`\`
+
+LAST LANDED ROUND (${args.lastCommitMsg || 'none yet'}):
+\`\`\`
+${truncateTail(args.lastDiffStat || '(none yet)', 1500)}
+\`\`\`
+${args.researchHints ? `\nOPTIONAL RESEARCH SEEDS (starting points only; dynamically pick fresher/deeper targets every round):\n${truncateTail(args.researchHints, 1200)}\n` : ''}
+YOUR 4-STEP DYNAMIC RESEARCH PROTOCOL:
+1. **Find the smoking gun & detect plateaus:** Compare the latest scoreboard against prior rounds in the roadmap. Name the single sharpest architectural discrepancy where an external peer beats us by 3x-10x despite minimal high-level work (for example: 0 framework renders and 1 DOM mutation, yet 9ms JS vs a 1ms peer). Set \`plateauAlert: true\` whenever the last >=2 rounds moved the headline goal <15% or regressed, proving nibbling inside our current pipeline will never reach the goal.
+2. **Dynamically pick 2 to 3 NEW external systems to inspect THIS round** targeted directly at the #1 remaining bottleneck on the scoreboard right now (skip systems already listed under "## External Priors Mined"):
+   - **Never constrain yourself to direct clones or one product category.** Mix:
+     (a) Direct category leaders beating us on this exact lane (e.g. Lexical, ProseMirror, Tiptap, Quill, Wordgard, Slate; code editors like CodeMirror 6, VS Code, Zed; canvas/sync/history engines as relevant), AND
+     (b) **Cross-domain deeply optimized apps, frameworks, or engines** that solved the exact underlying computer-science bottleneck 10x faster (e.g. SolidJS/Svelte/Preact fine-grained DOM patching, TanStack Table/Virtual, Excalidraw/tldraw, Linear/Figma startup/state tricks, piece-trees/ropes/gap-buffers/dirty-bit ECS/monomorphic V8 hot paths, browser DOM/HTML engines).
+   - Over multiple rounds, deliberately widen into fresh high-craft repos so we uncover breakthrough mechanisms no single competitor combines.
+3. **Verify in REAL source code (never hand-wave from memory):**
+   - Inspect already-cloned sibling repos beside this repo (\`ls ..\`), installed \`node_modules/\`, local \`docs/research/\`, OR shallow-clone public OSS repos into \`/tmp/pandora-scout/<repo>\` (\`git clone --depth 1 <url> /tmp/pandora-scout/<repo>\` if not already there, read-only outside the repo) or fetch raw docs/source.
+   - Cite exact \`repo:file:line\` (or exact data structure/algorithm verified in source) in \`targetsMined\` and \`stolenMechanisms\`.
+4. **Synthesize a FUSION + write \`confessionDirective\`:**
+   - Show how to **fuse** the strongest lower-level mechanism from each mined system PLUS deeper first-principles cuts tailored to our stack (never blindly imitate one competitor).
+   - Write \`confessionDirective\` as a blunt, concise 2am engineering message (<=15 lines) injected verbatim into the Builder's confession turn.
+   - CRITICAL: \`confessionDirective\` must NEVER mention Pandora, scouts, workflows, synthetic founders, JSON schemas, or automation. Sound like a sharp founder who just dug into those 2-3 repos at 2am, spotted the smoking gun, and is pushing the Builder to propose lower-level architectural fusions instead of incremental tweaks.
+
+Submit strict JSON matching the output schema.`;
+}
+
 function buildConfessionPrompt(args: {
   goal: string;
   measureSummary: string;
   round: number;
   priorHeadDiff: string;
   contextNotes: string;
+  scout?: typeof ScoutSchema.Type | null;
   v2?: boolean;
 }): string {
   const lines = [
@@ -384,6 +460,16 @@ function buildConfessionPrompt(args: {
       truncateTail(args.priorHeadDiff, 2000),
       '```'
     );
+  }
+
+  if (args.scout?.confessionDirective?.trim()) {
+    lines.push('', args.scout.confessionDirective.trim());
+    if (args.scout.plateauAlert) {
+      lines.push(
+        '',
+        'The last couple rounds barely moved the headline numbers inside our current pipeline, so skip incremental tweaks and propose genuine lower-level structural fusions based on those winning architectures (and go even deeper where we can).'
+      );
+    }
   }
 
   if (args.v2) {
@@ -416,6 +502,7 @@ function buildFounderPrompt(args: {
   lastDiffStat: string;
   lastCommitMsg: string;
   lastRoundElapsedMinutes?: number | null;
+  scout?: typeof ScoutSchema.Type | null;
   workerReply: string;
   roadmap: string;
   round: number;
@@ -424,6 +511,15 @@ function buildFounderPrompt(args: {
 }): string {
   const durationTag =
     args.lastRoundElapsedMinutes != null ? `, elapsed ~${args.lastRoundElapsedMinutes}m` : '';
+  const scoutSection = args.scout
+    ? `\nEXTERNAL ARCHITECTURE SCOUT BRIEF (round ${args.round}):
+- **Smoking gun:** ${args.scout.smokingGun}
+- **Plateau alert:** ${args.scout.plateauAlert ? `YES: ${args.scout.plateauReason}` : 'no'}
+- **Targets mined this round:** ${args.scout.targetsMined.join(' | ') || '(none)'}
+- **Verified lower-level mechanisms to fuse:**
+${args.scout.stolenMechanisms.map((m) => `  - ${m}`).join('\n') || '  - (none)'}
+`
+    : '';
   return `You are the Synthetic Founder gate for round ${args.round} (attempt ${args.attempt}).
 You are STRICTLY READ-ONLY. Never edit files or run destructive commands.
 
@@ -443,9 +539,9 @@ HARD ANTI-HACK LAW (ALWAYS DENY):
 - Weakening benchmarks, ceilings, verifiers, security/sanitization, or real behavioral invariants.
 - Stacking workarounds or parallel caches instead of deleting or rewriting the slow layer.
 
-LIVE ROADMAP (maintain and return updated <=40-line version in roadmapMarkdown):
+LIVE ROADMAP (maintain and return updated <=45-line version in roadmapMarkdown, preserving "## External Priors Mined" so future rounds mine NEW repos/domains):
 \`\`\`markdown
-${truncateTail(args.roadmap || '(first round)', 3500)}
+${truncateTail(args.roadmap || '(first round)', 4000)}
 \`\`\`
 
 LATEST REAL MEASUREMENTS:
@@ -457,7 +553,7 @@ LAST LANDED ROUND (${args.lastCommitMsg || 'none yet'}${durationTag}):
 \`\`\`
 ${truncateTail(args.lastDiffStat || '(none yet)', 2000)}
 \`\`\`
-
+${scoutSection}
 WORKER'S PLAIN-TEXT PROPOSAL:
 \`\`\`
 ${truncateTail(args.workerReply || '(empty)', 10000)}
@@ -468,6 +564,7 @@ YOUR JOB (2AM FOUNDER STEERING):
 2. ONLY if the last commit is a hack or zero-gain workaround bloat (added glue without moving the needle) -> action: "revert_and_rethink". NEVER revert a real winning architectural rewrite just because an edge case survived; log non-blocking debt under "## Open Audit Debt" in roadmapMarkdown and keep charging forward to the next bold bet.
 3. If the worker has stalled or spun on dead ends across >=2 rounds -> action: "reset_worker" with a crisp reset brief in founderMessage.
 4. Judge every proposed cut harshly (reject timid caches, net-bloat patches, OR oversized >20-file / multi-subsystem mega-rewrites that churn tests and stall for hours):
+   - **PLATEAU PARADIGM-SHIFT RULE:** If \`Plateau alert: YES\` above, REJECT (\`reject_dig_deeper\`) any incremental tweak inside the existing pipeline! Force a genuine lower-level architectural cut that fuses the Scout's verified external mechanisms (still sliced to ~10-20 files per round so it lands cleanly).
    - If proposals are timid (<2x gain, caching around rot) OR jammed into an oversized (>20 files or multi-subsystem) mega-bundle, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical high-leverage deletion/rewrite (~10-20 files max).
    - If the single strongest surgical cut truly crosses an "ask" door, choose action: "escalate_human" and write a crisp 5-second go/alt/drop card in humanDecisionSummary.
    - Never approve a cut crossing any "deny" door.
@@ -557,9 +654,10 @@ TURN 2 (ONLY AFTER THE OWNER REPLIES):
 4. Reply with one short line confirming the choice sent to Pandora.`;
 }
 
-function makePandoraBody(version: 1 | 2 | 3) {
+function makePandoraBody(version: 1 | 2 | 3 | 4) {
   const isV2 = version >= 2;
   const isV3 = version >= 3;
+  const isV4 = version >= 4;
   return Effect.fn(function* (payload: typeof PayloadSchema.Type, run: { readonly id: string }) {
     const slug = payload.slug ?? slugify(payload.goal);
     yield* title(`🔥 Pandora: ${slug}`);
@@ -654,12 +752,14 @@ function makePandoraBody(version: 1 | 2 | 3) {
     const attachedBuilderThreadId = payload.builderThreadId ?? payload.workerThreadId;
     const workerModel = payload.builderModel ?? payload.workerModel ?? DEFAULT_WORKER_MODEL;
     const founderModel = payload.founderModel ?? DEFAULT_XHIGH_MODEL;
+    const scoutModel = payload.scoutModel ?? DEFAULT_WORKER_MODEL;
     const auditorModel = payload.reviewerModel ?? payload.auditorModel ?? DEFAULT_XHIGH_MODEL;
     const startRound = payload.startRound ?? 1;
     const maxRounds = payload.maxRounds ?? 6;
     const maxRejections = payload.maxRejections ?? 2;
     const attachPhase = payload.attachPhase ?? 'fresh';
     const runAudit = payload.review ?? payload.audit ?? true;
+    const runScout = isV4 && (payload.scout ?? true);
 
     let workerThread: { readonly threadId: string } | undefined = attachedBuilderThreadId
       ? { threadId: attachedBuilderThreadId }
@@ -803,6 +903,7 @@ function makePandoraBody(version: 1 | 2 | 3) {
         );
       } else {
         let workerReply = '';
+        let roundScout: typeof ScoutSchema.Type | null = null;
 
         if (isAttachWaitConfess) {
           workerReply = yield* step(
@@ -843,12 +944,57 @@ function makePandoraBody(version: 1 | 2 | 3) {
             })
           );
         } else {
+          if (runScout) {
+            const roadmapForScout = yield* step(
+              `read-roadmap-scout-r${round}`,
+              { returns: Schema.String },
+              Effect.sync(() => readRoadmap(init.runDir))
+            );
+            const scoutAttempt = yield* agent.try(`scout-r${round}`, {
+              project: init.projectRoot,
+              brief: buildScoutPrompt({
+                goal: payload.goal,
+                measureSummary,
+                roadmap: roadmapForScout,
+                lastDiffStat,
+                lastCommitMsg,
+                researchHints: payload.researchHints ?? '',
+                round,
+              }),
+              model: scoutModel,
+              runtimeMode: 'full-access',
+              title: `🔭 pandora-scout r${round}`,
+              returns: ScoutSchema,
+              timeout: '25 minutes',
+            });
+            if (scoutAttempt.outcome === 'done') {
+              roundScout = scoutAttempt.value;
+              yield* step(
+                `save-scout-r${round}`,
+                { returns: Schema.Void },
+                Effect.sync(() => {
+                  writeFileSync(
+                    resolve(init.runDir, `scout-r${round}.json`),
+                    `${JSON.stringify(roundScout, null, 2)}\n`
+                  );
+                  appendScoutPriors(
+                    init.runDir,
+                    round,
+                    roundScout!.targetsMined,
+                    roundScout!.smokingGun
+                  );
+                })
+              );
+            }
+          }
+
           const confessPrompt = buildConfessionPrompt({
             goal: payload.goal,
             measureSummary,
             round,
             priorHeadDiff: lastDiffStat,
             contextNotes: init.contextNotes,
+            scout: roundScout,
             v2: isV2,
           });
 
@@ -903,6 +1049,7 @@ function makePandoraBody(version: 1 | 2 | 3) {
               lastDiffStat,
               lastCommitMsg,
               lastRoundElapsedMinutes: isV2 ? lastRoundElapsedMinutes : null,
+              scout: roundScout,
               workerReply,
               roadmap,
               round,
@@ -1383,7 +1530,7 @@ workflow(
   makePandoraBody(2)
 );
 
-export default workflow(
+workflow(
   'pandora',
   {
     version: 3,
@@ -1391,4 +1538,14 @@ export default workflow(
     asks: { 'one-way-door': 'Pandora one-way door' },
   },
   makePandoraBody(3)
+);
+
+export default workflow(
+  'pandora',
+  {
+    version: 4,
+    payload: PayloadSchema,
+    asks: { 'one-way-door': 'Pandora one-way door' },
+  },
+  makePandoraBody(4)
 );
