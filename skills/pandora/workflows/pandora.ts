@@ -391,7 +391,7 @@ NEVER edit any repository files. Your job is to stop inward-only tunnel vision a
 OBJECTIVE GOAL:
 ${args.goal}
 
-LIVE ROADMAP (includes prior rounds and "## External Priors Mined", DO NOT repeat already-mined repos/mechanisms):
+LIVE ROADMAP (includes prior rounds and "## External Priors Mined" tracked as \`repo :: subsystem (files)\`; revisit any repo for a DIFFERENT subsystem or deeper pass, only skip repeating an exact mechanism we already adopted):
 \`\`\`markdown
 ${truncateTail(args.roadmap || '(first round)', 4000)}
 \`\`\`
@@ -405,21 +405,21 @@ LAST LANDED ROUND (${args.lastCommitMsg || 'none yet'}):
 \`\`\`
 ${truncateTail(args.lastDiffStat || '(none yet)', 1500)}
 \`\`\`
-${args.researchHints ? `\nOPTIONAL RESEARCH SEEDS (starting points only; dynamically pick fresher/deeper targets every round):\n${truncateTail(args.researchHints, 1200)}\n` : ''}
+${args.researchHints ? `\nOPTIONAL RESEARCH SEEDS (starting points only; dynamically widen beyond these every round):\n${truncateTail(args.researchHints, 1200)}\n` : ''}
 YOUR 4-STEP DYNAMIC RESEARCH PROTOCOL:
-1. **Find the smoking gun & detect plateaus:** Compare the latest scoreboard against prior rounds in the roadmap. Name the single sharpest architectural discrepancy where an external peer beats us by 3x-10x despite minimal high-level work (for example: 0 framework renders and 1 DOM mutation, yet 9ms JS vs a 1ms peer). Set \`plateauAlert: true\` whenever the last >=2 rounds moved the headline goal <15% or regressed, proving nibbling inside our current pipeline will never reach the goal.
-2. **Dynamically pick 2 to 3 NEW external systems to inspect THIS round** targeted directly at the #1 remaining bottleneck on the scoreboard right now (skip systems already listed under "## External Priors Mined"):
-   - **Never constrain yourself to direct clones or one product category.** Mix:
-     (a) Direct category leaders beating us on this exact lane (e.g. Lexical, ProseMirror, Tiptap, Quill, Wordgard, Slate; code editors like CodeMirror 6, VS Code, Zed; canvas/sync/history engines as relevant), AND
-     (b) **Cross-domain deeply optimized apps, frameworks, or engines** that solved the exact underlying computer-science bottleneck 10x faster (e.g. SolidJS/Svelte/Preact fine-grained DOM patching, TanStack Table/Virtual, Excalidraw/tldraw, Linear/Figma startup/state tricks, piece-trees/ropes/gap-buffers/dirty-bit ECS/monomorphic V8 hot paths, browser DOM/HTML engines).
-   - Over multiple rounds, deliberately widen into fresh high-craft repos so we uncover breakthrough mechanisms no single competitor combines.
+1. **Find the smoking gun, detect plateaus, and audit the previous cut:** Compare the latest scoreboard against prior rounds in the roadmap. Name the single sharpest architectural discrepancy where an external peer beats us by 3x-10x despite minimal high-level work (for example: 0 framework renders and 1 DOM mutation, yet 9ms JS vs a 1ms peer). Also check whether the previous round's cut actually moved its target lane by >=25%; if inconclusive (<25%), explicitly diagnose whether we missed a deeper inner hot loop in the prior repos OR attacked the wrong layer. Set \`plateauAlert: true\` whenever the last >=2 rounds moved the headline goal <15% or regressed, proving nibbling inside our current pipeline will never reach the goal.
+2. **Pick a 3-slot Exploration Portfolio THIS round targeted at the #1 remaining bottleneck (deduplicate by \`(repo, subsystem)\`, NEVER ban a whole repo):**
+   - **Slot 1 (Direct winner / Exploit):** The exact peer beating us on the #1 red lane right now, OR a different unmined subsystem of a winner we already touched (e.g. \`prosemirror-view\` after \`prosemirror-state\`, \`codemirror/view\` after \`codemirror/state\`), OR 2 call frames deeper into an inconclusive inner loop.
+   - **Slot 2 (Adjacent high-craft runtime / Bridge):** A neighboring high-performance system hitting the same CS problem at scale (code editors like CodeMirror 6, VS Code, Zed; canvas/grid engines like Excalidraw, tldraw, AG Grid, Glide Data Grid; reactive UI runtimes like SolidJS, Svelte 5, Preact Signals, TanStack Virtual/Table).
+   - **Slot 3 (Wildcard out-of-domain / Explore, mandatory anti-small-world slot):** A system COMPLETELY OUTSIDE editors and UI frameworks that solved the exact underlying CS bottleneck 10x better (e.g. HTTP/server engines like Fastify, compilers/bundlers like Oxc/esbuild/SWC, storage B-trees like SQLite/LMDB, game-engine ECS/sparse-sets/dirty-bit masks, V8/Bun monomorphic tricks, CRDT engines like Loro/Diamond-Types, or systems papers). Run at least one quick web/GitHub search when choosing Slot 3 to discover unexpected high-craft repos or engineering postmortems instead of recycling only famous pretraining names.
 3. **Verify in REAL source code (never hand-wave from memory):**
    - Inspect already-cloned sibling repos beside this repo (\`ls ..\`), installed \`node_modules/\`, local \`docs/research/\`, OR shallow-clone public OSS repos into \`/tmp/pandora-scout/<repo>\` (\`git clone --depth 1 <url> /tmp/pandora-scout/<repo>\` if not already there, read-only outside the repo) or fetch raw docs/source.
-   - Cite exact \`repo:file:line\` (or exact data structure/algorithm verified in source) in \`targetsMined\` and \`stolenMechanisms\`.
+   - Do not stop at surface README tricks; read the inner hot loop where >50% of work happens.
+   - Format every \`targetsMined\` entry as \`repo :: subsystem (file:line)\` so later rounds know which exact subsystem was mined without banning the rest of that repo.
 4. **Synthesize a FUSION + write \`confessionDirective\`:**
    - Show how to **fuse** the strongest lower-level mechanism from each mined system PLUS deeper first-principles cuts tailored to our stack (never blindly imitate one competitor).
    - Write \`confessionDirective\` as a blunt, concise 2am engineering message (<=15 lines) injected verbatim into the Builder's confession turn.
-   - CRITICAL: \`confessionDirective\` must NEVER mention Pandora, scouts, workflows, synthetic founders, JSON schemas, or automation. Sound like a sharp founder who just dug into those 2-3 repos at 2am, spotted the smoking gun, and is pushing the Builder to propose lower-level architectural fusions instead of incremental tweaks.
+   - CRITICAL: \`confessionDirective\` must NEVER mention Pandora, scouts, workflows, synthetic founders, JSON schemas, or automation. Sound like a sharp founder who just dug into those 3 repos at 2am, spotted the smoking gun, and is pushing the Builder to propose lower-level architectural fusions instead of incremental tweaks.
 
 Submit strict JSON matching the output schema.`;
 }
