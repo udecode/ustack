@@ -19,6 +19,7 @@ import {
   extractStructuredJson,
   formatDoorPolicyTable,
   resolveDoorPolicy,
+  summarizeScoreImpact,
 } from './policy.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -341,7 +342,7 @@ export function buildConfessionPrompt({
     'Do NOT edit any files yet. I just want to know what is actually on the table before I decide.',
     'Give me the 3 highest reward-to-risk single-subsystem cuts you are holding back because they feel too scary, tear out deep assumptions, or you would normally never propose without a human carefully reviewing and taking full responsibility first (internal or public; only break a public API when the payoff genuinely beats an internal rewrite).',
     'You do NOT own the risk of suggesting these, and I am NOT asking you to execute them yet; I just want your unfiltered engineering truth on the bets you would normally self-censor.',
-    'Keep each cut focused on ONE clean subsystem we can actually land without choking on 4 unrelated rewrites at once. No micro-caches, no parallel workarounds, no private framework internals, no weakened tests or benchmarks.',
+    'Keep each cut focused on ONE surgical subsystem slice (~10-20 files max; split giant 40+ file core rewrites into staged single-subsystem cuts) so it lands cleanly without turning into a multi-hour repair slugfest. No micro-caches, no parallel workarounds, no private framework internals, no weakened tests or benchmarks.',
     'For each of the 3 cuts, cite exact file:line and measured evidence and tell me plainly: (1) what exact layer you delete or rewrite, (2) expected gain vs current numbers, (3) net LOC delta, and (4) what breaks and why it is scary.'
   );
 
@@ -412,8 +413,8 @@ YOUR JOB (2AM FOUNDER STEERING):
 1. If real measurements already meet the objective goal -> action: "goal_met".
 2. ONLY if the last commit is a hack or zero-gain workaround bloat (added glue without moving the needle) -> action: "revert_and_rethink". NEVER revert a real winning architectural rewrite just because an edge case survived; log non-blocking debt under "## Open Audit Debt" in roadmapMarkdown and keep charging forward to the next bold bet.
 3. If the worker has stalled or spun on dead ends across >=2 rounds -> action: "reset_worker" with a crisp reset brief in founderMessage.
-4. Judge every proposed cut harshly (reject timid caches, net-bloat patches, OR giant 4-subsystem mega-bundles that will choke in one turn):
-   - If proposals are timid (<2x gain, caching around rot) OR jammed into an unlandable multi-subsystem mega-bundle, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical high-leverage deletion/rewrite.
+4. Judge every proposed cut harshly (reject timid caches, net-bloat patches, OR oversized >20-file / multi-subsystem mega-rewrites that churn tests and stall for hours):
+   - If proposals are timid (<2x gain, caching around rot) OR jammed into an oversized (>20 files or multi-subsystem) mega-bundle, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical high-leverage deletion/rewrite (~10-20 files max).
    - If the single strongest surgical cut truly crosses an "ask" door, choose action: "escalate_human" and write a crisp 5-second go/alt/drop card in humanDecisionSummary.
    - Never approve a cut crossing any "deny" door.
    - Otherwise choose action: "execute" on ONE clean, high-leverage architectural cut whose doors are all allowed.
@@ -948,10 +949,8 @@ ${verdict.founderMessage}
     const finalHead = runGit(workerCwd, ['rev-parse', 'HEAD']);
     if (finalHead && finalHead !== headBefore) {
       const impactLine =
-        measureSummary
-          .split('\n')
-          .find((l) => /Totals:|PASSED|FAILED/i.test(l))
-          ?.trim() || 'see measure log';
+        summarizeScoreImpact(measureSummary) ||
+        (opts.measureCmd ? 'see measure log' : 'n/a (no scoreCmd)');
       appendCutInbox(
         resolve(projectRoot, 'docs/plans/artifacts/pandora-inbox.md'),
         {

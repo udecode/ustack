@@ -284,6 +284,62 @@ export function inferImpactLevel(doors = []) {
   return 1;
 }
 
+export function summarizeScoreImpact(raw, maxChars = 200) {
+  const text = String(raw ?? '').trim();
+  if (
+    !text ||
+    text.startsWith('(no ') ||
+    text.startsWith('(attaching ') ||
+    text === '__DEFERRED_BASELINE_SCORE__'
+  ) {
+    return '';
+  }
+
+  const clip = (value) => {
+    const clean = String(value).replace(/\s+/g, ' ').trim();
+    return clean.length > maxChars
+      ? `${clean.slice(0, maxChars - 3)}...`
+      : clean;
+  };
+
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const scalars = Object.entries(parsed)
+          .filter(
+            ([, v]) =>
+              v === null || ['string', 'number', 'boolean'].includes(typeof v)
+          )
+          .map(([k, v]) => `${k}=${v}`);
+        if (scalars.length > 0) return clip(scalars.join(', '));
+      }
+    } catch {
+      // Fall through to plain-text parsing when output is not strict JSON.
+    }
+  }
+
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const headline = lines.find((line) =>
+    /^(Totals|Summary|Score|Result|Impact):/i.test(line)
+  );
+  if (headline) return clip(headline);
+
+  const meaningful = [...lines]
+    .reverse()
+    .find(
+      (line) =>
+        !/^={3,}/.test(line) &&
+        !/^-{3,}/.test(line) &&
+        !/^Artifacts:/i.test(line) &&
+        !/^\[\.\.\.truncated/i.test(line)
+    );
+  return meaningful ? clip(meaningful) : '';
+}
+
 export function formatCutInboxEntry({
   round,
   title,
@@ -394,6 +450,7 @@ async function runCli(argv) {
     preset: 'pre-launch',
     round: '1',
     runName: '',
+    scoreFile: null,
     summary: '',
     threads: [],
     timeout: 10800,
@@ -432,6 +489,7 @@ async function runCli(argv) {
     else if (arg === '--doors') opts.doorsList.push(next());
     else if (arg === '--summary') opts.summary = next();
     else if (arg === '--impact') opts.impact = next();
+    else if (arg === '--score-file') opts.scoreFile = next();
     else if (arg === '--level') opts.level = next();
     else if (arg === '--audit') opts.auditVerdict = next();
     else if (arg === '--repo') next();
@@ -478,6 +536,10 @@ async function runCli(argv) {
 
   if (sub === 'log-cut') {
     if (!opts.inbox) throw new Error('log-cut requires --inbox <path>');
+    const derivedImpact =
+      !opts.impact && opts.scoreFile && existsSync(opts.scoreFile)
+        ? summarizeScoreImpact(readFileSync(opts.scoreFile, 'utf-8'))
+        : '';
     const entry = {
       auditVerdict: opts.auditVerdict,
       commitSha: opts.commitSha,
@@ -485,7 +547,7 @@ async function runCli(argv) {
         .flatMap((s) => s.split(','))
         .map((s) => s.trim())
         .filter(Boolean),
-      impact: opts.impact,
+      impact: opts.impact || derivedImpact,
       level: opts.level,
       round: opts.round,
       runName: opts.runName,

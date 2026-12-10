@@ -20,6 +20,7 @@ import {
   loadInlineSchema,
   mergeAuditReports,
   resolveDoorPolicy,
+  summarizeScoreImpact,
 } from './policy.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -169,6 +170,51 @@ describe('pandora v2 policy, prompts, and schemas', () => {
       assert.match(inboxContent, /`abc1234567`/);
       assert.doesNotMatch(inboxContent, /diffshub\.com/);
       assert.doesNotMatch(inboxContent, /git revert/);
+
+      const scoreFile = join(dir, 'score-r2.log');
+      writeFileSync(
+        scoreFile,
+        '=== SCOREBOARD ===\nArtifacts: /tmp/foo\nTotals: #1 best=42/88, #1 plate-ui=31/88, >2x core=12\n'
+      );
+      const scoreLogRes = spawnSync(
+        'node',
+        [
+          POLICY_SCRIPT,
+          'log-cut',
+          '--inbox',
+          inboxFile,
+          '--round',
+          '2',
+          '--title',
+          'Imperative EditableDOMRoot',
+          '--commit',
+          '8909e8faf0',
+          '--score-file',
+          scoreFile,
+          '--audit',
+          'fixed',
+        ],
+        { encoding: 'utf-8' }
+      );
+      assert.equal(scoreLogRes.status, 0);
+      const updatedInbox = readFileSync(inboxFile, 'utf-8');
+      assert.match(
+        updatedInbox,
+        /\*\*Impact:\*\* Totals: #1 best=42\/88, #1 plate-ui=31\/88, >2x core=12/
+      );
+      assert.doesNotMatch(updatedInbox, /\(pending measurement\)/);
+
+      assert.equal(
+        summarizeScoreImpact(
+          '{"bound":"gate","checks":1119,"counts":{"myers":160},"seconds":1.6}'
+        ),
+        'bound=gate, checks=1119, seconds=1.6'
+      );
+      assert.equal(
+        summarizeScoreImpact('{"dbHistoryLoc":195,"totalGlueLoc":286}'),
+        'dbHistoryLoc=195, totalGlueLoc=286'
+      );
+      assert.equal(summarizeScoreImpact('(no score command configured)'), '');
 
       const merged = mergeAuditReports([
         {
@@ -384,5 +430,8 @@ describe('pandora v2 policy, prompts, and schemas', () => {
     assert.match(wfSource, /'enforce'/);
     assert.match(wfSource, /'--verdict-file'/);
     assert.match(wfSource, /'log-cut'/);
+    assert.match(wfSource, /'--score-file'/);
+    assert.match(wfSource, /const execCommitMsg = diff\.commitMsg/);
+    assert.match(wfSource, /~10-20 files max/);
   });
 });
