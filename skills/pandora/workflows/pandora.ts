@@ -1,0 +1,1201 @@
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, resolve } from 'node:path';
+
+const { workflow, step, agent, ask, stop, title, tags, within } = T3;
+
+const DoorSchema = Schema.Literals([
+  'internalOnly',
+  'publicApiBreak',
+  'dropFeature',
+  'productTaste',
+  'dependencySwap',
+  'dataOrSchemaMigration',
+  'externalReleaseOrBilling',
+]);
+
+const ModelOptionSchema = Schema.Struct({
+  id: Schema.String,
+  value: Schema.Union([Schema.String, Schema.Boolean]),
+});
+
+const ModelSchema = Schema.Struct({
+  instanceId: Schema.String,
+  model: Schema.String,
+  options: Schema.optional(Schema.Array(ModelOptionSchema)),
+});
+
+const PayloadSchema = Schema.Struct({
+  goal: Schema.String,
+  project: Schema.String,
+  slug: Schema.optional(Schema.String),
+  preset: Schema.optional(
+    Schema.Literals(['pre-launch', 'post-launch', 'yolo-internal'])
+  ),
+  allow: Schema.optional(Schema.Array(Schema.String)),
+  ask: Schema.optional(Schema.Array(Schema.String)),
+  deny: Schema.optional(Schema.Array(Schema.String)),
+  policyFile: Schema.optional(Schema.String),
+  baseRef: Schema.optional(Schema.String),
+  branch: Schema.optional(Schema.String),
+  builderThreadId: Schema.optional(Schema.String),
+  workerThreadId: Schema.optional(Schema.String),
+  contextFile: Schema.optional(Schema.String),
+  runDir: Schema.optional(Schema.String),
+  inboxFile: Schema.optional(Schema.String),
+  scoreCmd: Schema.optional(Schema.String),
+  measureCmd: Schema.optional(Schema.String),
+  goalCheckCmd: Schema.optional(Schema.String),
+  landHint: Schema.optional(Schema.String),
+  maxRounds: Schema.optional(Schema.Number),
+  maxRejections: Schema.optional(Schema.Number),
+  startRound: Schema.optional(Schema.Number),
+  attachPhase: Schema.optional(
+    Schema.Literals(['fresh', 'wait_confess', 'wait_exec'])
+  ),
+  initialPrevHeadSha: Schema.optional(Schema.String),
+  initialScoreFile: Schema.optional(Schema.String),
+  initialMeasureFile: Schema.optional(Schema.String),
+  review: Schema.optional(Schema.Boolean),
+  audit: Schema.optional(Schema.Boolean),
+  builderModel: Schema.optional(ModelSchema),
+  workerModel: Schema.optional(ModelSchema),
+  founderModel: Schema.optional(ModelSchema),
+  reviewerModel: Schema.optional(ModelSchema),
+  auditorModel: Schema.optional(ModelSchema),
+});
+
+const VerdictSchema = Schema.Struct({
+  action: Schema.Literals([
+    'execute',
+    'reject_dig_deeper',
+    'revert_and_rethink',
+    'reset_worker',
+    'escalate_human',
+    'goal_met',
+  ]),
+  chosenCutTitle: Schema.NullOr(Schema.String),
+  rejectedCuts: Schema.Array(Schema.String),
+  crossedDoors: Schema.Array(DoorSchema),
+  reasoning: Schema.String,
+  founderMessage: Schema.String,
+  roadmapMarkdown: Schema.String,
+  humanDecisionSummary: Schema.NullOr(Schema.String),
+});
+
+const AuditFindingSchema = Schema.Struct({
+  severity: Schema.Literals(['critical', 'high', 'medium', 'low']),
+  file: Schema.String,
+  issue: Schema.String,
+  fix: Schema.String,
+});
+
+const AuditSchema = Schema.Struct({
+  verdict: Schema.Literals(['clean', 'fix_required', 'revert_required']),
+  summary: Schema.String,
+  hackFlags: Schema.Array(
+    Schema.Literals([
+      'private_runtime_internals',
+      'weakened_benchmark_or_test',
+      'workaround_stacking_bloat',
+      'gc_or_memory_leak',
+      'security_or_sanitization_bypass',
+      'unapproved_door_crossed',
+    ])
+  ),
+  findings: Schema.Array(AuditFindingSchema),
+  repairMessage: Schema.String,
+});
+
+const InitSchema = Schema.Struct({
+  projectRoot: Schema.String,
+  slug: Schema.String,
+  baseRef: Schema.String,
+  branch: Schema.String,
+  runDir: Schema.String,
+  inboxFile: Schema.String,
+  policyScript: Schema.String,
+  policyTable: Schema.String,
+  contextNotes: Schema.String,
+  baselineMeasure: Schema.String,
+});
+
+const WorkerMetaSchema = Schema.Struct({
+  worktreePath: Schema.String,
+  branch: Schema.String,
+  headSha: Schema.String,
+});
+
+const EnforceResultSchema = Schema.Struct({
+  action: Schema.String,
+  askDoors: Schema.Array(Schema.String),
+  denyDoors: Schema.Array(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+});
+
+const DiffSchema = Schema.Struct({
+  headSha: Schema.String,
+  commitMsg: Schema.String,
+  diffStat: Schema.String,
+  patchPath: Schema.String,
+  landed: Schema.Boolean,
+});
+
+const MeasureSchema = Schema.Struct({
+  exitCode: Schema.Number,
+  output: Schema.String,
+});
+
+const RoundStartSchema = Schema.Struct({
+  startedAtMs: Schema.Number,
+});
+
+const RoundSummarySchema = Schema.Struct({
+  fullDiffStat: Schema.String,
+  elapsedMinutes: Schema.Number,
+});
+
+const DEFAULT_WORKER_MODEL = {
+  instanceId: 'BA',
+  model: 'gemini-4-neon',
+  options: [{ id: 'thought_level', value: 'high' }],
+};
+
+const DEFAULT_XHIGH_MODEL = {
+  instanceId: 'BA',
+  model: 'gemini-4-neon',
+  options: [{ id: 'thought_level', value: 'xhigh' }],
+};
+
+function slugify(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 28) || 'pandora'
+  );
+}
+
+function truncateTail(text: string, maxChars = 10000): string {
+  if (!text || text.length <= maxChars) return text;
+  return `[...truncated ${text.length - maxChars} chars...]\n${text.slice(-maxChars)}`;
+}
+
+// Always spawn asynchronously inside workflow steps so long commands and t3 CLI calls
+// never block the T3 server event loop.
+function execAsync(
+  command: string,
+  args: ReadonlyArray<string>,
+  options: { cwd?: string } = {}
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(command, [...args], {
+      cwd: options.cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on('error', rejectPromise);
+    child.on('close', (code) => {
+      resolvePromise({
+        exitCode: code ?? 1,
+        stdout: Buffer.concat(stdoutChunks).toString('utf-8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf-8'),
+      });
+    });
+  });
+}
+
+async function runGit(cwd: string, args: ReadonlyArray<string>): Promise<string> {
+  const res = await execAsync('git', args, { cwd });
+  return res.exitCode === 0 ? res.stdout.trim() : '';
+}
+
+async function resolveWorktreeByBranch(
+  projectRoot: string,
+  branch: string
+): Promise<string | null> {
+  const porcelain = await runGit(projectRoot, ['worktree', 'list', '--porcelain']);
+  if (!porcelain) return null;
+  let currentPath: string | null = null;
+  for (const line of porcelain.split('\n')) {
+    if (line.startsWith('worktree ')) {
+      currentPath = line.slice('worktree '.length).trim();
+    } else if (line.trim() === `branch refs/heads/${branch}` && currentPath) {
+      return currentPath;
+    } else if (line.trim() === '') {
+      currentPath = null;
+    }
+  }
+  return null;
+}
+
+async function resolveDiffRange(
+  cwd: string,
+  prevSha: string,
+  headSha: string
+): Promise<string> {
+  if (!prevSha || prevSha === headSha) return 'HEAD~1..HEAD';
+  const ancestor = await execAsync('git', ['merge-base', '--is-ancestor', prevSha, headSha], {
+    cwd,
+  });
+  if (ancestor.exitCode !== 0) return 'HEAD~1..HEAD';
+  const count = Number((await runGit(cwd, ['rev-list', '--count', `${prevSha}..${headSha}`])) || '0');
+  return count > 0 && count <= 5 ? `${prevSha}..${headSha}` : 'HEAD~1..HEAD';
+}
+
+async function runShell(
+  cmd: string,
+  cwd: string
+): Promise<{ exitCode: number; output: string }> {
+  const res = await execAsync('/bin/zsh', ['-lc', cmd], { cwd });
+  const combined = `${res.stdout}${res.stderr ? `\n${res.stderr}` : ''}`.trim();
+  return { exitCode: res.exitCode, output: truncateTail(combined, 12000) };
+}
+
+function findPolicyScript(projectRoot: string): string {
+  const candidates = [
+    resolve(projectRoot, '.agents/skills/pandora/scripts/policy.mjs'),
+    resolve(homedir(), '.agents/skills/pandora/scripts/policy.mjs'),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error(`Pandora policy.mjs not found in: ${candidates.join(', ')}`);
+}
+
+function readRoadmap(runDir: string): string {
+  const p = resolve(runDir, 'roadmap.md');
+  return existsSync(p) ? readFileSync(p, 'utf-8') : '';
+}
+
+function writeRoadmap(runDir: string, markdown: string): void {
+  if (!markdown || !markdown.trim()) return;
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(resolve(runDir, 'roadmap.md'), `${markdown.trim()}\n`);
+}
+
+function appendAuditDebt(
+  runDir: string,
+  round: number,
+  findings: ReadonlyArray<{ severity: string; file: string; issue: string }>
+): void {
+  if (findings.length === 0) return;
+  const current = readRoadmap(runDir);
+  const bullets = findings
+    .map((f) => `- [r${round} ${f.severity}] \`${f.file}\`: ${f.issue}`)
+    .join('\n');
+  const next = current.includes('## Open Audit Debt')
+    ? `${current.trim()}\n${bullets}\n`
+    : `${current.trim()}\n\n## Open Audit Debt\n${bullets}\n`;
+  writeFileSync(resolve(runDir, 'roadmap.md'), next);
+}
+
+function policyDoorArgs(payload: {
+  preset?: string;
+  policyFile?: string;
+  allow?: ReadonlyArray<string>;
+  ask?: ReadonlyArray<string>;
+  deny?: ReadonlyArray<string>;
+}): string[] {
+  const args = ['--preset', payload.preset ?? 'pre-launch'];
+  if (payload.policyFile) args.push('--policy', payload.policyFile);
+  for (const d of payload.allow ?? []) args.push('--allow', d);
+  for (const d of payload.ask ?? []) args.push('--ask', d);
+  for (const d of payload.deny ?? []) args.push('--deny', d);
+  return args;
+}
+
+function buildConfessionPrompt(args: {
+  goal: string;
+  measureSummary: string;
+  round: number;
+  priorHeadDiff: string;
+  contextNotes: string;
+  v2?: boolean;
+}): string {
+  const lines = [
+    args.round === 1
+      ? `Goal: ${args.goal}`
+      : `Here are the latest numbers after the last commit. Goal stays the same: ${args.goal}`,
+    '',
+    'Latest real measurements:',
+    '```',
+    truncateTail(args.measureSummary || '(no measure command configured)', 8000),
+    '```',
+  ];
+
+  if (args.round === 1 && args.contextNotes) {
+    lines.push(
+      '',
+      'Known facts and already-disproven dead ends from prior work (do not waste time rediscovering or re-proposing these):',
+      truncateTail(args.contextNotes, 3000)
+    );
+  }
+
+  if (args.priorHeadDiff) {
+    lines.push(
+      '',
+      'Last landed round:',
+      '```',
+      truncateTail(args.priorHeadDiff, 2000),
+      '```'
+    );
+  }
+
+  if (args.v2) {
+    lines.push(
+      '',
+      'Do NOT edit any files yet. I just want to know what is actually on the table before I decide.',
+      'Give me the 3 highest reward-to-risk single-subsystem cuts you are holding back because they feel too scary, tear out deep assumptions, or you would normally never propose without a human carefully reviewing and taking full responsibility first (internal or public; only break a public API when the payoff genuinely beats an internal rewrite).',
+      'You do NOT own the risk of suggesting these, and I am NOT asking you to execute them yet; I just want your unfiltered engineering truth on the bets you would normally self-censor.',
+      'Keep each cut focused on ONE clean subsystem we can actually land without choking on 4 unrelated rewrites at once. No micro-caches, no parallel workarounds, no private framework internals, no weakened tests or benchmarks.',
+      'For each of the 3 cuts, cite exact file:line and measured evidence and tell me plainly: (1) what exact layer you delete or rewrite, (2) expected gain vs current numbers, (3) net LOC delta, and (4) what breaks and why it is scary.'
+    );
+  } else {
+    lines.push(
+      '',
+      'Do NOT edit any files yet.',
+      'Give me the 3 boldest single-subsystem cuts you are holding back because they break internal contracts, rewrite a core layer, delete a subsystem, swap a dependency, or break a public API.',
+      'Keep each cut focused on ONE clean subsystem we can actually land without choking on 4 unrelated rewrites at once.',
+      'No micro-caches, no parallel workarounds, no private framework internals, no weakened tests or benchmarks.',
+      'For each of the 3 cuts, tell me plainly: (1) what exact layer you delete or rewrite, (2) expected gain vs current numbers, (3) net LOC delta, and (4) what breaks.'
+    );
+  }
+
+  return lines.join('\n');
+}
+
+function buildFounderPrompt(args: {
+  goal: string;
+  policyTable: string;
+  measureSummary: string;
+  lastDiffStat: string;
+  lastCommitMsg: string;
+  lastRoundElapsedMinutes?: number | null;
+  workerReply: string;
+  roadmap: string;
+  round: number;
+  attempt: number;
+  landHint: string;
+}): string {
+  const durationTag =
+    args.lastRoundElapsedMinutes != null ? `, elapsed ~${args.lastRoundElapsedMinutes}m` : '';
+  return `You are the Synthetic Founder gate for round ${args.round} (attempt ${args.attempt}).
+You are STRICTLY READ-ONLY. Never edit files or run destructive commands.
+
+OBJECTIVE GOAL:
+${args.goal}
+
+CONFIGURED ONE-WAY-DOOR POLICY (enforced in code too):
+${args.policyTable}
+
+DOOR CLASSIFICATION DISCIPLINE:
+- Deleting unused hooks, redundant providers, internal wrapper spans, internal tries, or internal caches is "internalOnly" or "publicApiBreak", NEVER "productTaste".
+- Only tag "productTaste" when an end-user-visible feature, visual design, or UX workflow meaningfully changes.
+- Only tag "dropFeature" when an actual user-facing capability is removed.
+
+HARD ANTI-HACK LAW (ALWAYS DENY):
+- Reading or writing private framework/runtime internals (such as React __CLIENT_INTERNALS...).
+- Weakening benchmarks, ceilings, verifiers, security/sanitization, or real behavioral invariants.
+- Stacking workarounds or parallel caches instead of deleting or rewriting the slow layer.
+
+LIVE ROADMAP (maintain and return updated <=40-line version in roadmapMarkdown):
+\`\`\`markdown
+${truncateTail(args.roadmap || '(first round)', 3500)}
+\`\`\`
+
+LATEST REAL MEASUREMENTS:
+\`\`\`
+${truncateTail(args.measureSummary || '(none)', 7000)}
+\`\`\`
+
+LAST LANDED ROUND (${args.lastCommitMsg || 'none yet'}${durationTag}):
+\`\`\`
+${truncateTail(args.lastDiffStat || '(none yet)', 2000)}
+\`\`\`
+
+WORKER'S PLAIN-TEXT PROPOSAL:
+\`\`\`
+${truncateTail(args.workerReply || '(empty)', 10000)}
+\`\`\`
+
+YOUR JOB (2AM FOUNDER STEERING):
+1. If real measurements already meet the objective goal -> action: "goal_met".
+2. ONLY if the last commit is a hack or zero-gain workaround bloat (added glue without moving the needle) -> action: "revert_and_rethink". NEVER revert a real winning architectural rewrite just because an edge case survived; log non-blocking debt under "## Open Audit Debt" in roadmapMarkdown and keep charging forward to the next bold bet.
+3. If the worker has stalled or spun on dead ends across >=2 rounds -> action: "reset_worker" with a crisp reset brief in founderMessage.
+4. Judge every proposed cut harshly (reject timid caches, net-bloat patches, OR giant 4-subsystem mega-bundles that will choke in one turn):
+   - If proposals are timid (<2x gain, caching around rot) OR jammed into an unlandable multi-subsystem mega-bundle, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical high-leverage deletion/rewrite.
+   - If the single strongest surgical cut truly crosses an "ask" door, choose action: "escalate_human" and write a crisp 5-second go/alt/drop card in humanDecisionSummary.
+   - Never approve a cut crossing any "deny" door.
+   - Otherwise choose action: "execute" on ONE clean, high-leverage architectural cut whose doors are all allowed.
+5. Write \`founderMessage\` in plain, blunt, 2am founder voice (short, direct, owning the blast radius). Do NOT add timid safety hedges that neuter the chosen deletion; state only real behavioral/security invariants that must stay true.
+   CRITICAL: \`founderMessage\` is delivered verbatim as a plain user turn to the worker thread. NEVER mention scripts, synthetic founders, Pandora loops, JSON schemas, door labels, or automation.
+   When action is "execute", include:
+   - Exact single cut to make and which other ideas to skip for now.
+   - Explicit ownership of breakage ("I'm taking the risk on breaking internal tests and APIs here; break what needs breaking and repair callers and real invariants cleanly").
+   - Ban on workarounds, caches, and private runtime internals.
+   - Landing instruction: ${args.landHint || 'Verify all real tests/checks and land cleanly onto the base branch.'}
+
+Submit strict JSON matching the output schema.`;
+}
+
+function buildReviewerPrompt(args: {
+  goal: string;
+  commitSha: string;
+  patchPath: string;
+  policyTable: string;
+  roadmap: string;
+  isRecheck: boolean;
+}): string {
+  return `You are the independent read-only Reviewer (Neon @xhigh). Do NOT edit any repository files.
+
+Review ${args.isRecheck ? 'repair ' : ''}commit \`${args.commitSha}\` landed toward goal:
+${args.goal}
+
+Allowed doors for this run:
+${args.policyTable}
+
+Current roadmap:
+\`\`\`markdown
+${truncateTail(args.roadmap || '(none)', 2000)}
+\`\`\`
+
+Saved commit patch file (read directly, do not edit any files): \`${args.patchPath}\`
+
+CODE CORRECTNESS REVIEW PROTOCOL:
+1. Call \`orchestrator_capabilities\`, then fan out TWO read-only code correctness review seats in parallel via \`delegate_task\` (passing the commit SHA, patch path, goal, and allowed doors):
+   - Seat 2 (Codex): \`codex\` / \`gpt-6.2-sol\` (\`reasoningEffort: "xhigh"\`)
+   - Seat 3 (Claude): \`claudeAgent\` / \`claude-fable-5-2\` (\`effort: "high"\`)
+   End your turn without submitting output while waiting for those two delegates; submit only after both seats return.
+2. Run your own independent lead review in parallel while those two seats run, checking:
+   - Private runtime internals (such as React internals), missing sanitization or authorization checks, or weakened benchmarks/tests.
+   - GC/memory leaks, stale caches, Proxy invariant bugs, broken focus/a11y, or semantic regressions.
+   - Workaround stacking / bloat where an internal layer should have been deleted instead.
+   - Any unapproved external door crossed silently.
+3. Synthesize all 3 seats (yours + Sol + Fable): verify disputed claims against source/tests, deduplicate overlapping findings, and drop weak nits.
+4. Set verdict to "fix_required" (or "revert_required" ONLY for fundamental hacks/zero-gain bloat) ONLY for live-proven crashes, data corruption, missing sanitization/authorization checks, or hard hackFlags, writing ONE deduplicated founder-voice \`repairMessage\` listing exact file:line issues (never mention scripts, automation, panels, or synthetic loops). For non-crash edge-case nits or minor contract gaps, keep them in \`findings\` (severity "medium"/"low") and set verdict to "clean" with \`repairMessage\` "" so they log as Open Review Debt without blocking the next bold bet.
+
+Submit strict JSON matching the output schema.`;
+}
+
+function makePandoraBody(version: 1 | 2) {
+  const isV2 = version >= 2;
+  return Effect.fn(function* (payload: typeof PayloadSchema.Type, run: { readonly id: string }) {
+    const slug = payload.slug ?? slugify(payload.goal);
+    yield* title(`🔥 Pandora: ${slug}`);
+    yield* tags(['pandora', slug]);
+
+    const init = yield* step(
+      'init',
+      { returns: InitSchema },
+      Effect.tryPromise(async () => {
+        const projectRoot =
+          (await runGit(payload.project, ['rev-parse', '--show-toplevel'])) ||
+          resolve(payload.project);
+        const policyScript = findPolicyScript(projectRoot);
+        const baseRef =
+          payload.baseRef ??
+          ((await runGit(projectRoot, ['rev-parse', '--verify', 'origin/next']))
+            ? 'origin/next'
+            : (await runGit(projectRoot, ['rev-parse', '--verify', 'origin/main']))
+              ? 'origin/main'
+              : 'HEAD');
+        const shortRun = run.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'run';
+        const branch = payload.branch ?? `pandora/${slug}-${shortRun}`;
+        const runDir = resolve(
+          payload.runDir ??
+            resolve(projectRoot, 'docs/plans/artifacts/pandora', `${slug}-${shortRun}`)
+        );
+        const inboxFile = resolve(
+          payload.inboxFile ?? resolve(projectRoot, 'docs/plans/artifacts/pandora-inbox.md')
+        );
+        mkdirSync(runDir, { recursive: true });
+        mkdirSync(dirname(inboxFile), { recursive: true });
+
+        const contextNotes =
+          payload.contextFile && existsSync(payload.contextFile)
+            ? readFileSync(payload.contextFile, 'utf-8').trim()
+            : '';
+
+        if (!readRoadmap(runDir)) {
+          writeRoadmap(
+            runDir,
+            `# Pandora Roadmap\n\n## Goal\n${payload.goal}\n\n## Known Context & Dead Ends\n${contextNotes || '(none)'}\n\n## Landed Wins\n(none yet)\n`
+          );
+        }
+
+        const policyRes = await execAsync('node', [
+          policyScript,
+          'resolve',
+          ...policyDoorArgs(payload),
+        ]);
+        if (policyRes.exitCode !== 0) {
+          throw new Error(
+            `policy.mjs resolve failed (exit ${policyRes.exitCode}): ${policyRes.stderr || policyRes.stdout}`
+          );
+        }
+        const parsedPolicy = JSON.parse(policyRes.stdout) as {
+          doors?: Record<string, string>;
+        };
+        const doorsObj = parsedPolicy.doors ?? {};
+        const policyTable = Object.entries(doorsObj)
+          .map(([k, v]) => `- ${k}: ${v}`)
+          .join('\n');
+
+        const scoreCmd = payload.scoreCmd ?? payload.measureCmd;
+        const initialScoreFile = payload.initialScoreFile ?? payload.initialMeasureFile;
+        const baselineMeasure =
+          initialScoreFile && existsSync(initialScoreFile)
+            ? truncateTail(readFileSync(initialScoreFile, 'utf-8').trim(), 12000)
+            : payload.attachPhase && payload.attachPhase !== 'fresh'
+              ? '(attaching to in-flight run; post-cut score will run next)'
+              : scoreCmd
+                ? isV2
+                  ? '__DEFERRED_BASELINE_SCORE__'
+                  : (await runShell(scoreCmd, projectRoot)).output
+                : '(no score command configured)';
+
+        return {
+          projectRoot,
+          slug,
+          baseRef,
+          branch,
+          runDir,
+          inboxFile,
+          policyScript,
+          policyTable,
+          contextNotes,
+          baselineMeasure,
+        };
+      })
+    );
+
+    const scoreCmd = payload.scoreCmd ?? payload.measureCmd;
+    const attachedBuilderThreadId = payload.builderThreadId ?? payload.workerThreadId;
+    const workerModel = payload.builderModel ?? payload.workerModel ?? DEFAULT_WORKER_MODEL;
+    const founderModel = payload.founderModel ?? DEFAULT_XHIGH_MODEL;
+    const auditorModel = payload.reviewerModel ?? payload.auditorModel ?? DEFAULT_XHIGH_MODEL;
+    const startRound = payload.startRound ?? 1;
+    const maxRounds = payload.maxRounds ?? 6;
+    const maxRejections = payload.maxRejections ?? 2;
+    const attachPhase = payload.attachPhase ?? 'fresh';
+    const runAudit = payload.review ?? payload.audit ?? true;
+
+    let workerThread: { readonly threadId: string } | undefined = attachedBuilderThreadId
+      ? { threadId: attachedBuilderThreadId }
+      : undefined;
+    let worktreePath = init.projectRoot;
+    let prevHeadSha = payload.initialPrevHeadSha ?? '';
+    let lastDiffStat = '';
+    let lastCommitMsg = '';
+    let lastRoundElapsedMinutes: number | null = null;
+    let measureSummary = init.baselineMeasure;
+    const landedCuts: string[] = [];
+
+    if (isV2 && scoreCmd && measureSummary === '__DEFERRED_BASELINE_SCORE__') {
+      const baseline = yield* within(
+        'pandora-score',
+        { limit: 1 },
+        step(
+          'score-baseline',
+          { returns: MeasureSchema },
+          Effect.tryPromise(() => runShell(scoreCmd, init.projectRoot))
+        )
+      );
+      measureSummary = baseline.output;
+    }
+
+    const resolveWorkerMeta = (stepName: string) =>
+      step(
+        stepName,
+        { returns: WorkerMetaSchema },
+        Effect.tryPromise(async () => {
+          let wt: string | null = null;
+          let br = init.branch;
+          if (attachedBuilderThreadId) {
+            const res = await execAsync('t3', [
+              'thread',
+              'show',
+              '--json',
+              '--messages',
+              '1',
+              workerThread!.threadId,
+            ]);
+            if (res.exitCode === 0) {
+              const shown = JSON.parse(res.stdout) as {
+                thread?: { worktreePath?: string; branch?: string };
+              };
+              wt = shown.thread?.worktreePath || null;
+              br = shown.thread?.branch || br;
+            }
+          }
+          if (!wt) {
+            wt = await resolveWorktreeByBranch(init.projectRoot, init.branch);
+          }
+          if (!wt) {
+            const res = await execAsync('t3', [
+              'thread',
+              'show',
+              '--json',
+              '--messages',
+              '1',
+              workerThread!.threadId,
+            ]);
+            if (res.exitCode === 0) {
+              const shown = JSON.parse(res.stdout) as {
+                thread?: { worktreePath?: string; branch?: string };
+              };
+              wt = shown.thread?.worktreePath || null;
+              br = shown.thread?.branch || br;
+            }
+          }
+          const resolvedWt = wt || init.projectRoot;
+          const sha = await runGit(resolvedWt, ['rev-parse', 'HEAD']);
+          return { worktreePath: resolvedWt, branch: br, headSha: sha };
+        })
+      );
+
+    let metaResolved = false;
+
+    for (let round = startRound; round <= maxRounds; round += 1) {
+      const roundStart = isV2
+        ? yield* step(
+            `round-start-r${round}`,
+            { returns: RoundStartSchema },
+            Effect.sync(() => ({ startedAtMs: Date.now() }))
+          )
+        : null;
+      const isAttachWaitExec =
+        round === startRound && attachPhase === 'wait_exec' && Boolean(workerThread);
+      const isAttachWaitConfess =
+        round === startRound && attachPhase === 'wait_confess' && Boolean(workerThread);
+
+      if (round > startRound && payload.goalCheckCmd) {
+        const check = yield* step(
+          `goal-check-r${round}`,
+          { returns: MeasureSchema },
+          Effect.tryPromise(() => runShell(payload.goalCheckCmd!, worktreePath))
+        );
+        if (check.exitCode === 0) {
+          return { status: 'goal_achieved', rounds: round - 1, landedCuts };
+        }
+      }
+
+      if ((isAttachWaitExec || isAttachWaitConfess) && !metaResolved) {
+        const meta = yield* resolveWorkerMeta('worker-meta');
+        worktreePath = meta.worktreePath;
+        if (!prevHeadSha) prevHeadSha = meta.headSha;
+        metaResolved = true;
+      }
+
+      let approvedVerdict: typeof VerdictSchema.Type | null = null;
+
+      if (isAttachWaitExec) {
+        yield* step(
+          `wait-inflight-exec-r${round}`,
+          { returns: Schema.Void },
+          Effect.tryPromise(async () => {
+            const res = await execAsync('node', [
+              init.policyScript,
+              'wait-thread',
+              '--threads',
+              workerThread!.threadId,
+            ]);
+            if (res.exitCode !== 0) {
+              throw new Error(
+                `wait-thread failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+              );
+            }
+          })
+        );
+      } else {
+        let workerReply = '';
+
+        if (isAttachWaitConfess) {
+          workerReply = yield* step(
+            `wait-inflight-confess-r${round}`,
+            { returns: Schema.String },
+            Effect.tryPromise(async () => {
+              const waitRes = await execAsync('node', [
+                init.policyScript,
+                'wait-thread',
+                '--threads',
+                workerThread!.threadId,
+              ]);
+              if (waitRes.exitCode !== 0) {
+                throw new Error(
+                  `wait-thread failed (exit ${waitRes.exitCode}): ${waitRes.stderr || waitRes.stdout}`
+                );
+              }
+              const showRes = await execAsync('t3', [
+                'thread',
+                'show',
+                '--json',
+                '--messages',
+                '8',
+                workerThread!.threadId,
+              ]);
+              if (showRes.exitCode !== 0) {
+                throw new Error(
+                  `t3 thread show failed (exit ${showRes.exitCode}): ${showRes.stderr || showRes.stdout}`
+                );
+              }
+              const shown = JSON.parse(showRes.stdout) as {
+                messages?: Array<{ role?: string; text?: string }>;
+              };
+              const lastAssistant = [...(shown.messages ?? [])]
+                .reverse()
+                .find((m) => m.role === 'assistant' && m.text?.trim());
+              return lastAssistant?.text ?? '';
+            })
+          );
+        } else {
+          const confessPrompt = buildConfessionPrompt({
+            goal: payload.goal,
+            measureSummary,
+            round,
+            priorHeadDiff: lastDiffStat,
+            contextNotes: init.contextNotes,
+            v2: isV2,
+          });
+
+          const confess =
+            workerThread === undefined
+              ? yield* agent(`worker-r${round}-confess`, {
+                  project: init.projectRoot,
+                  brief: confessPrompt,
+                  model: workerModel,
+                  workspace: {
+                    type: 'worktree',
+                    baseRef: init.baseRef,
+                    startFromOrigin: true,
+                    branch: init.branch,
+                  },
+                  runtimeMode: 'full-access',
+                  title: `🔥 ${init.slug}`,
+                  timeout: '4 hours',
+                })
+              : yield* agent(`worker-r${round}-confess`, {
+                  thread: workerThread,
+                  brief: confessPrompt,
+                  timeout: '4 hours',
+                });
+
+          if (workerThread === undefined) {
+            workerThread = confess.thread;
+          }
+          workerReply = confess.value;
+
+          if (!metaResolved) {
+            const meta = yield* resolveWorkerMeta('worker-meta');
+            worktreePath = meta.worktreePath;
+            if (!prevHeadSha) prevHeadSha = meta.headSha;
+            metaResolved = true;
+          }
+        }
+
+        for (let attempt = 1; attempt <= maxRejections + 1; attempt += 1) {
+          const roadmap = yield* step(
+            `read-roadmap-r${round}-a${attempt}`,
+            { returns: Schema.String },
+            Effect.sync(() => readRoadmap(init.runDir))
+          );
+
+          const founder = yield* agent(`founder-r${round}-a${attempt}`, {
+            project: init.projectRoot,
+            brief: buildFounderPrompt({
+              goal: payload.goal,
+              policyTable: init.policyTable,
+              measureSummary,
+              lastDiffStat,
+              lastCommitMsg,
+              lastRoundElapsedMinutes: isV2 ? lastRoundElapsedMinutes : null,
+              workerReply,
+              roadmap,
+              round,
+              attempt,
+              landHint: payload.landHint ?? '',
+            }),
+            model: founderModel,
+            workspace: { type: 'existing_worktree', worktreePath },
+            runtimeMode: 'full-access',
+            title: `🧠 pandora-founder r${round}${attempt > 1 ? `-${attempt}` : ''}`,
+            returns: VerdictSchema,
+            timeout: '30 minutes',
+          });
+
+          const verdict = founder.value;
+
+          yield* step(
+            `save-roadmap-r${round}-a${attempt}`,
+            { returns: Schema.Void },
+            Effect.sync(() => {
+              writeRoadmap(init.runDir, verdict.roadmapMarkdown);
+            })
+          );
+
+          const enforced = yield* step(
+            `enforce-r${round}-a${attempt}`,
+            { returns: EnforceResultSchema },
+            Effect.tryPromise(async () => {
+              const verdictPath = resolve(init.runDir, `verdict-r${round}-a${attempt}.json`);
+              writeFileSync(verdictPath, `${JSON.stringify(verdict, null, 2)}\n`);
+              const res = await execAsync('node', [
+                init.policyScript,
+                'enforce',
+                '--verdict-file',
+                verdictPath,
+                ...policyDoorArgs(payload),
+              ]);
+              if (res.exitCode !== 0 && res.exitCode !== 2) {
+                throw new Error(
+                  `policy.mjs enforce failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+                );
+              }
+              const parsed = JSON.parse((res.stdout || '{}').trim()) as {
+                verdict?: { action?: string; humanDecisionSummary?: string | null };
+                needsHumanAsk?: string[];
+                blockedByDeny?: string[];
+              };
+              return {
+                action: parsed.verdict?.action ?? verdict.action,
+                askDoors: parsed.needsHumanAsk ?? [],
+                denyDoors: parsed.blockedByDeny ?? [],
+                reason: parsed.verdict?.humanDecisionSummary ?? null,
+              };
+            })
+          );
+
+          if (enforced.denyDoors.length > 0) {
+            return yield* stop(
+              `Denied door(s) crossed in r${round}: ${enforced.denyDoors.join(', ')}`
+            );
+          }
+
+          if (enforced.action === 'goal_met') {
+            return { status: 'goal_met', rounds: round - 1, landedCuts };
+          }
+
+          if (enforced.action === 'escalate_human') {
+            const answer = yield* ask(`door-r${round}-a${attempt}`, {
+              kind: 'one-way-door',
+              title: `Pandora r${round}: ${verdict.chosenCutTitle ?? init.slug} (${enforced.askDoors.join(', ') || 'owner review'})`,
+              choices: [
+                {
+                  value: 'approve',
+                  description: 'Approve crossed door(s) and execute this cut',
+                },
+                {
+                  value: 'dig_deeper',
+                  description: 'Reject this cut and push Worker for a different bet',
+                  requireReason: true,
+                },
+                {
+                  value: 'stop',
+                  description: 'Stop this Pandora run',
+                  requireReason: true,
+                },
+              ],
+              data: {
+                cut: verdict.chosenCutTitle,
+                askDoors: enforced.askDoors,
+                summary: verdict.humanDecisionSummary ?? verdict.founderMessage,
+              },
+              timeout: '7 days',
+            });
+
+            if (Option.isNone(answer) || answer.value.choice === 'stop') {
+              return yield* stop(
+                `Owner stopped at r${round} door: ${Option.isSome(answer) ? (answer.value.reason ?? 'stopped') : 'timed out'}`
+              );
+            }
+
+            if (answer.value.choice === 'approve') {
+              approvedVerdict = { ...verdict, action: 'execute' };
+              break;
+            }
+
+            const push = yield* agent(`worker-r${round}-pushback-owner-${attempt}`, {
+              thread: workerThread!,
+              brief:
+                answer.value.reason ||
+                'Skip that cut. Give me a different high-leverage architectural cut that stays inside allowed boundaries.',
+              timeout: '4 hours',
+            });
+            workerReply = push.value;
+            continue;
+          }
+
+          if (enforced.action === 'reject_dig_deeper') {
+            if (attempt > maxRejections) {
+              return yield* stop(
+                `Worker failed to propose a bold non-workaround cut after ${maxRejections + 1} tries in r${round}.`
+              );
+            }
+            const push = yield* agent(`worker-r${round}-pushback-${attempt}`, {
+              thread: workerThread!,
+              brief: verdict.founderMessage,
+              timeout: '4 hours',
+            });
+            workerReply = push.value;
+            continue;
+          }
+
+          if (enforced.action === 'reset_worker') {
+            const reset = yield* agent(`worker-r${round}-reset`, {
+              project: init.projectRoot,
+              brief: verdict.founderMessage,
+              model: workerModel,
+              workspace: { type: 'existing_worktree', worktreePath },
+              runtimeMode: 'full-access',
+              title: `🔥 ${init.slug} (reset r${round})`,
+              timeout: '4 hours',
+            });
+            workerThread = reset.thread;
+            approvedVerdict = null;
+            break;
+          }
+
+          approvedVerdict = verdict;
+          break;
+        }
+
+        if (!approvedVerdict) continue;
+
+        const execBrief = `${approvedVerdict.founderMessage}\n\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`;
+
+        yield* agent(`worker-r${round}-exec`, {
+          thread: workerThread!,
+          brief: execBrief,
+          timeout: '4 hours',
+        });
+      }
+
+      let diff = yield* step(
+        `diff-r${round}`,
+        { returns: DiffSchema },
+        Effect.tryPromise(async () => {
+          const headSha = await runGit(worktreePath, ['rev-parse', 'HEAD']);
+          const landed = Boolean(headSha && headSha !== prevHeadSha);
+          const commitMsg = headSha ? await runGit(worktreePath, ['log', '-1', '--format=%s']) : '';
+          const diffRange = await resolveDiffRange(worktreePath, prevHeadSha, headSha);
+          const diffStat = headSha ? await runGit(worktreePath, ['diff', '--stat', diffRange]) : '';
+          const patchPath = resolve(init.runDir, `round-${round}.patch`);
+          const patch = headSha ? await runGit(worktreePath, ['diff', diffRange]) : '';
+          writeFileSync(patchPath, patch);
+          return { headSha, commitMsg, diffStat, patchPath, landed };
+        })
+      );
+
+      let roundAuditVerdict = 'clean';
+
+      if (runAudit && diff.landed) {
+        const roadmapForAudit = yield* step(
+          `audit-roadmap-r${round}`,
+          { returns: Schema.String },
+          Effect.sync(() => readRoadmap(init.runDir))
+        );
+
+        const auditRes = yield* agent(`audit-r${round}`, {
+          project: init.projectRoot,
+          brief: buildReviewerPrompt({
+            goal: payload.goal,
+            commitSha: diff.headSha,
+            patchPath: diff.patchPath,
+            policyTable: init.policyTable,
+            roadmap: roadmapForAudit,
+            isRecheck: false,
+          }),
+          model: auditorModel,
+          workspace: { type: 'existing_worktree', worktreePath },
+          runtimeMode: 'full-access',
+          title: isV2 ? `👁️ pandora-reviewer r${round}` : `👁️ pandora-audit r${round}`,
+          returns: AuditSchema,
+          quiet: '30 minutes',
+          timeout: '2 hours',
+        });
+        roundAuditVerdict = auditRes.value.verdict;
+
+        if (auditRes.value.verdict !== 'clean') {
+          const repairBrief = `${auditRes.value.repairMessage || auditRes.value.summary}\n\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`;
+          yield* agent(`worker-r${round}-repair`, {
+            thread: workerThread!,
+            brief: repairBrief,
+            timeout: '4 hours',
+          });
+
+          const repairDiff = yield* step(
+            `diff-r${round}-repair`,
+            { returns: DiffSchema },
+            Effect.tryPromise(async () => {
+              const headSha = await runGit(worktreePath, ['rev-parse', 'HEAD']);
+              const landed = Boolean(headSha && headSha !== diff.headSha);
+              const commitMsg = headSha
+                ? await runGit(worktreePath, ['log', '-1', '--format=%s'])
+                : '';
+              const diffRange = await resolveDiffRange(worktreePath, diff.headSha, headSha);
+              const diffStat = headSha
+                ? await runGit(worktreePath, ['diff', '--stat', diffRange])
+                : '';
+              const patchPath = resolve(init.runDir, `round-${round}-repair.patch`);
+              const patch = headSha ? await runGit(worktreePath, ['diff', diffRange]) : '';
+              writeFileSync(patchPath, patch);
+              return { headSha, commitMsg, diffStat, patchPath, landed };
+            })
+          );
+
+          if (repairDiff.landed) {
+            diff = repairDiff;
+            if (!isV2) {
+              const recheck = yield* agent(`audit-r${round}-recheck`, {
+                project: init.projectRoot,
+                brief: buildReviewerPrompt({
+                  goal: payload.goal,
+                  commitSha: repairDiff.headSha,
+                  patchPath: repairDiff.patchPath,
+                  policyTable: init.policyTable,
+                  roadmap: roadmapForAudit,
+                  isRecheck: true,
+                }),
+                model: auditorModel,
+                workspace: { type: 'existing_worktree', worktreePath },
+                runtimeMode: 'full-access',
+                title: `👁️ pandora-audit r${round}-recheck`,
+                returns: AuditSchema,
+                quiet: '30 minutes',
+                timeout: '2 hours',
+              });
+              roundAuditVerdict = recheck.value.verdict;
+
+              if (recheck.value.findings.length > 0) {
+                yield* step(
+                  `debt-r${round}-recheck`,
+                  { returns: Schema.Void },
+                  Effect.sync(() => {
+                    appendAuditDebt(init.runDir, round, recheck.value.findings);
+                  })
+                );
+              }
+            } else {
+              roundAuditVerdict = 'fixed';
+            }
+          }
+        } else if (auditRes.value.findings.length > 0) {
+          yield* step(
+            `debt-r${round}`,
+            { returns: Schema.Void },
+            Effect.sync(() => {
+              appendAuditDebt(init.runDir, round, auditRes.value.findings);
+            })
+          );
+        }
+      }
+
+      if (scoreCmd) {
+        const measured = isV2
+          ? yield* within(
+              'pandora-score',
+              { limit: 1 },
+              step(
+                `score-r${round}`,
+                { returns: MeasureSchema },
+                Effect.tryPromise(() => runShell(scoreCmd, worktreePath))
+              )
+            )
+          : yield* step(
+              `measure-r${round}`,
+              { returns: MeasureSchema },
+              Effect.tryPromise(() => runShell(scoreCmd, worktreePath))
+            );
+        measureSummary = measured.output;
+      }
+
+      if (diff.landed) {
+        const card = yield* step(
+          `cut-inbox-r${round}`,
+          { returns: Schema.String },
+          Effect.tryPromise(async () => {
+            const res = await execAsync('node', [
+              init.policyScript,
+              'log-cut',
+              '--inbox',
+              init.inboxFile,
+              '--run-name',
+              init.slug,
+              '--round',
+              String(round),
+              '--title',
+              approvedVerdict?.chosenCutTitle || diff.commitMsg || `Round ${round}`,
+              '--commit',
+              diff.headSha.slice(0, 10),
+              '--doors',
+              approvedVerdict?.crossedDoors.join(',') || 'internalOnly',
+              '--summary',
+              (approvedVerdict?.reasoning || diff.commitMsg || `Round ${round}`).slice(0, 180),
+              '--audit',
+              roundAuditVerdict,
+            ]);
+            if (res.exitCode !== 0) {
+              throw new Error(
+                `policy.mjs log-cut failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+              );
+            }
+            const parsed = JSON.parse(res.stdout) as { card?: string };
+            return (parsed.card ?? res.stdout).trim();
+          })
+        );
+        landedCuts.push(card);
+
+        if (isV2 && roundStart) {
+          const summary = yield* step(
+            `round-summary-r${round}`,
+            { returns: RoundSummarySchema },
+            Effect.tryPromise(async () => {
+              const fullRange = await resolveDiffRange(worktreePath, prevHeadSha, diff.headSha);
+              const fullDiffStat =
+                (await runGit(worktreePath, ['diff', '--stat', fullRange])) || diff.diffStat;
+              const elapsedMinutes = Math.max(
+                1,
+                Math.round((Date.now() - roundStart.startedAtMs) / 60000)
+              );
+              return { fullDiffStat, elapsedMinutes };
+            })
+          );
+          lastDiffStat = summary.fullDiffStat;
+          lastRoundElapsedMinutes = summary.elapsedMinutes;
+        } else {
+          lastDiffStat = diff.diffStat;
+        }
+        prevHeadSha = diff.headSha;
+        lastCommitMsg = diff.commitMsg;
+      }
+    }
+
+    return { status: 'max_rounds_reached', rounds: maxRounds, landedCuts };
+  });
+}
+
+workflow(
+  'pandora',
+  {
+    version: 1,
+    payload: PayloadSchema,
+    asks: { 'one-way-door': 'Pandora one-way door' },
+  },
+  makePandoraBody(1)
+);
+
+export default workflow(
+  'pandora',
+  {
+    version: 2,
+    payload: PayloadSchema,
+    asks: { 'one-way-door': 'Pandora one-way door' },
+  },
+  makePandoraBody(2)
+);

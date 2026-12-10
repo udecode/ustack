@@ -1,6 +1,6 @@
 # ustack skills
 
-15 skills: 15 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
+16 skills: 16 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
 
 ## Review (4)
 
@@ -18,10 +18,11 @@
 | [clip](skills/clip/SKILL.md) | Record, check and render demo clips or stacked before-and-after images/clips for chat, team posts, social posts, or bug repros. Use before recording any app clip or attaching before/after screenshots. |
 | [video-transcripts](skills/video-transcripts/SKILL.md) | Extract one-frame-per-second stills, contact sheets, and speech audio from a local or linked video, transcribe them with the active agent or subagent (or unmodified headless agy from CLI runtimes), and verify the transcript against the frames. |
 
-## Workflow (3)
+## Workflow (4)
 
 | Skill | Purpose |
 | --- | --- |
+| [pandora](skills/pandora/SKILL.md) | Run a Pandora's Box loop via T3 Workflows (Builder -> Founder -> Reviewer -> Score) with visible Builder, Neon @xhigh Founder/Reviewer (Sol @xhigh + Fable panel), Cut Inbox, and door presets (`pre-launch`, `post-launch`, `yolo-internal`). Use for /pandora, 'open pandora's box', or looping bold cuts. |
 | [passwords](skills/passwords/SKILL.md) | Set up unattended 1Password access on a Mac or sign in to websites and apps without repeated human approvals. Use for new-device setup, passwords, authenticator codes, email or SMS verification, passkey alternatives, and blocked logins. |
 | [redo](skills/redo/SKILL.md) | Redo a prior pstack run at a higher effort or stronger model, treating its plan as a draft and rerunning only units below target. Use for \"redo <plan, page or PR>\" or a Babysit levels failure. |
 | [start](skills/start/SKILL.md) | Launch one or more standalone top-level T3 Code worktree threads (`t3_thread_launch` / `create_threads`) from a short prompt or the current chat's agreed plan. Use for /start, /start <task>, or spinning off independent work. |
@@ -61,6 +62,7 @@ These skills remain installed when a tool is absent; an unavailable live action 
 - **clip:** Bun, ffmpeg and ffprobe; Chromium for playwright-core, which the skill installs on first use.
 - **mac-watchdog:** macOS with launchd, Node.js and the Xcode command line tools for cc; sudo once for the fseventsd watchdog.
 - **migrate-t3:** Node.js 22+, T3 Code, the agy (Antigravity) CLI, OpenCode browse (Chrome extension) and cua-driver (macOS); Claude Code and Codex CLIs for UI slices and multi-family panels.
+- **pandora:** Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/pandora.ts, or CLI fallback).
 - **passwords:** macOS login Keychain, 1Password CLI and an account with service-account access; authorized browser or native-app controls that can consume credentials without exposing them.
 - **pstack-doctor:** Node.js 22+, Git and ripgrep; pstack-pulse for live session state, Antigravity ACP transcripts for Gemini 4 Neon sessions, and a session tool that lists sessions for the rest.
 - **pstack-pulse:** macOS with launchd and the Keychain, Node.js 22+ and sqlite3; an ActivitySmith account and key; Tailscale Funnel for the session list.
