@@ -9,11 +9,11 @@ metadata:
 
 # Pandora
 
-**Scout -> Builder -> Founder -> Reviewer -> Score.** Reserve for unresolved multi-round bets, not known 1-shot fixes. Each round, **Scout** (`neon @xhigh`, read-only) mines 2-3 new external repos (category leaders, code editors, cross-domain optimized apps/engines; tracked in `roadmap.md`) for smoking guns, plateaus, and mechanisms to fuse. Visible **Builder** (`neon @high`, worktree, plain 2am text), fresh **Founder** (`neon @xhigh`, forces paradigm shifts on plateaus), **Reviewer** (`neon @xhigh` + `sol @xhigh` & `fable @high`, 1 repair max on crashes/corruption/security/hacks), optional **Score** (`scoreCmd`).
+**Scout -> Builder -> Founder -> Reviewer -> Score.** Reserve for unresolved multi-round bets, not 1-shot fixes. Each round: **Scout** (`neon @xhigh`, read-only) mines 2-3 external repos (`roadmap.md`); fresh **Builder** (`neon @high`, visible `🔥 <slug> r<N>` worktree, settles `⚪` + prunes worktree on rollover, pre-land core checks); **Founder** (`neon @xhigh`, forces paradigm shifts on plateaus); **Reviewer** (`neon @xhigh` + `sol @xhigh` & `fable @high`, 1 repair max); optional **Score** (`scoreCmd`).
 
 ## Run
 
-Sync `workflows/pandora.ts` to `~/.t3/workflows/pandora.ts`, launch idle Builder (`t3_thread_launch`, `title:'🔥 <slug>'`, worktree, `full-access`, `BA/gemini-4-neon @high`), start `t3 workflow start pandora --key <slug> --input '{"goal":"...","project":"<repo>","builderThreadId":"<id>"}'`. `ask` doors open a visible `🟠 <slug>: <cut>` sidebar thread; cards log to `docs/plans/artifacts/pandora-inbox.md`.
+Sync `workflows/pandora.ts` to `~/.t3/workflows/pandora.ts` and run `t3 workflow start pandora --key <slug> --input '{"goal":"...","project":"<repo>"}'` (v5 spawns a fresh `🔥 <slug> r<N>` Builder per round; pass `builderThreadId` only to attach an existing thread). `ask` doors open `🟠 <slug>: <cut>`; cards log to `docs/plans/artifacts/pandora-inbox.md`.
 
 ## Doors (`scripts/policy.mjs`, code-enforced)
 

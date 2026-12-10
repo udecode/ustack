@@ -430,6 +430,8 @@ function buildConfessionPrompt(args: {
   round: number;
   priorHeadDiff: string;
   contextNotes: string;
+  roadmap?: string;
+  freshRound?: boolean;
   scout?: typeof ScoutSchema.Type | null;
   v2?: boolean;
 }): string {
@@ -444,11 +446,21 @@ function buildConfessionPrompt(args: {
     '```',
   ];
 
-  if (args.round === 1 && args.contextNotes) {
+  if ((args.round === 1 || args.freshRound) && args.contextNotes) {
     lines.push(
       '',
       'Known facts and already-disproven dead ends from prior work (do not waste time rediscovering or re-proposing these):',
       truncateTail(args.contextNotes, 3000)
+    );
+  }
+
+  if (args.freshRound && args.round > 1 && args.roadmap?.trim()) {
+    lines.push(
+      '',
+      'Live roadmap (prior landed wins, queued cuts, open audit debt, dead ends, and hard invariants):',
+      '```markdown',
+      truncateTail(args.roadmap.trim(), 4000),
+      '```'
     );
   }
 
@@ -650,14 +662,20 @@ TURN 2 (ONLY AFTER THE OWNER REPLIES):
    - Stop run: \`{"choice":"stop","reason":"<owner's reason or 'owner stopped'>"}\`
 2. Run this exact shell command (properly JSON-quoted):
    \`t3 workflow signal '<JSON>' --run ${args.runId} --wait ${args.waitName}\`
-3. Rename this thread to \`${args.settledTitle}\` (dropping the orange circle) via \`t3_thread_update\` (\`action: "rename"\`), then settle it via \`t3_thread_organize\` (\`settled: true\`).
+3. Rename this thread to \`${args.settledTitle}\` (dropping the orange circle) via \`t3_thread_update\` (\`action: "rename"\`), then settle it via \`t3_thread_organize\` (\`action: "settle"\`).
 4. Reply with one short line confirming the choice sent to Pandora.`;
 }
 
-function makePandoraBody(version: 1 | 2 | 3 | 4) {
+const V5_PRE_LAND_GATE = [
+  "Before landing, run `pnpm check --light --affected` (when present in this repo) and land with full affected checks (`node .agents/pstack/land.mjs --check 'pnpm check --affected'` or the repo landing command).",
+  'If you edited `packages/plitejs` or `packages/platejs`, also verify `consumer-bundle-budget` and `private-templates-typecheck` (when configured in this repo) before landing so Local CI stays green.',
+].join(' ');
+
+function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
   const isV2 = version >= 2;
   const isV3 = version >= 3;
   const isV4 = version >= 4;
+  const isV5 = version >= 5;
   return Effect.fn(function* (payload: typeof PayloadSchema.Type, run: { readonly id: string }) {
     const slug = payload.slug ?? slugify(payload.goal);
     yield* title(`🔥 Pandora: ${slug}`);
@@ -765,6 +783,8 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
       ? { threadId: attachedBuilderThreadId }
       : undefined;
     let worktreePath = init.projectRoot;
+    let currentBranch = init.branch;
+    let reuseExistingWorktree = false;
     let prevHeadSha = payload.initialPrevHeadSha ?? '';
     let lastDiffStat = '';
     let lastCommitMsg = '';
@@ -791,8 +811,8 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
         { returns: WorkerMetaSchema },
         Effect.tryPromise(async () => {
           let wt: string | null = null;
-          let br = init.branch;
-          if (attachedBuilderThreadId) {
+          let br = currentBranch;
+          if ((isV5 && workerThread) || attachedBuilderThreadId) {
             const res = await execAsync('t3', [
               'thread',
               'show',
@@ -810,16 +830,16 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
             }
           }
           if (!wt) {
-            wt = await resolveWorktreeByBranch(init.projectRoot, init.branch);
+            wt = await resolveWorktreeByBranch(init.projectRoot, br);
           }
-          if (!wt) {
+          if (!wt && workerThread) {
             const res = await execAsync('t3', [
               'thread',
               'show',
               '--json',
               '--messages',
               '1',
-              workerThread!.threadId,
+              workerThread.threadId,
             ]);
             if (res.exitCode === 0) {
               const shown = JSON.parse(res.stdout) as {
@@ -835,15 +855,74 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
         })
       );
 
+    const closeoutClipAndNotify = (reason: string) =>
+      isV4 && landedCuts.length > 0 && (workerThread || isV5)
+        ? workerThread
+          ? agent.try('closeout-clip-and-notify', {
+              thread: workerThread,
+              brief: [
+                `Pandora run "${init.slug}" finished (${reason}) with ${landedCuts.length} landed cut(s).`,
+                `Before closing out, check whether the landed commits shipped user-facing or visible UI/editor behavior that has not yet been clipped and announced to the team (using the repo's clip + notify/zbot workflow if present).`,
+                `- If visible behavior shipped without clips or a team post: record concise clip(s) of the new cases using the repo's clip skill, visually inspect every rendered still, and post a plain-English summary with the clip(s) via the repo's notify tooling (splitting into <= 4 media files per post).`,
+                `- If all landed cuts were strictly internal/headless/perf-only with nothing visible to show, or clips and team posts already went out, reply with a 1-line confirmation and skip.`,
+                `Do not start new feature work or edit code.`,
+              ].join('\n'),
+              timeout: '20 minutes',
+            })
+          : agent.try('closeout-clip-and-notify', {
+              project: init.projectRoot,
+              brief: [
+                `Pandora run "${init.slug}" finished (${reason}) with ${landedCuts.length} landed cut(s).`,
+                `Landed cuts:\n${landedCuts.join('\n')}`,
+                `Before closing out, check whether the landed commits shipped user-facing or visible UI/editor behavior that has not yet been clipped and announced to the team (using the repo's clip + notify/zbot workflow if present).`,
+                `- If visible behavior shipped without clips or a team post: record concise clip(s) of the new cases using the repo's clip skill, visually inspect every rendered still, and post a plain-English summary with the clip(s) via the repo's notify tooling (splitting into <= 4 media files per post).`,
+                `- If all landed cuts were strictly internal/headless/perf-only with nothing visible to show, or clips and team posts already went out, reply with a 1-line confirmation and skip.`,
+                `Do not start new feature work or edit code.`,
+              ].join('\n'),
+              model: workerModel,
+              runtimeMode: 'full-access',
+              title: `pandora-closeout ${init.slug}`,
+              timeout: '20 minutes',
+            })
+        : Effect.void;
+
+    const settleBuilderThread = (stepName: string, threadId: string, newTitle: string, reason: string) =>
+      agent.try(stepName, {
+        project: init.projectRoot,
+        brief: [
+          `Call t3_thread_update with { threadId: "${threadId}", action: "rename", title: "${newTitle}" } so the finished Pandora Builder (${reason}) drops its 🔥 marker.`,
+          `Then call t3_thread_organize with { threadId: "${threadId}", action: "settle" }.`,
+          `Make no other tool calls and reply "done".`,
+        ].join(' '),
+        model: DEFAULT_LIGHT_MODEL,
+        runtimeMode: 'full-access',
+        title: `pandora-settle ${init.slug}`,
+        timeout: '5 minutes',
+      });
+
     const finalizeBuilderTitle = (reason: string) =>
-      isV3 && workerThread
-        ? agent.try('finalize-title', {
-            project: init.projectRoot,
-            brief: `Call t3_thread_update with { threadId: "${workerThread.threadId}", action: "rename", title: "⚪ ${init.slug}" } so the finished Pandora Builder (${reason}) drops its 🔥 marker and awaits Local CI settling. Make no other tool calls and reply "done".`,
-            model: DEFAULT_LIGHT_MODEL,
-            runtimeMode: 'full-access',
-            title: `pandora-finalize ${init.slug}`,
-            timeout: '5 minutes',
+      isV3 && (workerThread || (isV5 && landedCuts.length > 0))
+        ? Effect.gen(function* () {
+            yield* closeoutClipAndNotify(reason);
+            if (workerThread) {
+              if (isV5) {
+                yield* settleBuilderThread(
+                  'finalize-title',
+                  workerThread.threadId,
+                  `⚪ ${init.slug}`,
+                  reason
+                );
+              } else {
+                yield* agent.try('finalize-title', {
+                  project: init.projectRoot,
+                  brief: `Call t3_thread_update with { threadId: "${workerThread.threadId}", action: "rename", title: "⚪ ${init.slug}" } so the finished Pandora Builder (${reason}) drops its 🔥 marker and awaits Local CI settling. Make no other tool calls and reply "done".`,
+                  model: DEFAULT_LIGHT_MODEL,
+                  runtimeMode: 'full-access',
+                  title: `pandora-finalize ${init.slug}`,
+                  timeout: '5 minutes',
+                });
+              }
+            }
           })
         : Effect.void;
 
@@ -988,48 +1067,154 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
             }
           }
 
+          const roadmapForConfess =
+            isV5 && workerThread === undefined
+              ? yield* step(
+                  `read-roadmap-confess-r${round}`,
+                  { returns: Schema.String },
+                  Effect.sync(() => readRoadmap(init.runDir))
+                )
+              : '';
+
           const confessPrompt = buildConfessionPrompt({
             goal: payload.goal,
             measureSummary,
             round,
             priorHeadDiff: lastDiffStat,
             contextNotes: init.contextNotes,
+            roadmap: roadmapForConfess,
+            freshRound: isV5 && workerThread === undefined,
             scout: roundScout,
             v2: isV2,
           });
 
-          const confess =
-            workerThread === undefined
-              ? yield* agent(`worker-r${round}-confess`, {
-                  project: init.projectRoot,
-                  brief: confessPrompt,
-                  model: workerModel,
-                  workspace: {
-                    type: 'worktree',
-                    baseRef: init.baseRef,
-                    startFromOrigin: true,
-                    branch: init.branch,
-                  },
-                  runtimeMode: 'full-access',
-                  title: `🔥 ${init.slug}`,
-                  timeout: '4 hours',
-                })
-              : yield* agent(`worker-r${round}-confess`, {
-                  thread: workerThread,
-                  brief: confessPrompt,
-                  timeout: '4 hours',
-                });
-
-          if (workerThread === undefined) {
-            workerThread = confess.thread;
-          }
-          workerReply = confess.value;
-
-          if (!metaResolved) {
-            const meta = yield* resolveWorkerMeta('worker-meta');
+          if (isV5 && workerThread === undefined && !reuseExistingWorktree) {
+            const roundBranch = `${init.branch}-r${round}`;
+            const started = yield* step(
+              `start-builder-r${round}`,
+              { returns: Schema.Struct({ threadId: Schema.String, branch: Schema.String }) },
+              Effect.tryPromise(async () => {
+                if (init.baseRef.includes('/')) {
+                  const slash = init.baseRef.indexOf('/');
+                  await execAsync(
+                    'git',
+                    ['fetch', init.baseRef.slice(0, slash), init.baseRef.slice(slash + 1), '--quiet'],
+                    { cwd: init.projectRoot }
+                  );
+                }
+                const startArgs = [
+                  'thread',
+                  'start',
+                  '--title',
+                  `🔥 ${init.slug} r${round}`,
+                  '--worktree',
+                  init.baseRef,
+                  '--branch',
+                  roundBranch,
+                  '--provider',
+                  workerModel.instanceId,
+                  '--model',
+                  workerModel.model,
+                ];
+                for (const opt of workerModel.options ?? []) {
+                  startArgs.push('--option', `${opt.id}=${String(opt.value)}`);
+                }
+                startArgs.push('--json', init.projectRoot, '-');
+                const res = await execAsync('t3', startArgs, { input: confessPrompt });
+                if (res.exitCode !== 0) {
+                  throw new Error(
+                    `t3 thread start failed for r${round} (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+                  );
+                }
+                const parsed = JSON.parse(res.stdout) as { threadId?: string; id?: string };
+                const tid = parsed.threadId ?? parsed.id;
+                if (!tid) {
+                  throw new Error(`t3 thread start returned no threadId: ${res.stdout}`);
+                }
+                return { threadId: tid, branch: roundBranch };
+              })
+            );
+            workerThread = { threadId: started.threadId };
+            currentBranch = started.branch;
+            workerReply = yield* step(
+              `wait-confess-r${round}`,
+              { returns: Schema.String },
+              Effect.tryPromise(async () => {
+                const waitRes = await execAsync('node', [
+                  init.policyScript,
+                  'wait-thread',
+                  '--threads',
+                  started.threadId,
+                ]);
+                if (waitRes.exitCode !== 0) {
+                  throw new Error(
+                    `wait-thread failed (exit ${waitRes.exitCode}): ${waitRes.stderr || waitRes.stdout}`
+                  );
+                }
+                const showRes = await execAsync('t3', [
+                  'thread',
+                  'show',
+                  '--json',
+                  '--messages',
+                  '8',
+                  started.threadId,
+                ]);
+                if (showRes.exitCode !== 0) {
+                  throw new Error(
+                    `t3 thread show failed (exit ${showRes.exitCode}): ${showRes.stderr || showRes.stdout}`
+                  );
+                }
+                const shown = JSON.parse(showRes.stdout) as {
+                  messages?: Array<{ role?: string; text?: string }>;
+                };
+                const lastAssistant = [...(shown.messages ?? [])]
+                  .reverse()
+                  .find((m) => m.role === 'assistant' && m.text?.trim());
+                return lastAssistant?.text ?? '';
+              })
+            );
+            const meta = yield* resolveWorkerMeta(`worker-meta-r${round}`);
             worktreePath = meta.worktreePath;
-            if (!prevHeadSha) prevHeadSha = meta.headSha;
+            currentBranch = meta.branch;
+            prevHeadSha = meta.headSha;
             metaResolved = true;
+          } else {
+            const confess =
+              workerThread === undefined
+                ? yield* agent(`worker-r${round}-confess`, {
+                    project: init.projectRoot,
+                    brief: confessPrompt,
+                    model: workerModel,
+                    workspace: reuseExistingWorktree
+                      ? { type: 'existing_worktree', worktreePath }
+                      : {
+                          type: 'worktree',
+                          baseRef: init.baseRef,
+                          startFromOrigin: true,
+                          branch: init.branch,
+                        },
+                    runtimeMode: 'full-access',
+                    title: isV5 ? `🔥 ${init.slug} r${round}` : `🔥 ${init.slug}`,
+                    timeout: '4 hours',
+                  })
+                : yield* agent(`worker-r${round}-confess`, {
+                    thread: workerThread,
+                    brief: confessPrompt,
+                    timeout: '4 hours',
+                  });
+
+            if (workerThread === undefined) {
+              workerThread = confess.thread;
+            }
+            workerReply = confess.value;
+
+            if (!metaResolved) {
+              const meta = yield* resolveWorkerMeta('worker-meta');
+              worktreePath = meta.worktreePath;
+              currentBranch = meta.branch;
+              if (!prevHeadSha) prevHeadSha = meta.headSha;
+              metaResolved = true;
+            }
           }
         }
 
@@ -1054,7 +1239,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
               roadmap,
               round,
               attempt,
-              landHint: payload.landHint ?? '',
+              landHint: payload.landHint ?? (isV5 ? V5_PRE_LAND_GATE : ''),
             }),
             model: founderModel,
             workspace: { type: 'existing_worktree', worktreePath },
@@ -1107,6 +1292,14 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
           );
 
           if (enforced.denyDoors.length > 0) {
+            if (isV5 && workerThread) {
+              yield* settleBuilderThread(
+                `settle-denied-r${round}`,
+                workerThread.threadId,
+                `⚪ ${init.slug} r${round}`,
+                'denied_door'
+              );
+            }
             return yield* stop(
               `Denied door(s) crossed in r${round}: ${enforced.denyDoors.join(', ')}`
             );
@@ -1199,6 +1392,14 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
             });
 
             if (Option.isNone(answer) || answer.value.choice === 'stop') {
+              if (isV5 && workerThread) {
+                yield* settleBuilderThread(
+                  `settle-stopped-r${round}`,
+                  workerThread.threadId,
+                  `⚪ ${init.slug} r${round}`,
+                  'owner_stopped'
+                );
+              }
               return yield* stop(
                 `Owner stopped at r${round} door: ${Option.isSome(answer) ? (answer.value.reason ?? 'stopped') : 'timed out'}`
               );
@@ -1229,6 +1430,14 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
 
           if (enforced.action === 'reject_dig_deeper') {
             if (attempt > maxRejections) {
+              if (isV5 && workerThread) {
+                yield* settleBuilderThread(
+                  `settle-rejected-r${round}`,
+                  workerThread.threadId,
+                  `⚪ ${init.slug} r${round}`,
+                  'max_rejections'
+                );
+              }
               return yield* stop(
                 `Worker failed to propose a bold non-workaround cut after ${maxRejections + 1} tries in r${round}.`
               );
@@ -1263,7 +1472,9 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
 
         if (!approvedVerdict) continue;
 
-        const execBrief = `${approvedVerdict.founderMessage}\n\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`;
+        const execBrief = isV5
+          ? `${approvedVerdict.founderMessage}\n\n${V5_PRE_LAND_GATE}\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`
+          : `${approvedVerdict.founderMessage}\n\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`;
 
         yield* agent(`worker-r${round}-exec`, {
           thread: workerThread!,
@@ -1326,7 +1537,9 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
         roundAuditVerdict = auditRes.value.verdict;
 
         if (auditRes.value.verdict !== 'clean') {
-          const repairBrief = `${auditRes.value.repairMessage || auditRes.value.summary}\n\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`;
+          const repairBrief = isV5
+            ? `${auditRes.value.repairMessage || auditRes.value.summary}\n\n${V5_PRE_LAND_GATE}\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`
+            : `${auditRes.value.repairMessage || auditRes.value.summary}\n\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`;
           yield* agent(`worker-r${round}-repair`, {
             thread: workerThread!,
             brief: repairBrief,
@@ -1503,6 +1716,56 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
         prevHeadSha = diff.headSha;
         lastCommitMsg = diff.commitMsg;
       }
+
+      if (isV5 && round < maxRounds && workerThread) {
+        const finishedThreadId = workerThread.threadId;
+        const finishedWorktree = worktreePath;
+        const finishedBranch = currentBranch;
+        yield* settleBuilderThread(
+          `settle-builder-r${round}`,
+          finishedThreadId,
+          `⚪ ${init.slug} r${round}`,
+          `r${round} rollover`
+        );
+        const pruneRes = yield* step(
+          `prune-worktree-r${round}`,
+          { returns: Schema.Struct({ pruned: Schema.Boolean }) },
+          Effect.tryPromise(async () => {
+            if (!diff.landed || !finishedWorktree || finishedWorktree === init.projectRoot) {
+              return { pruned: false };
+            }
+            const safeToPrune =
+              init.baseRef.includes('/') &&
+              (await checkLanded({
+                cwd: finishedWorktree,
+                prevSha: '',
+                headSha: diff.headSha,
+                baseRef: init.baseRef,
+                requireRemoteLanding: true,
+              }));
+            if (!safeToPrune) {
+              return { pruned: false };
+            }
+            await execAsync('git', ['worktree', 'remove', '--force', finishedWorktree], {
+              cwd: init.projectRoot,
+            });
+            if (finishedBranch && finishedBranch !== 'main' && finishedBranch !== 'next') {
+              await execAsync('git', ['branch', '-D', finishedBranch], {
+                cwd: init.projectRoot,
+              });
+            }
+            return { pruned: true };
+          })
+        );
+        if (pruneRes.pruned) {
+          worktreePath = init.projectRoot;
+          reuseExistingWorktree = false;
+          metaResolved = false;
+        } else {
+          reuseExistingWorktree = true;
+        }
+        workerThread = undefined;
+      }
     }
 
     yield* finalizeBuilderTitle('max_rounds_reached');
@@ -1540,7 +1803,7 @@ workflow(
   makePandoraBody(3)
 );
 
-export default workflow(
+workflow(
   'pandora',
   {
     version: 4,
@@ -1548,4 +1811,14 @@ export default workflow(
     asks: { 'one-way-door': 'Pandora one-way door' },
   },
   makePandoraBody(4)
+);
+
+export default workflow(
+  'pandora',
+  {
+    version: 5,
+    payload: PayloadSchema,
+    asks: { 'one-way-door': 'Pandora one-way door' },
+  },
+  makePandoraBody(5)
 );
