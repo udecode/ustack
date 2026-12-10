@@ -392,14 +392,19 @@ function touchesSources({ paths, sources }) {
 
 function refresh() {
   const owners = generated.filter((entry) => entry.always && !rebuilt.has(entry) && touchesSources(entry));
-  if (!landing.own || owners.length === 0) return;
+  if ((!landing.own && !landing.theirs) || owners.length === 0) return;
   const rerun = 'then run land.mjs again without --message.';
   const { own, theirs } = regenerate(owners, (command) => fail(`${command} failed while rebuilding its generated paths after the rebase. Fix the cause, ${rerun}`), `Add or discard those files, ${rerun}`);
   if (own.length + theirs.length === 0) return;
   console.log(`land.mjs rebuilt ${[...own, ...theirs].join(', ')} after the rebase and folds the output into the commit`);
   if (own.length > 0) {
     must('add', '--all', '--', ...literal(own));
-    must('commit', '--quiet', '--amend', '--no-edit');
+    if (landing.own) must('commit', '--quiet', '--amend', '--no-edit');
+    else {
+      const msg = cmust('log', '-1', '--format=%B').replace(/^Lands-With:.*$\n?/gmu, '').trimEnd();
+      must('commit', '--quiet', '--message', msg);
+      landing.own = true;
+    }
   }
   if (theirs.length === 0) return;
   cmust('add', '--all', '--', ...literal(theirs));
@@ -465,7 +470,7 @@ function pairedPublic(text, subject) {
   return cgit('log', '--format=%s', `--grep=^Lands-With: ${full}$`, fetched.theirs).stdout.split('\n').includes(subject) ? null : full;
 }
 
-async function pushCompanion(lead, publicLanded) {
+async function pushCompanion(lead, publicLanded, pushPublic) {
   const stampWith = (sha) => {
     const text = cmust('log', '-1', '--format=%B');
     const [subject, ...rest] = text.split('\n');
@@ -477,9 +482,14 @@ async function pushCompanion(lead, publicLanded) {
     cmust('commit', '--quiet', '--amend', '--only', '--file', file);
   };
   const initial = cmust('log', '-1', '--format=%B');
-  const pairedWith = publicLanded ? must('rev-parse', 'HEAD') : pairedPublic(initial, initial.split('\n')[0]);
+  let pairedWith = publicLanded ? must('rev-parse', 'HEAD') : pairedPublic(initial, initial.split('\n')[0]);
   if (pairedWith) stampWith(pairedWith);
   for (;;) {
+    if (!publicLanded && landing.own && pushPublic) {
+      await pushPublic();
+      publicLanded = true;
+      pairedWith = must('rev-parse', 'HEAD');
+    }
     if (!publicLanded && (await publicMoved())) { await retry(target); continue; }
     stampWith(pairedWith ?? must('rev-parse', 'HEAD'));
     const run = cgit('push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
@@ -793,29 +803,7 @@ if (fresh) {
 }
 
 if (mode === 'push') {
-  const pushesPublic = landing.own;
   const keptLocal = `The squashed commit stays local and land.mjs recorded it, so run land.mjs again with the same --check options and no --message; it skips the checks unless origin/${branch} has moved since this run last rebased onto it.`;
-  while (landing.own) {
-    if (pair && (await companionMoved())) {
-      await retry(`${pair.dir}'s origin/${branch}`);
-      continue;
-    }
-    const run = git('push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
-    if (run.status === 0) break;
-    const declined = declinedWithoutReason(run.stderr);
-    if (MOVED.test(run.stderr)) {
-      await retry(`origin/${branch}`);
-    } else if (declined && waitOut(declines, `GitHub declined the push to ${branch} with an empty GH006; pushing again`)) {
-      declines += 1;
-    } else if (declined) {
-      fail(`GitHub declined the push to ${branch} with an empty GH006 ${declines === 0 ? 'once' : `${declines + 1} times`}, over the ${Math.round(elapsed() / 60_000)} minutes land.mjs has run. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
-    } else if (TRANSIENT.test(run.stderr)) {
-      if (waitOutOutage(`git push origin HEAD:${branch}`)) continue;
-      fail(`git push origin HEAD:${branch} still failed on the connection or with a server error. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
-    } else {
-      fail(`git push origin HEAD:${branch} failed: ${run.stderr.trim()}`);
-    }
-  }
   const logLanding = (sha, privateSha) => {
     try {
       const log = join(common, 'pstack-landings.jsonl');
@@ -825,12 +813,36 @@ if (mode === 'push') {
       }
     } catch {}
   };
-  if (landing.own) {
+  const pushPublic = async () => {
+    while (landing.own) {
+      if (pair && (await companionMoved())) {
+        await retry(`${pair.dir}'s origin/${branch}`);
+        continue;
+      }
+      const run = git('push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
+      if (run.status === 0) break;
+      const declined = declinedWithoutReason(run.stderr);
+      if (MOVED.test(run.stderr)) {
+        await retry(`origin/${branch}`);
+      } else if (declined && waitOut(declines, `GitHub declined the push to ${branch} with an empty GH006; pushing again`)) {
+        declines += 1;
+      } else if (declined) {
+        fail(`GitHub declined the push to ${branch} with an empty GH006 ${declines === 0 ? 'once' : `${declines + 1} times`}, over the ${Math.round(elapsed() / 60_000)} minutes land.mjs has run. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
+      } else if (TRANSIENT.test(run.stderr)) {
+        if (waitOutOutage(`git push origin HEAD:${branch}`)) continue;
+        fail(`git push origin HEAD:${branch} still failed on the connection or with a server error. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
+      } else {
+        fail(`git push origin HEAD:${branch} failed: ${run.stderr.trim()}`);
+      }
+    }
+    if (!landing.own) return false;
     console.log(`Landed ${must('rev-parse', '--short', 'HEAD')} on origin/${branch}: ${message.subject}`);
     logLanding(must('rev-parse', 'HEAD'), null);
     landing.own = false;
-  }
-  if (landing.theirs) logLanding(null, await pushCompanion(lead, pushesPublic));
+    return true;
+  };
+  const pushesPublic = await pushPublic();
+  if (landing.theirs) logLanding(null, await pushCompanion(lead, pushesPublic, pushPublic));
   const scanScript = join(dirname(common), '.agents', 'skills', 'cleanup', 'scripts', 'scan.mjs');
   if (existsSync(scanScript)) {
     try { spawn(process.execPath, [scanScript, '--drain', '--repo', dirname(common)], { cwd: dirname(common), detached: true, stdio: 'ignore' }).unref(); } catch {}

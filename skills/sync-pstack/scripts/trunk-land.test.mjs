@@ -465,6 +465,47 @@ test('land runs always-generated entry only when sources or paths match changed 
   assert.equal(git(remote, 'show', 'next:gen/out.txt'), 'generated');
 });
 
+test('land runs always-generated entry on companion-only landing and commits generated public output', () => {
+  const fixture = trunk();
+  const { dir, remote, clone, message } = fixture;
+  const { companion } = split(fixture);
+  cpSync(HELPERS, join(clone, '.agents/pstack'), { recursive: true });
+  const runsFile = join(dir, 'comp-gen-runs.log');
+  const genScript = join(dir, 'comp-gen.mjs');
+  writeFileSync(
+    genScript,
+    `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';\nmkdirSync('gen', { recursive: true });\nappendFileSync(${JSON.stringify(runsFile)}, 'run\\n');\nwriteFileSync('gen/out.txt', 'from:' + readFileSync('a.spec', 'utf8').trim() + '\\n');\n`
+  );
+  const config = {
+    ...JSON.parse(readFileSync(join(clone, '.agents/pstack.json'), 'utf8')),
+    generated: [
+      {
+        paths: ['gen/out.txt'],
+        sources: ['*.spec'],
+        command: `${JSON.stringify(process.execPath)} ${JSON.stringify(genScript)}`,
+        always: true,
+      },
+    ],
+  };
+  writeFileSync(join(clone, '.agents/pstack.json'), JSON.stringify(config));
+  git(clone, 'add', '--all');
+  git(clone, 'commit', '--quiet', '-m', 'configure companion-triggered always generator');
+  git(clone, 'push', '--quiet', 'origin', 'HEAD:next');
+  git(clone, 'fetch', '--quiet', 'origin');
+  git(clone, 'config', 'pstack.delivery', 'push');
+
+  // Companion-only edit matching sources must regenerate and push public gen/out.txt too.
+  writeFileSync(join(clone, 'a.spec'), 'companion-v2\n');
+  const run = spawnSync(process.execPath, ['.agents/pstack/land.mjs', '--message', message(GOOD)], { cwd: clone, encoding: 'utf8', env: ENV });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readFileSync(runsFile, 'utf8').trim(), 'run');
+  assert.equal(git(remote, 'show', 'next:gen/out.txt'), 'from:companion-v2');
+  const pubSha = git(remote, 'rev-parse', 'next');
+  assert.doesNotMatch(git(remote, 'log', '-1', '--format=%B', 'next'), /^Lands-With:/mu);
+  assert.equal(git(companion, 'show', 'next:a.spec'), 'companion-v2');
+  assert.match(git(companion, 'log', '-1', '--format=%B', 'next'), new RegExp(`^Lands-With: ${pubSha}$`, 'mu'));
+});
+
 test('land preserves mtimes of unchanged blobs across rebase and bumps merged files', () => {
   const { dir, remote, clone, message } = trunk();
   git(clone, 'config', 'pstack.delivery', 'push');
