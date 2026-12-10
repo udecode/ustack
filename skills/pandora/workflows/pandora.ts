@@ -262,6 +262,31 @@ async function resolveDiffRange(
   return count > 0 && count <= 5 ? `${prevSha}..${headSha}` : 'HEAD~1..HEAD';
 }
 
+async function checkLanded(args: {
+  cwd: string;
+  prevSha: string;
+  headSha: string;
+  baseRef: string;
+  requireRemoteLanding: boolean;
+}): Promise<boolean> {
+  if (!args.headSha || args.headSha === args.prevSha) return false;
+  if (!args.requireRemoteLanding) return true;
+  const slash = args.baseRef.indexOf('/');
+  if (slash <= 0) return true;
+  const remote = args.baseRef.slice(0, slash);
+  const branch = args.baseRef.slice(slash + 1);
+  const fetched = await execAsync('git', ['fetch', remote, branch, '--quiet'], {
+    cwd: args.cwd,
+  });
+  if (fetched.exitCode !== 0) return false;
+  const ancestor = await execAsync(
+    'git',
+    ['merge-base', '--is-ancestor', args.headSha, args.baseRef],
+    { cwd: args.cwd }
+  );
+  return ancestor.exitCode === 0;
+}
+
 async function runShell(
   cmd: string,
   cwd: string
@@ -1100,12 +1125,19 @@ function makePandoraBody(version: 1 | 2 | 3) {
         });
       }
 
+      const requireRemoteLanding = isV3 && Boolean(payload.landHint && init.baseRef.startsWith('origin/'));
       let diff = yield* step(
         `diff-r${round}`,
         { returns: DiffSchema },
         Effect.tryPromise(async () => {
           const headSha = await runGit(worktreePath, ['rev-parse', 'HEAD']);
-          const landed = Boolean(headSha && headSha !== prevHeadSha);
+          const landed = await checkLanded({
+            cwd: worktreePath,
+            prevSha: prevHeadSha,
+            headSha,
+            baseRef: init.baseRef,
+            requireRemoteLanding,
+          });
           const commitMsg = headSha ? await runGit(worktreePath, ['log', '-1', '--format=%s']) : '';
           const diffRange = await resolveDiffRange(worktreePath, prevHeadSha, headSha);
           const diffStat = headSha ? await runGit(worktreePath, ['diff', '--stat', diffRange]) : '';
@@ -1159,7 +1191,13 @@ function makePandoraBody(version: 1 | 2 | 3) {
             { returns: DiffSchema },
             Effect.tryPromise(async () => {
               const headSha = await runGit(worktreePath, ['rev-parse', 'HEAD']);
-              const landed = Boolean(headSha && headSha !== diff.headSha);
+              const landed = await checkLanded({
+                cwd: worktreePath,
+                prevSha: diff.headSha,
+                headSha,
+                baseRef: init.baseRef,
+                requireRemoteLanding,
+              });
               const commitMsg = headSha
                 ? await runGit(worktreePath, ['log', '-1', '--format=%s'])
                 : '';

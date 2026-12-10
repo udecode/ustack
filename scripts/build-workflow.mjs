@@ -20,7 +20,7 @@ const requirements = {
   'bill-guard': ['Node.js 22+'],
   'check-audit': ['Node.js 22+'],
   retro: ['Node.js 22+ and Git; optional sibling skill-audit/check-audit scanners, T3 CLI, and launchctl'],
-  pandora: ['Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/pandora.ts, or CLI fallback)'],
+  pandora: ['Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/pandora.ts)'],
   passwords: ['macOS login Keychain, 1Password CLI and an account with service-account access; authorized browser or native-app controls that can consume credentials without exposing them'],
   clip: ['Bun, ffmpeg and ffprobe; Chromium for playwright-core, which the skill installs on first use'],
   cleanup: ['Node.js 22+, Git and lsof; a session tool that lists sessions with their folders, or a one-day wait before a worktree counts as unused'],

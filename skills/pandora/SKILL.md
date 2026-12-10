@@ -14,7 +14,7 @@ metadata:
 ## Modes
 
 - **T3 Workflow (default, 0 coordinator tokens):** Sync `workflows/pandora.ts` to `~/.t3/workflows/pandora.ts`, launch visible Builder (`t3_thread_launch`, `title:'🔥 <slug>'`, worktree, `full-access`, `BA/gemini-4-neon @high`, idle), run `t3 workflow start pandora --key <slug> --input '{"goal":"...","project":"<repo>","builderThreadId":"<id>"}'`. `ask` doors open a visible `🟠 <slug>: <cut>` sidebar thread (Hydrogen `@low`, signals + settles on reply; **Workflows > Needs you** fallback). Cards log to `docs/plans/artifacts/pandora-inbox.md`.
-- **CLI fallback:** `node <skill>/scripts/pandora-loop.mjs --help`.
+- **When to use:** Reserve Pandora for unresolved multi-round bets, not known 1-shot fixes.
 
 ## Doors (`scripts/policy.mjs`, code-enforced)
 

@@ -5,7 +5,6 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 const ACTIVE_THREAD_STATUSES = new Set([
   'preparing',
   'queued',
@@ -16,13 +15,6 @@ const ACTIVE_THREAD_STATUSES = new Set([
 
 export function isTerminalThreadStatus(status) {
   return Boolean(status) && !ACTIVE_THREAD_STATUSES.has(String(status));
-}
-
-export function loadInlineSchema(name) {
-  const file = resolve(HERE, 'schemas', `${name}.schema.json`);
-  const parsed = JSON.parse(readFileSync(file, 'utf-8'));
-  delete parsed.$schema;
-  return parsed;
 }
 
 async function waitForThreads(threadIds, { intervalSec = 15, timeoutSec = 10800 } = {}) {
@@ -225,56 +217,6 @@ export function formatDoorPolicyTable(doors) {
   return DOOR_NAMES.map((door) => `- ${door}: ${doors[door]}`).join('\n');
 }
 
-export function extractStructuredJson(cliOutput) {
-  const trimmed = String(cliOutput ?? '').trim();
-  if (!trimmed) {
-    throw new Error('Empty output from t3 CLI.');
-  }
-
-  const parsed = JSON.parse(trimmed);
-  const candidate =
-    parsed.output ?? parsed.structuredOutput ?? parsed.result ?? parsed.data;
-
-  if (candidate && typeof candidate === 'object') {
-    return { meta: parsed, output: candidate };
-  }
-  if (typeof candidate === 'string') {
-    return { meta: parsed, output: JSON.parse(candidate) };
-  }
-
-  const text =
-    parsed.reply ??
-    parsed.text ??
-    parsed.message ??
-    parsed.messages?.at?.(-1)?.text;
-  if (typeof text === 'string') {
-    const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    const jsonText = (fenced ? fenced[1] : text).trim();
-    return { meta: parsed, output: JSON.parse(jsonText) };
-  }
-
-  throw new Error(
-    `Could not locate structured output in t3 JSON response keys: ${Object.keys(parsed).join(', ')}`
-  );
-}
-
-export function extractPlainReply(cliOutput) {
-  const trimmed = String(cliOutput ?? '').trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = JSON.parse(trimmed);
-    const text =
-      parsed.reply ??
-      parsed.text ??
-      parsed.message ??
-      parsed.messages?.at?.(-1)?.text ??
-      '';
-    return String(text).trim();
-  } catch {
-    return trimmed;
-  }
-}
-
 export function inferImpactLevel(doors = []) {
   const set = new Set(doors);
   if (set.has('dropFeature') || set.has('productTaste')) return 5;
@@ -382,54 +324,6 @@ export function appendCutInbox(inboxPath, entry) {
   appendFileSync(inboxPath, formatCutInboxEntry(entry));
 }
 
-const AUDIT_VERDICT_RANK = Object.freeze({
-  clean: 0,
-  fix_required: 1,
-  revert_required: 2,
-});
-
-export function mergeAuditReports(reports = []) {
-  let verdict = 'clean';
-  const hackFlags = new Set();
-  const findings = [];
-  const repairParts = [];
-  const summaries = [];
-
-  for (const raw of reports) {
-    if (!raw) continue;
-    const seat = raw.seat || raw.label || '';
-    const audit = raw.audit ?? raw;
-    if (
-      (AUDIT_VERDICT_RANK[audit.verdict] ?? 0) >
-      (AUDIT_VERDICT_RANK[verdict] ?? 0)
-    ) {
-      verdict = audit.verdict;
-    }
-    for (const flag of audit.hackFlags ?? []) hackFlags.add(flag);
-    for (const f of audit.findings ?? []) {
-      findings.push(seat ? { ...f, seat } : f);
-    }
-    if (audit.summary) {
-      summaries.push(seat ? `[${seat}] ${audit.summary}` : audit.summary);
-    }
-    if (audit.verdict !== 'clean' && audit.repairMessage?.trim()) {
-      repairParts.push(audit.repairMessage.trim());
-    }
-  }
-
-  return {
-    findings,
-    hackFlags: [...hackFlags],
-    repairMessage:
-      verdict === 'clean'
-        ? ''
-        : repairParts.join('\n\n') ||
-          'Fix the critical audit issues on the last commit and land the repair cleanly.',
-    summary: summaries.join(' | '),
-    verdict,
-  };
-}
-
 async function runCli(argv) {
   const sub = argv[0];
   const opts = {
@@ -440,7 +334,6 @@ async function runCli(argv) {
     commitSha: '',
     deny: [],
     doorsList: [],
-    files: [],
     globalInbox: null,
     impact: '',
     inbox: null,
@@ -457,15 +350,6 @@ async function runCli(argv) {
     title: '',
     verdictFile: null,
   };
-
-  if (sub === 'schema') {
-    const name = argv[1];
-    if (name !== 'verdict' && name !== 'audit') {
-      throw new Error('Usage: node policy.mjs schema <verdict|audit>');
-    }
-    console.log(JSON.stringify(loadInlineSchema(name), null, 2));
-    return;
-  }
 
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -494,7 +378,6 @@ async function runCli(argv) {
     else if (arg === '--audit') opts.auditVerdict = next();
     else if (arg === '--repo') next();
     else if (arg === '--run-name') opts.runName = next();
-    else if (arg === '--files') opts.files.push(next());
     else if (arg === '--threads') opts.threads.push(next());
     else if (arg === '--interval') opts.interval = Number(next());
     else if (arg === '--timeout') opts.timeout = Number(next());
@@ -515,22 +398,6 @@ async function runCli(argv) {
     });
     console.log(JSON.stringify(result, null, 2));
     if (result.timedOut) process.exit(124);
-    return;
-  }
-
-  if (sub === 'merge-audits') {
-    const paths = opts.files
-      .flatMap((s) => s.split(','))
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (paths.length === 0) {
-      throw new Error('merge-audits requires --files a.json,b.json');
-    }
-    const reports = paths.map((p) => {
-      const raw = JSON.parse(readFileSync(p, 'utf-8'));
-      return { audit: raw.audit ?? raw.output ?? raw, seat: raw.seat ?? p };
-    });
-    console.log(JSON.stringify(mergeAuditReports(reports), null, 2));
     return;
   }
 
@@ -582,7 +449,7 @@ async function runCli(argv) {
   }
 
   throw new Error(
-    'Usage: node policy.mjs <resolve|enforce|log-cut|merge-audits|wait-thread|schema> [options]'
+    'Usage: node policy.mjs <resolve|enforce|log-cut|wait-thread> [options]'
   );
 }
 
