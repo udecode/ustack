@@ -1,7 +1,7 @@
 ---
 name: pandora
-description: "Run Pandora's Box via T3 Workflows (Scout -> Builder -> Founder -> Reviewer -> Score) with dynamic cross-domain external research, Neon @xhigh Founder/Reviewer, Cut Inbox, and door presets. Use for /pandora, 'open pandora's box', or looping bold cuts."
-argument-hint: "[--preset pre-launch|post-launch|yolo-internal] [--allow|--ask|--deny <door>] --goal '<target>'"
+description: "Run Pandora's Box v6 via T3 Workflows (auto-picked metric or converge mode, Vision-aligned proposal gate, Scout -> Builder -> Founder -> Reviewer -> Blind Challenger) for looping bold cuts until the goal converges."
+argument-hint: "[--mode auto|metric|converge] [--preset pre-launch|post-launch|yolo-internal] [--allow|--ask|--deny <door>] --goal '<target>'"
 metadata:
   source: udecode/ustack
   source-path: skills/pandora
@@ -9,12 +9,8 @@ metadata:
 
 # Pandora
 
-**Scout -> Builder -> Founder -> Reviewer -> Score.** Reserve for unresolved multi-round bets, not 1-shot fixes. Each round: **Scout** (`neon @xhigh`, read-only) mines 2-3 external repos (`roadmap.md`); fresh **Builder** (`neon @high`, visible `🔥 <slug> r<N>` worktree, settles `⚪` + prunes worktree on rollover, pre-land core checks); **Founder** (`neon @xhigh`, forces paradigm shifts on plateaus); **Reviewer** (`neon @xhigh` + `sol @xhigh` & `fable @high`, 1 repair max); optional **Score** (`scoreCmd`).
+**Proposal Gate -> Scout -> Builder -> Founder -> Reviewer -> Score / Blind Challenger.** Use for unresolved multi-round bets, not 1-shot fixes.
 
-## Run
-
-Sync `workflows/pandora.ts` to `~/.t3/workflows/pandora.ts` and run `t3 workflow start pandora --key <slug> --input '{"goal":"...","project":"<repo>"}'` (v5 spawns a fresh `🔥 <slug> r<N>` Builder per round; pass `builderThreadId` only to attach an existing thread). `ask` doors open `🟠 <slug>: <cut>`; cards log to `docs/plans/artifacts/pandora-inbox.md`.
-
-## Doors (`scripts/policy.mjs`, code-enforced)
-
-`pre-launch` (`publicApiBreak`/`dependencySwap`/`dataOrSchemaMigration`=`allow`; `dropFeature`/`productTaste`=`ask`), `post-launch` (all `ask`), `yolo-internal` (`dependencySwap`=`allow`, others `deny`). `externalReleaseOrBilling` and anti-hack law are always `deny`. Internal/perf deletions are never `productTaste`.
+- **Auto mode (`scripts/policy.mjs infer-mode`):** `metric` (numeric `scoreCmd`, `maxRounds: 6`, LOC `+800`) or `converge` (default without `scoreCmd` or with `peers`/`consumers`: Peer/Consumer/Subtraction Scout, 3-bucket Gap Ledger, batched `🟠` taste card, fail-closed Blind Challenger stop gate, `maxRounds: 4`, LOC `+1500`).
+- **Proposal first (required):** Never start cold. Read `VISION.md`, auto-pick mode, and send a Pick-first **Launch Proposal** (mode + why, Vision-aligned first-principles goal with zero speculative `plitejs`/core bloat and LOC budget, `peers`/`consumers` or `scoreCmd`, `outOfScope`, doors); wait for `go`. Sync `workflows/pandora.ts` to `~/.t3/workflows/pandora.ts` and run `t3 workflow start pandora --key <slug> --input '{"goal":"...","project":"<repo>","mode":"auto","peers":[...],"consumers":[...],"outOfScope":[...],"preApproved":true}'` (without `preApproved`, `v6` pauses at `🟠 proposal: <slug>` before r1).
+- **Loop & doors (`scripts/policy.mjs`):** Fresh `🔥 <slug> r<N>` Builder/round, net prod LOC ratchet, 3-model Reviewer. `pre-launch` allows API/dep/migration breaks and asks `dropFeature`/`productTaste`; `post-launch` asks all; `yolo-internal` allows `dependencySwap`; `externalReleaseOrBilling` always denied. Inbox: `docs/plans/artifacts/pandora-inbox.md`.

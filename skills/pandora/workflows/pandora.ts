@@ -26,10 +26,21 @@ const ModelSchema = Schema.Struct({
   options: Schema.optional(Schema.Array(ModelOptionSchema)),
 });
 
+const PandoraModeSchema = Schema.Literals(['auto', 'metric', 'converge']);
+
+const ResolvedModeSchema = Schema.Literals(['metric', 'converge']);
+
 const PayloadSchema = Schema.Struct({
   goal: Schema.String,
   project: Schema.String,
   slug: Schema.optional(Schema.String),
+  mode: Schema.optional(PandoraModeSchema),
+  peers: Schema.optional(Schema.Array(Schema.String)),
+  consumers: Schema.optional(Schema.Array(Schema.String)),
+  outOfScope: Schema.optional(Schema.Array(Schema.String)),
+  visionFile: Schema.optional(Schema.String),
+  maxNetProdLoc: Schema.optional(Schema.Number),
+  preApproved: Schema.optional(Schema.Boolean),
   preset: Schema.optional(
     Schema.Literals(['pre-launch', 'post-launch', 'yolo-internal'])
   ),
@@ -67,6 +78,7 @@ const PayloadSchema = Schema.Struct({
   scoutModel: Schema.optional(ModelSchema),
   reviewerModel: Schema.optional(ModelSchema),
   auditorModel: Schema.optional(ModelSchema),
+  challengerModel: Schema.optional(ModelSchema),
 });
 
 const VerdictSchema = Schema.Struct({
@@ -122,6 +134,14 @@ const InitSchema = Schema.Struct({
   policyTable: Schema.String,
   contextNotes: Schema.String,
   baselineMeasure: Schema.String,
+  resolvedMode: Schema.optional(ResolvedModeSchema),
+  modeReason: Schema.optional(Schema.String),
+  visionSource: Schema.optional(Schema.NullOr(Schema.String)),
+  visionDigest: Schema.optional(Schema.String),
+  peers: Schema.optional(Schema.Array(Schema.String)),
+  consumers: Schema.optional(Schema.Array(Schema.String)),
+  outOfScope: Schema.optional(Schema.Array(Schema.String)),
+  maxNetProdLoc: Schema.optional(Schema.Number),
 });
 
 const WorkerMetaSchema = Schema.Struct({
@@ -164,6 +184,21 @@ const DoorNotifySchema = Schema.Struct({
   error: Schema.NullOr(Schema.String),
 });
 
+const ScoutGapSchema = Schema.Struct({
+  id: Schema.String,
+  severity: Schema.Literals(['P0', 'P1']),
+  layer: Schema.Literals(['substrate', 'framework', 'consumer', 'deletion']),
+  summary: Schema.String,
+  evidence: Schema.String,
+});
+
+const ScoutTasteItemSchema = Schema.Struct({
+  title: Schema.String,
+  reason: Schema.String,
+  recommendation: Schema.String,
+  alt: Schema.String,
+});
+
 const ScoutSchema = Schema.Struct({
   smokingGun: Schema.String,
   plateauAlert: Schema.Boolean,
@@ -171,6 +206,48 @@ const ScoutSchema = Schema.Struct({
   targetsMined: Schema.Array(Schema.String),
   stolenMechanisms: Schema.Array(Schema.String),
   confessionDirective: Schema.String,
+  p0p1Gaps: Schema.optional(Schema.Array(ScoutGapSchema)),
+  askTasteItems: Schema.optional(Schema.Array(ScoutTasteItemSchema)),
+  p2OrBlocked: Schema.optional(Schema.Array(Schema.String)),
+  readyForConvergenceCheck: Schema.optional(Schema.Boolean),
+});
+
+const ChallengerGapSchema = Schema.Struct({
+  severity: Schema.Literals(['P0', 'P1']),
+  layer: Schema.Literals(['substrate', 'framework', 'consumer', 'deletion']),
+  summary: Schema.String,
+  evidence: Schema.String,
+  fixDirection: Schema.String,
+});
+
+const ChallengerSchema = Schema.Struct({
+  verdict: Schema.Literals(['converged', 'gaps_remain']),
+  summary: Schema.String,
+  majorGaps: Schema.Array(ChallengerGapSchema),
+  remainingP2AndBlocked: Schema.Array(Schema.String),
+});
+
+const CeilingFileSchema = Schema.Struct({
+  path: Schema.String,
+  lines: Schema.Number,
+});
+
+const FileDeltaSchema = Schema.Struct({
+  path: Schema.String,
+  added: Schema.Number,
+  deleted: Schema.Number,
+  net: Schema.Number,
+  lines: Schema.Number,
+  exists: Schema.Boolean,
+});
+
+const LocDeltaSchema = Schema.Struct({
+  added: Schema.Number,
+  deleted: Schema.Number,
+  net: Schema.Number,
+  prodFiles: Schema.Number,
+  filesNearCeiling: Schema.Array(CeilingFileSchema),
+  fileDeltas: Schema.optional(Schema.Array(FileDeltaSchema)),
 });
 
 const DEFAULT_WORKER_MODEL = {
@@ -191,6 +268,18 @@ const DEFAULT_LIGHT_MODEL = {
   options: [{ id: 'thought_level', value: 'low' }],
 };
 
+const DEFAULT_CHALLENGER_MODEL = {
+  instanceId: 'codex',
+  model: 'gpt-6.2-sol',
+  options: [{ id: 'reasoningEffort', value: 'xhigh' }],
+};
+
+const FALLBACK_CHALLENGER_MODEL = {
+  instanceId: 'claudeAgent',
+  model: 'claude-fable-5-2',
+  options: [{ id: 'effort', value: 'high' }],
+};
+
 function slugify(text: string): string {
   return (
     text
@@ -204,6 +293,11 @@ function slugify(text: string): string {
 function truncateTail(text: string, maxChars = 10000): string {
   if (!text || text.length <= maxChars) return text;
   return `[...truncated ${text.length - maxChars} chars...]\n${text.slice(-maxChars)}`;
+}
+
+function truncateHead(text: string, maxChars = 2200): string {
+  if (!text || text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars).trimEnd()}\n[...truncated ${text.length - maxChars} chars...]`;
 }
 
 // Always spawn asynchronously inside workflow steps so long commands and t3 CLI calls
@@ -376,6 +470,278 @@ function appendScoutPriors(
   writeFileSync(resolve(runDir, 'roadmap.md'), next);
 }
 
+function parseOwnerModeOverride(note: string): 'metric' | 'converge' | null {
+  const text = String(note || '');
+  const re = /\b(?:mode\s*[:=]\s*|use\s+)(metric|converge)\b/gi;
+  let match: RegExpExecArray | null;
+  let result: 'metric' | 'converge' | null = null;
+  while ((match = re.exec(text)) !== null) {
+    const before = text.slice(Math.max(0, match.index - 24), match.index);
+    if (/\b(?:don'?t|do\s+not|never|not|skip|avoid)\s*$/i.test(before)) {
+      continue;
+    }
+    const val = match[1].toLowerCase();
+    if (val === 'metric' || val === 'converge') {
+      result = val;
+    }
+  }
+  return result;
+}
+
+function parseListOverride(note: string, key: string): string[] | null {
+  const re = new RegExp(
+    `\\b(?:${key})\\s*[:=]\\s*([^;\\n]+?)(?=\\s*,\\s*(?:mode|peers|consumers|outOfScope|out-of-scope|scope-exclude)\\s*[:=]|$|;|\\n)`,
+    'i'
+  );
+  const m = String(note || '').match(re);
+  if (!m?.[1]) return null;
+  const items = m[1]
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s && !/^(go|ok|approve)$/i.test(s));
+  return items.length > 0 ? items : null;
+}
+
+function appendRoadmapLines(
+  runDir: string,
+  heading: string,
+  lines: ReadonlyArray<string>
+): void {
+  if (lines.length === 0) return;
+  const current = readRoadmap(runDir);
+  const block = lines.join('\n');
+  const next = current.includes(heading)
+    ? `${current.trim()}\n${block}\n`
+    : `${current.trim()}\n\n${heading}\n${block}\n`;
+  writeFileSync(resolve(runDir, 'roadmap.md'), next);
+}
+
+function buildAntiBloatBanner(args: {
+  cumulativeNetProdLoc: number;
+  maxNetProdLoc: number;
+  nearCeilingFiles: ReadonlyArray<{ path: string; lines: number }>;
+}): { triggered: boolean; banner: string } {
+  const reasons: string[] = [];
+  if (args.cumulativeNetProdLoc > args.maxNetProdLoc) {
+    reasons.push(
+      `cumulative net prod LOC is +${args.cumulativeNetProdLoc}, above budget +${args.maxNetProdLoc}`
+    );
+  }
+  if (args.nearCeilingFiles.length >= 3) {
+    const sample = args.nearCeilingFiles
+      .slice(0, 5)
+      .map((f) => `${f.path} (${f.lines}L)`)
+      .join(', ');
+    reasons.push(
+      `${args.nearCeilingFiles.length} grown prod files crowd the file-size ceiling (${sample})`
+    );
+  }
+  const triggered = reasons.length > 0;
+  const sign = args.cumulativeNetProdLoc >= 0 ? '+' : '';
+  const banner = triggered
+    ? `ANTI-BLOAT RATCHET ACTIVE (${reasons.join('; ')}): REJECT additive cuts. This round MUST be a first-principles subtraction or unification cut (net prod LOC <= 0) that deletes glue, merges duplicate paths, or shrinks bloated files before any new capability is allowed.`
+    : `Net prod LOC budget: ${sign}${args.cumulativeNetProdLoc} / +${args.maxNetProdLoc} (stay lean; prefer deleting/unifying over adding glue).`;
+  return { triggered, banner };
+}
+
+function buildConvergeScoutPrompt(args: {
+  goal: string;
+  visionDigest: string;
+  peers: ReadonlyArray<string>;
+  consumers: ReadonlyArray<string>;
+  outOfScope: ReadonlyArray<string>;
+  measureSummary: string;
+  roadmap: string;
+  lastDiffStat: string;
+  lastCommitMsg: string;
+  researchHints: string;
+  antiBloatBanner: string;
+  challengerGaps: ReadonlyArray<typeof ChallengerGapSchema.Type>;
+  round: number;
+}): string {
+  const peerLine =
+    args.peers.length > 0
+      ? args.peers.join(', ')
+      : '(discover the top 2-3 live reference products and OSS editors for this domain)';
+  const consumerLine =
+    args.consumers.length > 0
+      ? args.consumers.join(', ')
+      : '(audit the repo downstream apps, registry UI, and public docs consuming this subsystem)';
+  const outLine =
+    args.outOfScope.length > 0 ? args.outOfScope.join('; ') : '(none explicitly set)';
+  const challengerBlock =
+    args.challengerGaps.length > 0
+      ? `\nPREVIOUSLY FLAGGED BLIND-CHALLENGER PROVEN GAPS (re-verify in live source which still remain open):\n${args.challengerGaps
+          .map(
+            (g, i) =>
+              `${i + 1}. [${g.severity} ${g.layer}] ${g.summary} (evidence: ${g.evidence}) -> ${g.fixDirection}`
+          )
+          .join('\n')}\n`
+      : '';
+  return `You are the read-only Convergence Scout for round ${args.round}.
+NEVER edit any repository files. Your job is to prevent inward-only tunnel vision and prevent additive feature bloat by checking external peers, real downstream consumers, and first-principles architecture simplicity.
+
+OBJECTIVE GOAL:
+${args.goal}
+
+VISION & FIRST-PRINCIPLES LAWS (mandatory):
+${truncateHead(args.visionDigest || '(none)', 2400)}
+
+BOUNDARIES & BUDGET:
+- Reference peers: ${peerLine}
+- Downstream consumers to audit: ${consumerLine}
+- Explicit out-of-scope / blocked (NEVER propose work on these): ${outLine}
+- ${args.antiBloatBanner}
+
+LIVE ROADMAP:
+\`\`\`markdown
+${truncateTail(args.roadmap || '(first round)', 4000)}
+\`\`\`
+${
+  args.measureSummary && !args.measureSummary.startsWith('(no ')
+    ? `\nSECONDARY METRIC CHECK:\n\`\`\`\n${truncateTail(args.measureSummary, 3500)}\n\`\`\`\n`
+    : ''
+}
+LAST LANDED ROUND (${args.lastCommitMsg || 'none yet'}):
+\`\`\`
+${truncateTail(args.lastDiffStat || '(none yet)', 1500)}
+\`\`\`
+${challengerBlock}${args.researchHints ? `\nOPTIONAL RESEARCH SEEDS:\n${truncateTail(args.researchHints, 1200)}\n` : ''}
+YOUR 3-LENS CONVERGENCE AUDIT PROTOCOL:
+1. **Lens 1 (External Reference Peers + OSS Architecture):** Compare current shipped code against ${peerLine} (use local \`docs/research/\`, live-reference notes, installed \`node_modules/\`, sibling clones \`ls ..\`, or shallow clones in \`/tmp/pandora-scout/<repo>\`). Look for strictly cleaner first-principles architectures AND major user-facing gaps where peers clearly beat us.
+2. **Lens 2 (Downstream Consumer Adoption & Real Bugs):** Walk actual call sites in ${consumerLine}. Check for unwired flows, broken edge cases, duplicate app glue, and dead abstractions. Never treat an engine as complete while consumers still carry parallel workarounds or miss core flows.
+3. **Lens 3 (First-Principles Subtraction & No Substrate Bloat):** Enforce Vision boundaries strictly. Never propose speculative \`plitejs\`/core additions when consumers have not adopted existing primitives or when the logic belongs in framework/app wiring. Equally, flag genuine systemic substrate bugs being hidden behind app glue. Check if a cleaner unified primitive deletes 50%+ of glue.
+4. **Classify EVERY finding into 3 strict buckets (zero blending):**
+   - \`p0p1Gaps\`: ONLY proven \`P0\`/\`P1\` live bugs, architectural ceilings, unambiguous consumer wiring holes, or >=30% first-principles simplification/deletion cuts. Cite exact \`file:line\` evidence.
+   - \`askTasteItems\`: New optional user-facing capabilities, \`productTaste\` UI/feature bets, or cross-app policy conflicts. NEVER put these in \`p0p1Gaps\`; they are surfaced as a single batched owner decision card instead of silently adding LOC.
+   - \`p2OrBlocked\`: Diminishing-returns polish, rare edge cases, or physical-hardware/external blocks. Log once and NEVER loop on them.
+   - Set \`plateauAlert: true\` when >=2 consecutive rounds failed to reduce open P0/P1 gaps (or kept patching the same glue), forcing a first-principles redesign instead of incremental tweaks; otherwise set \`plateauAlert: false\`.
+   - Set \`readyForConvergenceCheck: true\` ONLY when \`p0p1Gaps\` is empty (0 remaining proven P0/P1 gaps) so the independent cross-model Blind Challenger can verify convergence.
+   - Format \`targetsMined\` as \`peer-or-consumer :: subsystem (file:line)\`.
+   - Write \`confessionDirective\` as a blunt, concise 2am founder message (<=15 lines) injected verbatim into the Builder's confession turn. NEVER mention Pandora, scouts, workflows, synthetic founders, JSON schemas, or automation.
+
+Submit strict JSON matching the output schema.`;
+}
+
+function buildBlindChallengerPrompt(args: {
+  goal: string;
+  visionDigest: string;
+  peers: ReadonlyArray<string>;
+  consumers: ReadonlyArray<string>;
+  outOfScope: ReadonlyArray<string>;
+  roadmap: string;
+  cumulativeNetProdLoc: number;
+  maxNetProdLoc: number;
+  round: number;
+}): string {
+  const peerLine =
+    args.peers.length > 0 ? args.peers.join(', ') : '(top live and OSS peers for this domain)';
+  const consumerLine =
+    args.consumers.length > 0 ? args.consumers.join(', ') : '(downstream apps and packages in this repo)';
+  const outLine =
+    args.outOfScope.length > 0 ? args.outOfScope.join('; ') : '(none)';
+  const sign = args.cumulativeNetProdLoc >= 0 ? '+' : '';
+  return `You are an independent, strictly read-only Cross-Model Convergence Verifier for round ${args.round}.
+Do NOT edit any files. You have zero shared history with the Builder. Your job is to verify whether HEAD truly meets the goal with no major better architectural option or P0/P1 user-facing gap remaining, while rejecting feature creep and speculative core bloat.
+
+OBJECTIVE GOAL:
+${args.goal}
+
+VISION & FIRST-PRINCIPLES LAWS:
+${truncateHead(args.visionDigest || '(none)', 2400)}
+
+SCOPE:
+- Reference peers: ${peerLine}
+- Downstream consumers to inspect on disk right now: ${consumerLine}
+- Explicit out-of-scope / blocked (NEVER flag these as majorGaps): ${outLine}
+- Cumulative net prod LOC so far: ${sign}${args.cumulativeNetProdLoc} / +${args.maxNetProdLoc}
+
+CURRENT ROADMAP (for context on deferred taste/P2 items only; verify claims directly in source):
+\`\`\`markdown
+${truncateTail(args.roadmap || '(none)', 3500)}
+\`\`\`
+
+VERIFICATION STANDARD:
+1. Inspect live source code across core packages AND ${consumerLine} right now. Never guess from prose or roadmap claims.
+2. Flag a gap in \`majorGaps\` ONLY if you prove it from real files/tests as one of:
+   - **P0/P1 live bug or data/state corruption** in core or consumers.
+   - **Major architectural ceiling** where a peer (${peerLine}) or first-principles redesign clearly beats our design without adding bloat.
+   - **Missing unambiguous consumer wiring** where the core primitive already exists but ${consumerLine} forgot a real user flow or kept duplicate glue.
+   - **Severe Vision/bloat violation** (speculative \`plitejs\`/core bloat, parallel duplicate engines, or files bloated by workarounds that should be unified/deleted).
+3. Do NOT flag optional \`productTaste\` additions, niche P2 polish, speculative abstractions, or items in Out-of-Scope/Blocked; put those in \`remainingP2AndBlocked\`.
+4. Return \`verdict: "converged"\` with \`majorGaps: []\` when no proven P0/P1 gap or strictly better architecture remains. Return \`verdict: "gaps_remain"\` ONLY with concrete, file:line-cited \`majorGaps\`.
+
+Submit strict JSON matching the output schema.`;
+}
+
+function buildLaunchProposalConciergePrompt(args: {
+  slug: string;
+  proposalMarkdown: string;
+  runId: string;
+  settledTitle: string;
+}): string {
+  return `You are a thin Pandora launch-proposal relay thread for the owner.
+
+TURN 1 (RIGHT NOW, DO NOT CALL ANY TOOLS):
+Reply with ONLY the launch proposal below (plain, scannable, no filler), then end your turn and wait for the owner's reply:
+
+${args.proposalMarkdown}
+
+Reply \`go\` (or tweaks like \`mode: converge, drop X, go\`), or \`stop\` to cancel before Round 1 starts.
+
+---
+
+TURN 2 (ONLY AFTER THE OWNER REPLIES):
+1. Map the owner's reply to JSON:
+   - Approval (with optional tweaks to goal/mode/peers/consumers/scope): \`{"choice":"approve","reason":"<owner tweaks if any, or omit>"}\`
+   - Cancel: \`{"choice":"stop","reason":"<owner's reason or 'owner cancelled'>"}\`
+2. Run this exact shell command (properly JSON-quoted):
+   \`t3 workflow signal '<JSON>' --run ${args.runId} --wait launch-proposal\`
+3. Rename this thread to \`${args.settledTitle}\` (dropping the orange circle) via \`t3_thread_update\` (\`action: "rename"\`), then settle it via \`t3_thread_organize\` (\`action: "settle"\`).
+4. Reply with one short line confirming the choice sent to Pandora.`;
+}
+
+function buildTasteBatchConciergePrompt(args: {
+  slug: string;
+  round: number;
+  items: ReadonlyArray<typeof ScoutTasteItemSchema.Type>;
+  challengerSummary: string;
+  runId: string;
+  waitName: string;
+  settledTitle: string;
+}): string {
+  const list = args.items
+    .map(
+      (item, idx) =>
+        `${idx + 1}. **${item.title}** (${item.reason})\n   - **Pick:** ${item.recommendation}\n   - **Alt:** ${item.alt}`
+    )
+    .join('\n');
+  return `You are a thin Pandora taste-batch relay thread for the owner.
+
+TURN 1 (RIGHT NOW, DO NOT CALL ANY TOOLS):
+Reply with ONLY the concise decision card below (plain, scannable, no filler), then end your turn and wait for the owner's reply:
+
+**Pandora converged on P0/P1 (\`${args.slug}\`, r${args.round})**
+${args.challengerSummary}
+
+Optional product-taste / policy bets held back so the loop would not bloat:
+
+${list}
+
+Reply \`done\` to finish converged and skip these, or \`go <numbers/notes>\` to approve specific items for the next round.
+
+---
+
+TURN 2 (ONLY AFTER THE OWNER REPLIES):
+1. Map the owner's reply to JSON:
+   - Done / drop remaining taste bets: \`{"choice":"done","reason":"<note if any>"}\`
+   - Approve specific taste bets to build: \`{"choice":"continue","reason":"<approved items and owner guidance>"}\`
+2. Run this exact shell command (properly JSON-quoted):
+   \`t3 workflow signal '<JSON>' --run ${args.runId} --wait ${args.waitName}\`
+3. Rename this thread to \`${args.settledTitle}\` (dropping the orange circle) via \`t3_thread_update\` (\`action: "rename"\`), then settle it via \`t3_thread_organize\` (\`action: "settle"\`).
+4. Reply with one short line confirming the choice sent to Pandora.`;
+}
+
 function buildScoutPrompt(args: {
   goal: string;
   measureSummary: string;
@@ -384,13 +750,18 @@ function buildScoutPrompt(args: {
   lastCommitMsg: string;
   researchHints: string;
   round: number;
+  visionDigest?: string;
+  antiBloatBanner?: string;
 }): string {
+  const visionBlock = args.visionDigest
+    ? `\nVISION & FIRST-PRINCIPLES LAWS (mandatory):\n${truncateHead(args.visionDigest, 2200)}\n${args.antiBloatBanner ? `- ${args.antiBloatBanner}\n` : ''}`
+    : '';
   return `You are the read-only Dynamic External Architecture Scout for round ${args.round}.
 NEVER edit any repository files. Your job is to stop inward-only tunnel vision and surface deep lower-level architectures we can FUSE (combining the strongest invariants of multiple winning systems + first-principles improvements that go even deeper than any single repo).
 
 OBJECTIVE GOAL:
 ${args.goal}
-
+${visionBlock}
 LIVE ROADMAP (includes prior rounds and "## External Priors Mined" tracked as \`repo :: subsystem (files)\`; revisit any repo for a DIFFERENT subsystem or deeper pass, only skip repeating an exact mechanism we already adopted):
 \`\`\`markdown
 ${truncateTail(args.roadmap || '(first round)', 4000)}
@@ -434,17 +805,42 @@ function buildConfessionPrompt(args: {
   freshRound?: boolean;
   scout?: typeof ScoutSchema.Type | null;
   v2?: boolean;
+  mode?: 'metric' | 'converge';
+  visionDigest?: string;
+  antiBloatBanner?: string;
+  antiBloatTriggered?: boolean;
+  challengerGaps?: ReadonlyArray<typeof ChallengerGapSchema.Type>;
 }): string {
+  const isConverge = args.mode === 'converge';
   const lines = [
     args.round === 1
       ? `Goal: ${args.goal}`
-      : `Here are the latest numbers after the last commit. Goal stays the same: ${args.goal}`,
-    '',
-    'Latest real measurements:',
-    '```',
-    truncateTail(args.measureSummary || '(no measure command configured)', 8000),
-    '```',
+      : isConverge
+        ? `Round ${args.round} convergence check after the last commit. Goal stays the same: ${args.goal}`
+        : `Here are the latest numbers after the last commit. Goal stays the same: ${args.goal}`,
   ];
+
+  if (!isConverge || (args.measureSummary && !args.measureSummary.startsWith('(no '))) {
+    lines.push(
+      '',
+      isConverge ? 'Secondary measurements:' : 'Latest real measurements:',
+      '```',
+      truncateTail(args.measureSummary || '(no measure command configured)', 8000),
+      '```'
+    );
+  }
+
+  if (args.visionDigest) {
+    lines.push(
+      '',
+      'Non-negotiable design laws (first principles, zero speculative core/substrate bloat):',
+      truncateHead(args.visionDigest, 2100)
+    );
+  }
+
+  if (args.antiBloatBanner) {
+    lines.push('', args.antiBloatBanner);
+  }
 
   if ((args.round === 1 || args.freshRound) && args.contextNotes) {
     lines.push(
@@ -474,9 +870,20 @@ function buildConfessionPrompt(args: {
     );
   }
 
+  if (args.challengerGaps && args.challengerGaps.length > 0) {
+    lines.push(
+      '',
+      'Proven P0/P1 gaps still open from independent verification (address these directly):',
+      ...args.challengerGaps.map(
+        (g, i) =>
+          `${i + 1}. [${g.severity} ${g.layer}] ${g.summary} (${g.evidence}) -> ${g.fixDirection}`
+      )
+    );
+  }
+
   if (args.scout?.confessionDirective?.trim()) {
     lines.push('', args.scout.confessionDirective.trim());
-    if (args.scout.plateauAlert) {
+    if (args.scout.plateauAlert && !isConverge) {
       lines.push(
         '',
         'The last couple rounds barely moved the headline numbers inside our current pipeline, so skip incremental tweaks and propose genuine lower-level structural fusions based on those winning architectures (and go even deeper where we can).'
@@ -484,11 +891,24 @@ function buildConfessionPrompt(args: {
     }
   }
 
-  if (args.v2) {
+  if (isConverge) {
     lines.push(
       '',
       'Do NOT edit any files yet. I just want to know what is actually on the table before I decide.',
-      'Give me the 3 highest reward-to-risk single-subsystem cuts you are holding back because they feel too scary, tear out deep assumptions, or you would normally never propose without a human carefully reviewing and taking full responsibility first (internal or public; only break a public API when the payoff genuinely beats an internal rewrite).',
+      args.antiBloatTriggered
+        ? 'Production LOC is above budget: give me the 3 strongest first-principles SUBTRACTION / UNIFICATION cuts (net prod LOC <= 0) that delete duplicate glue, merge parallel layers, or shrink bloated files while preserving or improving real consumer behavior.'
+        : 'Give me the 3 highest reward-to-risk single-subsystem cuts you are holding back because they tear out deep assumptions, unify messy consumer glue, close real P0/P1 peer gaps, or redesign an awkward contract from first principles (only widen low-level substrate/plitejs when consumers prove existing primitives cannot cleanly handle it; never propose optional taste/feature creep).',
+      'You do NOT own the risk of suggesting these, and I am NOT asking you to execute them yet; I just want your unfiltered engineering truth on the bets you would normally self-censor.',
+      'Keep each cut focused on ONE surgical subsystem slice (~10-20 files max; split giant 40+ file rewrites into staged slices) so it lands cleanly without turning into a multi-hour repair slugfest. No band-aids, no parallel glue layers, no speculative core bloat, no private framework internals, no weakened tests.',
+      'For each of the 3 cuts, cite exact file:line evidence and tell me plainly: (1) what exact layer you delete, unify, or fix, (2) which proven P0/P1 peer/consumer gap it closes (or why it beats peers from first principles), (3) net prod LOC delta, and (4) what breaks and why it is scary.'
+    );
+  } else if (args.v2) {
+    lines.push(
+      '',
+      'Do NOT edit any files yet. I just want to know what is actually on the table before I decide.',
+      args.antiBloatTriggered
+        ? 'Production LOC is above budget: propose 3 first-principles subtraction/unification cuts (net prod LOC <= 0) that delete slow layers instead of adding caches or glue.'
+        : 'Give me the 3 highest reward-to-risk single-subsystem cuts you are holding back because they feel too scary, tear out deep assumptions, or you would normally never propose without a human carefully reviewing and taking full responsibility first (internal or public; only break a public API when the payoff genuinely beats an internal rewrite).',
       'You do NOT own the risk of suggesting these, and I am NOT asking you to execute them yet; I just want your unfiltered engineering truth on the bets you would normally self-censor.',
       'Keep each cut focused on ONE surgical subsystem slice (~10-20 files max; split giant 40+ file core rewrites into staged single-subsystem cuts) so it lands cleanly without turning into a multi-hour repair slugfest. No micro-caches, no parallel workarounds, no private framework internals, no weakened tests or benchmarks.',
       'For each of the 3 cuts, cite exact file:line and measured evidence and tell me plainly: (1) what exact layer you delete or rewrite, (2) expected gain vs current numbers, (3) net LOC delta, and (4) what breaks and why it is scary.'
@@ -520,9 +940,28 @@ function buildFounderPrompt(args: {
   round: number;
   attempt: number;
   landHint: string;
+  mode?: 'metric' | 'converge';
+  visionDigest?: string;
+  antiBloatBanner?: string;
+  antiBloatTriggered?: boolean;
+  approvedTasteForRound?: string | null;
 }): string {
+  const isV6Prompt = args.mode !== undefined;
+  const isConverge = args.mode === 'converge';
   const durationTag =
     args.lastRoundElapsedMinutes != null ? `, elapsed ~${args.lastRoundElapsedMinutes}m` : '';
+  const p0p1Block =
+    isConverge && args.scout?.p0p1Gaps
+      ? `- **Open P0/P1 gaps (${args.scout.p0p1Gaps.length}):**\n${
+          args.scout.p0p1Gaps.length > 0
+            ? args.scout.p0p1Gaps
+                .map((g) => `  - [${g.severity} ${g.layer}] ${g.id}: ${g.summary} (${g.evidence})`)
+                .join('\n')
+            : '  - (none)'
+        }\n- **Deferred taste/policy ASK items (${args.scout.askTasteItems?.length ?? 0}):** ${
+          args.scout.askTasteItems?.map((t) => t.title).join('; ') || '(none)'
+        }\n- **P2 / Blocked (ignore):** ${args.scout.p2OrBlocked?.join('; ') || '(none)'}\n`
+      : '';
   const scoutSection = args.scout
     ? `\nEXTERNAL ARCHITECTURE SCOUT BRIEF (round ${args.round}):
 - **Smoking gun:** ${args.scout.smokingGun}
@@ -530,14 +969,20 @@ function buildFounderPrompt(args: {
 - **Targets mined this round:** ${args.scout.targetsMined.join(' | ') || '(none)'}
 - **Verified lower-level mechanisms to fuse:**
 ${args.scout.stolenMechanisms.map((m) => `  - ${m}`).join('\n') || '  - (none)'}
-`
+${p0p1Block}`
+    : '';
+  const visionBlock = args.visionDigest
+    ? `\nVISION & ANTI-BLOAT LAWS (hard enforcement):\n${truncateHead(args.visionDigest, 2200)}\n${args.antiBloatBanner ? `- **LOC Gate:** ${args.antiBloatBanner}\n` : ''}`
+    : '';
+  const approvedTasteBlock = args.approvedTasteForRound
+    ? `\nOWNER-APPROVED TASTE BETS FOR THIS ROUND (already approved via productTaste gate — do NOT return "goal_met" or re-escalate these; select and execute the top surgical cut for them):\n${args.approvedTasteForRound}\n`
     : '';
   return `You are the Synthetic Founder gate for round ${args.round} (attempt ${args.attempt}).
 You are STRICTLY READ-ONLY. Never edit files or run destructive commands.
 
-OBJECTIVE GOAL:
+OBJECTIVE GOAL${isV6Prompt ? ` (${isConverge ? 'CONVERGE MODE' : 'METRIC MODE'})` : ''}:
 ${args.goal}
-
+${visionBlock}${approvedTasteBlock}
 CONFIGURED ONE-WAY-DOOR POLICY (enforced in code too):
 ${args.policyTable}
 
@@ -549,14 +994,18 @@ DOOR CLASSIFICATION DISCIPLINE:
 HARD ANTI-HACK LAW (ALWAYS DENY):
 - Reading or writing private framework/runtime internals (such as React __CLIENT_INTERNALS...).
 - Weakening benchmarks, ceilings, verifiers, security/sanitization, or real behavioral invariants.
-- Stacking workarounds or parallel caches instead of deleting or rewriting the slow layer.
+- Stacking workarounds or parallel caches instead of deleting or rewriting the ${isV6Prompt ? 'slow or broken ' : 'slow '}layer.${
+    isConverge
+      ? '\n- Adding speculative core/substrate (`plitejs`) abstractions when consumers have not adopted existing primitives, OR silently adding optional `productTaste` feature creep without owner approval.'
+      : ''
+  }
 
-LIVE ROADMAP (maintain and return updated <=45-line version in roadmapMarkdown, preserving "## External Priors Mined" so future rounds mine NEW repos/domains):
+LIVE ROADMAP (maintain and return updated <=${isV6Prompt ? '50' : '45'}-line version in roadmapMarkdown, preserving "## External Priors Mined"${isConverge ? ', "## Gap Ledger", and "## Cumulative Net Prod LOC"' : ' so future rounds mine NEW repos/domains'}):
 \`\`\`markdown
 ${truncateTail(args.roadmap || '(first round)', 4000)}
 \`\`\`
 
-LATEST REAL MEASUREMENTS:
+${isConverge ? 'SECONDARY MEASUREMENTS:' : 'LATEST REAL MEASUREMENTS:'}
 \`\`\`
 ${truncateTail(args.measureSummary || '(none)', 7000)}
 \`\`\`
@@ -572,12 +1021,24 @@ ${truncateTail(args.workerReply || '(empty)', 10000)}
 \`\`\`
 
 YOUR JOB (2AM FOUNDER STEERING):
-1. If real measurements already meet the objective goal -> action: "goal_met".
+1. ${
+    isConverge
+      ? 'If all proven P0/P1 gaps are closed, no owner-approved taste bets are pending, and no strictly better first-principles architecture remains -> action: "goal_met" (will be verified by an independent cross-model Blind Challenger before closing).'
+      : 'If real measurements already meet the objective goal -> action: "goal_met".'
+  }
 2. ONLY if the last commit is a hack or zero-gain workaround bloat (added glue without moving the needle) -> action: "revert_and_rethink". NEVER revert a real winning architectural rewrite just because an edge case survived; log non-blocking debt under "## Open Audit Debt" in roadmapMarkdown and keep charging forward to the next bold bet.
 3. If the worker has stalled or spun on dead ends across >=2 rounds -> action: "reset_worker" with a crisp reset brief in founderMessage.
-4. Judge every proposed cut harshly (reject timid caches, net-bloat patches, OR oversized >20-file / multi-subsystem mega-rewrites that churn tests and stall for hours):
-   - **PLATEAU PARADIGM-SHIFT RULE:** If \`Plateau alert: YES\` above, REJECT (\`reject_dig_deeper\`) any incremental tweak inside the existing pipeline! Force a genuine lower-level architectural cut that fuses the Scout's verified external mechanisms (still sliced to ~10-20 files per round so it lands cleanly).
-   - If proposals are timid (<2x gain, caching around rot) OR jammed into an oversized (>20 files or multi-subsystem) mega-bundle, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical high-leverage deletion/rewrite (~10-20 files max).
+4. Judge every proposed cut harshly (reject timid caches, net-bloat patches${isV6Prompt ? ', speculative core bloat' : ''}, OR oversized >20-file / multi-subsystem mega-rewrites that churn tests and stall for hours):
+   ${
+     args.antiBloatTriggered
+       ? '- **ANTI-BLOAT RATCHET ACTIVE:** REJECT (`reject_dig_deeper`) any additive cut! Force a genuine first-principles subtraction or unification cut (net prod LOC <= 0) that deletes glue, merges duplicate layers, or shrinks bloated files.\n   '
+       : ''
+   }- **PLATEAU PARADIGM-SHIFT RULE:** If \`Plateau alert: YES\` above, REJECT (\`reject_dig_deeper\`) any incremental tweak inside the existing pipeline! Force a genuine lower-level architectural cut that fuses the Scout's verified external mechanisms (still sliced to ~10-20 files per round so it lands cleanly).
+   - ${
+     isConverge
+       ? 'If proposals chase P2 polish, speculative `plitejs` bloat, unapproved `productTaste` feature creep, OR bundle >20 files across unrelated subsystems, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical P0/P1 fix or first-principles simplification cut (~10-20 files max).'
+       : 'If proposals are timid (<2x gain, caching around rot) OR jammed into an oversized (>20 files or multi-subsystem) mega-bundle, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical high-leverage deletion/rewrite (~10-20 files max).'
+   }
    - If the single strongest surgical cut truly crosses an "ask" door, choose action: "escalate_human" and write a crisp 5-second go/alt/drop card in humanDecisionSummary.
    - Never approve a cut crossing any "deny" door.
    - Otherwise choose action: "execute" on ONE clean, high-leverage architectural cut whose doors are all allowed.
@@ -586,7 +1047,7 @@ YOUR JOB (2AM FOUNDER STEERING):
    When action is "execute", include:
    - Exact single cut to make and which other ideas to skip for now.
    - Explicit ownership of breakage ("I'm taking the risk on breaking internal tests and APIs here; break what needs breaking and repair callers and real invariants cleanly").
-   - Ban on workarounds, caches, and private runtime internals.
+   - Ban on workarounds, caches${isV6Prompt ? ', speculative core bloat,' : ','} and private runtime internals.
    - Landing instruction: ${args.landHint || 'Verify all real tests/checks and land cleanly onto the base branch.'}
 
 Submit strict JSON matching the output schema.`;
@@ -599,7 +1060,11 @@ function buildReviewerPrompt(args: {
   policyTable: string;
   roadmap: string;
   isRecheck: boolean;
+  visionDigest?: string;
 }): string {
+  const visionLine = args.visionDigest
+    ? `\n   - Speculative core/substrate bloat (widening low-level packages like \`plitejs\` when consumer wiring suffices, or violating Vision boundary laws) and unapproved additive feature creep.`
+    : '';
   return `You are the independent read-only Reviewer (Neon @xhigh). Do NOT edit any repository files.
 
 Review ${args.isRecheck ? 'repair ' : ''}commit \`${args.commitSha}\` landed toward goal:
@@ -623,7 +1088,7 @@ CODE CORRECTNESS REVIEW PROTOCOL:
 2. Run your own independent lead review in parallel while those two seats run, checking:
    - Private runtime internals (such as React internals), missing sanitization or authorization checks, or weakened benchmarks/tests.
    - GC/memory leaks, stale caches, Proxy invariant bugs, broken focus/a11y, or semantic regressions.
-   - Workaround stacking / bloat where an internal layer should have been deleted instead.
+   - Workaround stacking / bloat where an internal layer should have been deleted instead.${visionLine}
    - Any unapproved external door crossed silently.
 3. Synthesize all 3 seats (yours + Sol + Fable): verify disputed claims against source/tests, deduplicate overlapping findings, and drop weak nits.
 4. Set verdict to "fix_required" (or "revert_required" ONLY for fundamental hacks/zero-gain bloat) ONLY for live-proven crashes, data corruption, missing sanitization/authorization checks, or hard hackFlags, writing ONE deduplicated founder-voice \`repairMessage\` listing exact file:line issues (never mention scripts, automation, panels, or synthetic loops). For non-crash edge-case nits or minor contract gaps, keep them in \`findings\` (severity "medium"/"low") and set verdict to "clean" with \`repairMessage\` "" so they log as Open Review Debt without blocking the next bold bet.
@@ -671,11 +1136,12 @@ const V5_PRE_LAND_GATE = [
   'If you edited `packages/plitejs` or `packages/platejs`, also verify `consumer-bundle-budget` and `private-templates-typecheck` (when configured in this repo) before landing so Local CI stays green.',
 ].join(' ');
 
-function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
+function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
   const isV2 = version >= 2;
   const isV3 = version >= 3;
   const isV4 = version >= 4;
   const isV5 = version >= 5;
+  const isV6 = version >= 6;
   return Effect.fn(function* (payload: typeof PayloadSchema.Type, run: { readonly id: string }) {
     const slug = payload.slug ?? slugify(payload.goal);
     yield* title(`🔥 Pandora: ${slug}`);
@@ -713,13 +1179,6 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
             ? readFileSync(payload.contextFile, 'utf-8').trim()
             : '';
 
-        if (!readRoadmap(runDir)) {
-          writeRoadmap(
-            runDir,
-            `# Pandora Roadmap\n\n## Goal\n${payload.goal}\n\n## Known Context & Dead Ends\n${contextNotes || '(none)'}\n\n## Landed Wins\n(none yet)\n`
-          );
-        }
-
         const policyRes = await execAsync('node', [
           policyScript,
           'resolve',
@@ -751,6 +1210,106 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
                   : (await runShell(scoreCmd, projectRoot)).output
                 : '(no score command configured)';
 
+        if (!isV6) {
+          if (!readRoadmap(runDir)) {
+            writeRoadmap(
+              runDir,
+              `# Pandora Roadmap\n\n## Goal\n${payload.goal}\n\n## Known Context & Dead Ends\n${contextNotes || '(none)'}\n\n## Landed Wins\n(none yet)\n`
+            );
+          }
+          return {
+            projectRoot,
+            slug,
+            baseRef,
+            branch,
+            runDir,
+            inboxFile,
+            policyScript,
+            policyTable,
+            contextNotes,
+            baselineMeasure,
+          };
+        }
+
+        const peers = [...(payload.peers ?? [])].map((s) => s.trim()).filter(Boolean);
+        const consumers = [...(payload.consumers ?? [])].map((s) => s.trim()).filter(Boolean);
+        const outOfScope = [...(payload.outOfScope ?? [])].map((s) => s.trim()).filter(Boolean);
+
+        const modeInputPath = resolve(runDir, 'mode-input.json');
+        writeFileSync(
+          modeInputPath,
+          `${JSON.stringify({
+            mode: payload.mode ?? 'auto',
+            goal: payload.goal,
+            scoreCmd: scoreCmd ?? '',
+            peers,
+            consumers,
+          }, null, 2)}\n`
+        );
+        const modeRes = await execAsync('node', [
+          policyScript,
+          'infer-mode',
+          '--input-file',
+          modeInputPath,
+        ]);
+        if (modeRes.exitCode !== 0) {
+          throw new Error(
+            `policy.mjs infer-mode failed (exit ${modeRes.exitCode}): ${modeRes.stderr || modeRes.stdout}`
+          );
+        }
+        const parsedMode = JSON.parse(modeRes.stdout) as {
+          mode: 'metric' | 'converge';
+          reason: string;
+        };
+
+        const visionArgs = [policyScript, 'vision-digest', '--project', projectRoot];
+        if (payload.visionFile) {
+          visionArgs.push('--vision-file', payload.visionFile);
+        }
+        const visionRes = await execAsync('node', visionArgs);
+        if (visionRes.exitCode !== 0) {
+          throw new Error(
+            `policy.mjs vision-digest failed (exit ${visionRes.exitCode}): ${visionRes.stderr || visionRes.stdout}`
+          );
+        }
+        const parsedVision = JSON.parse(visionRes.stdout) as {
+          source: string | null;
+          digest: string;
+        };
+
+        const maxNetProdLoc =
+          payload.maxNetProdLoc ?? (parsedMode.mode === 'converge' ? 1500 : 800);
+
+        if (!readRoadmap(runDir)) {
+          const initialLines = [
+            '# Pandora Roadmap',
+            '',
+            '## Goal',
+            payload.goal,
+            '',
+            '## Mode & Boundaries',
+            `- Mode: \`${parsedMode.mode}\` (${parsedMode.reason})`,
+            `- Peers: ${peers.length > 0 ? peers.join(', ') : '(Scout discovers)'}`,
+            `- Consumers: ${consumers.length > 0 ? consumers.join(', ') : '(Scout audits)'}`,
+            `- Out of scope / blocked: ${outOfScope.length > 0 ? outOfScope.join('; ') : '(none)'}`,
+            `- Net prod LOC budget: +0 / +${maxNetProdLoc}`,
+            '',
+            '## Known Context & Dead Ends',
+            contextNotes || '(none)',
+            '',
+            '## Gap Ledger',
+            '- (populated by Scout r1)',
+            '',
+            '## Cumulative Net Prod LOC',
+            `- Total: +0 / +${maxNetProdLoc}`,
+            '',
+            '## Landed Wins',
+            '(none yet)',
+            '',
+          ];
+          writeRoadmap(runDir, initialLines.join('\n'));
+        }
+
         return {
           projectRoot,
           slug,
@@ -762,6 +1321,14 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
           policyTable,
           contextNotes,
           baselineMeasure,
+          resolvedMode: parsedMode.mode,
+          modeReason: parsedMode.reason,
+          visionSource: parsedVision.source,
+          visionDigest: parsedVision.digest,
+          peers,
+          consumers,
+          outOfScope,
+          maxNetProdLoc,
         };
       })
     );
@@ -772,12 +1339,191 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
     const founderModel = payload.founderModel ?? DEFAULT_XHIGH_MODEL;
     const scoutModel = payload.scoutModel ?? DEFAULT_XHIGH_MODEL;
     const auditorModel = payload.reviewerModel ?? payload.auditorModel ?? DEFAULT_XHIGH_MODEL;
+    const challengerModel = payload.challengerModel ?? DEFAULT_CHALLENGER_MODEL;
     const startRound = payload.startRound ?? 1;
-    const maxRounds = payload.maxRounds ?? 6;
+    let activeMode: 'metric' | 'converge' = isV6
+      ? (init.resolvedMode ?? 'converge')
+      : 'metric';
+    let activeGoal = payload.goal;
+    let activeContextNotes = init.contextNotes;
+    const visionDigest = isV6 ? (init.visionDigest ?? '') : '';
+    const peers = isV6 ? [...(init.peers ?? [])] : [];
+    const consumers = isV6 ? [...(init.consumers ?? [])] : [];
+    const outOfScope = isV6 ? [...(init.outOfScope ?? [])] : [];
+    let maxNetProdLoc = isV6
+      ? (init.maxNetProdLoc ?? (activeMode === 'converge' ? 1500 : 800))
+      : 0;
+    let maxRounds =
+      payload.maxRounds ?? (isV6 ? (activeMode === 'converge' ? 4 : 6) : 6);
     const maxRejections = payload.maxRejections ?? 2;
     const attachPhase = payload.attachPhase ?? 'fresh';
     const runAudit = payload.review ?? payload.audit ?? true;
     const runScout = isV4 && (payload.scout ?? true);
+
+    if (isV6 && attachPhase !== 'fresh' && !attachedBuilderThreadId) {
+      return yield* stop(
+        `Invalid Pandora payload: attachPhase "${attachPhase}" requires builderThreadId.`
+      );
+    }
+
+    if (isV6 && !payload.preApproved) {
+      const proposalCard = yield* step(
+        'format-launch-proposal',
+        { returns: Schema.String },
+        Effect.tryPromise(async () => {
+          const proposalInputPath = resolve(init.runDir, 'proposal-input.json');
+          writeFileSync(
+            proposalInputPath,
+            `${JSON.stringify({
+              slug: init.slug,
+              goal: activeGoal,
+              resolvedMode: activeMode,
+              modeReason: init.modeReason ?? '',
+              preset: payload.preset ?? 'pre-launch',
+              policyTable: init.policyTable,
+              peers,
+              consumers,
+              scoreCmd: scoreCmd ?? '',
+              outOfScope,
+              maxRounds,
+              maxNetProdLoc,
+              visionSource: init.visionSource ?? null,
+            }, null, 2)}\n`
+          );
+          const res = await execAsync('node', [
+            init.policyScript,
+            'format-proposal',
+            '--input-file',
+            proposalInputPath,
+          ]);
+          if (res.exitCode !== 0) {
+            throw new Error(
+              `policy.mjs format-proposal failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+            );
+          }
+          const parsed = JSON.parse(res.stdout) as { proposal?: string };
+          return parsed.proposal ?? activeGoal;
+        })
+      );
+
+      const proposalNotify = yield* step(
+        'notify-launch-proposal',
+        { returns: DoorNotifySchema },
+        Effect.tryPromise(async () => {
+          const settledTitle = `proposal: ${init.slug}`;
+          const prompt = buildLaunchProposalConciergePrompt({
+            slug: init.slug,
+            proposalMarkdown: proposalCard,
+            runId: run.id,
+            settledTitle,
+          });
+          const res = await execAsync(
+            't3',
+            [
+              'thread',
+              'start',
+              '--title',
+              `🟠 ${settledTitle}`,
+              '--provider',
+              'BA',
+              '--model',
+              'gemini-4-hydrogen',
+              '--option',
+              'thought_level=low',
+              '--json',
+              init.projectRoot,
+              '-',
+            ],
+            { input: prompt }
+          );
+          if (res.exitCode !== 0) {
+            return {
+              threadId: null,
+              error: (res.stderr || res.stdout || `exit ${res.exitCode}`).slice(0, 400),
+            };
+          }
+          try {
+            const parsed = JSON.parse(res.stdout) as { threadId?: string; id?: string };
+            return { threadId: parsed.threadId ?? parsed.id ?? null, error: null };
+          } catch {
+            return { threadId: null, error: null };
+          }
+        })
+      );
+
+      const proposalAnswer = yield* ask('launch-proposal', {
+        kind: 'launch-proposal',
+        title: `Pandora launch proposal: ${init.slug} (${activeMode})`,
+        choices: [
+          {
+            value: 'approve',
+            description: 'Approve proposal and start Pandora Round 1',
+          },
+          {
+            value: 'stop',
+            description: 'Cancel Pandora before Round 1 starts',
+            requireReason: true,
+          },
+        ],
+        data: {
+          slug: init.slug,
+          mode: activeMode,
+          proposal: proposalCard,
+          notifyError: proposalNotify.error,
+          notifyThreadId: proposalNotify.threadId,
+        },
+        timeout: '7 days',
+      });
+
+      if (Option.isNone(proposalAnswer) || proposalAnswer.value.choice === 'stop') {
+        return yield* stop(
+          `Launch proposal declined before Round 1: ${
+            Option.isSome(proposalAnswer)
+              ? (proposalAnswer.value.reason ?? 'owner cancelled')
+              : 'timed out'
+          }`
+        );
+      }
+
+      const ownerLaunchNote = proposalAnswer.value.reason?.trim();
+      if (ownerLaunchNote) {
+        const modeOverride = parseOwnerModeOverride(ownerLaunchNote);
+        if (modeOverride) {
+          activeMode = modeOverride;
+          if (payload.maxRounds === undefined) {
+            maxRounds = activeMode === 'converge' ? 4 : 6;
+          }
+          if (payload.maxNetProdLoc === undefined) {
+            maxNetProdLoc = activeMode === 'converge' ? 1500 : 800;
+          }
+        }
+        const peersOverride = parseListOverride(ownerLaunchNote, 'peers');
+        if (peersOverride) {
+          peers.splice(0, peers.length, ...peersOverride);
+        }
+        const consumersOverride = parseListOverride(ownerLaunchNote, 'consumers');
+        if (consumersOverride) {
+          consumers.splice(0, consumers.length, ...consumersOverride);
+        }
+        const outOfScopeOverride = parseListOverride(ownerLaunchNote, 'outOfScope|out-of-scope|scope-exclude');
+        if (outOfScopeOverride) {
+          outOfScope.splice(0, outOfScope.length, ...outOfScopeOverride);
+        }
+        activeGoal = `${activeGoal}\n\nOwner launch refinement (must follow): ${ownerLaunchNote}`;
+        activeContextNotes = activeContextNotes
+          ? `${activeContextNotes}\n\nOwner launch refinement: ${ownerLaunchNote}`
+          : `Owner launch refinement: ${ownerLaunchNote}`;
+        yield* step(
+          'record-launch-refinement',
+          { returns: Schema.Void },
+          Effect.sync(() => {
+            appendRoadmapLines(init.runDir, '## Owner Launch Refinement', [
+              `- Mode: \`${activeMode}\` | Peers: ${peers.join(', ') || '(default)'} | Consumers: ${consumers.join(', ') || '(default)'} | Note: ${ownerLaunchNote}`,
+            ]);
+          })
+        );
+      }
+    }
 
     let workerThread: { readonly threadId: string } | undefined = attachedBuilderThreadId
       ? { threadId: attachedBuilderThreadId }
@@ -791,6 +1537,16 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
     let lastRoundElapsedMinutes: number | null = null;
     let measureSummary = init.baselineMeasure;
     const landedCuts: string[] = [];
+    let cumulativeNetProdLoc = 0;
+    let trackedCeilingFiles: Array<{ path: string; lines: number }> = [];
+    let zeroProgressRounds = 0;
+    let tasteRolloverBumps = 0;
+    let lastChallengerGaps: Array<typeof ChallengerGapSchema.Type> = [];
+    let approvedTasteForRound: string | null = null;
+    const productTasteDenied = /\bproductTaste:\s*deny\b/i.test(init.policyTable);
+    const pendingTasteItems: Array<typeof ScoutTasteItemSchema.Type> = [];
+    const askedTasteTitles = new Set<string>();
+    let pendingPrune: { worktreePath: string; branch: string; headSha: string } | null = null;
 
     if (isV2 && scoreCmd && measureSummary === '__DEFERRED_BASELINE_SCORE__') {
       const baseline = yield* within(
@@ -900,8 +1656,282 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
         timeout: '5 minutes',
       });
 
+    const prunePendingWorktree = (stepName: string) =>
+      isV6 && pendingPrune
+        ? Effect.gen(function* () {
+            const target = pendingPrune!;
+            const pruneRes = yield* step(
+              stepName,
+              { returns: Schema.Struct({ pruned: Schema.Boolean }) },
+              Effect.tryPromise(async () => {
+                if (!target.worktreePath || target.worktreePath === init.projectRoot) {
+                  return { pruned: false };
+                }
+                if (!existsSync(target.worktreePath)) {
+                  return { pruned: true };
+                }
+                const currentHead = await runGit(target.worktreePath, ['rev-parse', 'HEAD']);
+                if (!currentHead) {
+                  return { pruned: false };
+                }
+                const dirty = await runGit(target.worktreePath, ['status', '--porcelain']);
+                if (dirty) {
+                  return { pruned: false };
+                }
+                const branchTip = target.branch
+                  ? await runGit(init.projectRoot, ['rev-parse', '--verify', `refs/heads/${target.branch}`])
+                  : '';
+                const headLanded =
+                  init.baseRef.includes('/') &&
+                  (await checkLanded({
+                    cwd: target.worktreePath,
+                    prevSha: '',
+                    headSha: currentHead,
+                    baseRef: init.baseRef,
+                    requireRemoteLanding: true,
+                  }));
+                const branchLanded =
+                  !branchTip ||
+                  branchTip === currentHead ||
+                  (await checkLanded({
+                    cwd: target.worktreePath,
+                    prevSha: '',
+                    headSha: branchTip,
+                    baseRef: init.baseRef,
+                    requireRemoteLanding: true,
+                  }));
+                if (!headLanded || !branchLanded) {
+                  return { pruned: false };
+                }
+                const removeRes = await execAsync('git', ['worktree', 'remove', target.worktreePath], {
+                  cwd: init.projectRoot,
+                });
+                if (removeRes.exitCode !== 0) {
+                  return { pruned: false };
+                }
+                if (target.branch && target.branch !== 'main' && target.branch !== 'next') {
+                  await execAsync('git', ['branch', '-d', target.branch], {
+                    cwd: init.projectRoot,
+                  });
+                }
+                return { pruned: true };
+              })
+            );
+            if (pruneRes.pruned) {
+              pendingPrune = null;
+              worktreePath = init.projectRoot;
+              reuseExistingWorktree = false;
+              metaResolved = false;
+            } else {
+              worktreePath = target.worktreePath;
+              currentBranch = target.branch;
+              reuseExistingWorktree = true;
+              metaResolved = true;
+            }
+          })
+        : Effect.void;
+
+    const runBlindChallenger = (stepSuffix: string, round: number, inspectPath: string) =>
+      Effect.gen(function* () {
+        const roadmapForChallenger = yield* step(
+          `read-roadmap-challenger-${stepSuffix}`,
+          { returns: Schema.String },
+          Effect.sync(() => readRoadmap(init.runDir))
+        );
+        const challengerBrief = buildBlindChallengerPrompt({
+          goal: activeGoal,
+          visionDigest,
+          peers,
+          consumers,
+          outOfScope,
+          roadmap: roadmapForChallenger,
+          cumulativeNetProdLoc,
+          maxNetProdLoc,
+          round,
+        });
+        const modelsToTry = [challengerModel, FALLBACK_CHALLENGER_MODEL, DEFAULT_XHIGH_MODEL];
+        let result: typeof ChallengerSchema.Type | null = null;
+        for (let mIdx = 0; mIdx < modelsToTry.length; mIdx += 1) {
+          const attempt = yield* agent.try(`challenger-${stepSuffix}-m${mIdx}`, {
+            project: init.projectRoot,
+            brief: challengerBrief,
+            model: modelsToTry[mIdx],
+            workspace: { type: 'existing_worktree', worktreePath: inspectPath },
+            runtimeMode: 'full-access',
+            title: `⚖️ pandora-challenger r${round}`,
+            returns: ChallengerSchema,
+            timeout: '30 minutes',
+          });
+          if (attempt.outcome === 'done') {
+            result = attempt.value;
+            break;
+          }
+        }
+        if (!result) {
+          return {
+            verdict: 'unavailable' as const,
+            summary:
+              'Blind challenger failed across all configured providers; refusing to declare unverified convergence.',
+            majorGaps: [] as Array<typeof ChallengerGapSchema.Type>,
+            remainingP2AndBlocked: [] as string[],
+          };
+        }
+        const normalizedVerdict =
+          result.verdict === 'converged' && result.majorGaps.length === 0
+            ? ('converged' as const)
+            : ('gaps_remain' as const);
+        const normalizedResult = {
+          ...result,
+          verdict: normalizedVerdict,
+        };
+        yield* step(
+          `save-challenger-${stepSuffix}`,
+          { returns: Schema.Void },
+          Effect.sync(() => {
+            writeFileSync(
+              resolve(init.runDir, `challenger-${stepSuffix}.json`),
+              `${JSON.stringify(normalizedResult, null, 2)}\n`
+            );
+            if (normalizedResult.verdict === 'gaps_remain') {
+              const gapBullets =
+                normalizedResult.majorGaps.length > 0
+                  ? normalizedResult.majorGaps.map(
+                      (g) =>
+                        `- [${g.severity} ${g.layer}] ${g.summary} (${g.evidence}) -> ${g.fixDirection}`
+                    )
+                  : [`- [r${round}] Gaps remain (unlisted): ${normalizedResult.summary}`];
+              appendRoadmapLines(
+                init.runDir,
+                `## Challenger Proven Gaps (r${round})`,
+                gapBullets
+              );
+            } else {
+              appendRoadmapLines(init.runDir, '## Convergence Verification', [
+                `- [r${round}] Converged: ${normalizedResult.summary}`,
+                ...(normalizedResult.remainingP2AndBlocked.length > 0
+                  ? [`- Remaining P2 / Blocked: ${normalizedResult.remainingP2AndBlocked.join('; ')}`]
+                  : []),
+              ]);
+            }
+          })
+        );
+        return normalizedResult;
+      });
+
+    const handleTasteBatchOnConverge = (
+      round: number,
+      suffix: string,
+      challengerSummary: string
+    ) =>
+      Effect.gen(function* () {
+        if (productTasteDenied) {
+          return { continueWithNote: null as string | null };
+        }
+        const unasked = pendingTasteItems.filter(
+          (item) => !askedTasteTitles.has(item.title.toLowerCase())
+        );
+        if (unasked.length === 0) {
+          return { continueWithNote: null as string | null };
+        }
+        for (const item of unasked) {
+          askedTasteTitles.add(item.title.toLowerCase());
+        }
+        const waitName = `taste-batch-r${round}-${suffix}`;
+        yield* step(
+          `notify-${waitName}`,
+          { returns: DoorNotifySchema },
+          Effect.tryPromise(async () => {
+            const settledTitle = `taste: ${init.slug}`;
+            const prompt = buildTasteBatchConciergePrompt({
+              slug: init.slug,
+              round,
+              items: unasked,
+              challengerSummary,
+              runId: run.id,
+              waitName,
+              settledTitle,
+            });
+            const res = await execAsync(
+              't3',
+              [
+                'thread',
+                'start',
+                '--title',
+                `🟠 ${settledTitle}`,
+                '--provider',
+                'BA',
+                '--model',
+                'gemini-4-hydrogen',
+                '--option',
+                'thought_level=low',
+                '--json',
+                init.projectRoot,
+                '-',
+              ],
+              { input: prompt }
+            );
+            if (res.exitCode !== 0) {
+              return {
+                threadId: null,
+                error: (res.stderr || res.stdout || `exit ${res.exitCode}`).slice(0, 400),
+              };
+            }
+            try {
+              const parsed = JSON.parse(res.stdout) as { threadId?: string; id?: string };
+              return { threadId: parsed.threadId ?? parsed.id ?? null, error: null };
+            } catch {
+              return { threadId: null, error: null };
+            }
+          })
+        );
+
+        const tasteAnswer = yield* ask(waitName, {
+          kind: 'taste-batch',
+          title: `Pandora converged on P0/P1 (${init.slug}): review ${unasked.length} optional taste bet(s)`,
+          choices: [
+            {
+              value: 'done',
+              description: 'Finish converged and drop remaining optional taste bets',
+            },
+            {
+              value: 'continue',
+              description: 'Approve specific taste bets to build in the next round',
+              requireReason: true,
+            },
+          ],
+          data: {
+            slug: init.slug,
+            items: unasked,
+            summary: challengerSummary,
+          },
+          timeout: '7 days',
+        });
+
+        if (
+          Option.isSome(tasteAnswer) &&
+          tasteAnswer.value.choice === 'continue' &&
+          tasteAnswer.value.reason?.trim()
+        ) {
+          const approvedNote = tasteAnswer.value.reason.trim();
+          activeContextNotes = activeContextNotes
+            ? `${activeContextNotes}\n\nOwner approved taste bets (r${round}): ${approvedNote}`
+            : `Owner approved taste bets (r${round}): ${approvedNote}`;
+          yield* step(
+            `record-${waitName}`,
+            { returns: Schema.Void },
+            Effect.sync(() => {
+              appendRoadmapLines(init.runDir, '## Owner Approved Taste Bets', [
+                `- [r${round}] ${approvedNote}`,
+              ]);
+            })
+          );
+          return { continueWithNote: approvedNote };
+        }
+        return { continueWithNote: null as string | null };
+      });
+
     const finalizeBuilderTitle = (reason: string) =>
-      isV3 && (workerThread || (isV5 && landedCuts.length > 0))
+      isV3 && (workerThread || (isV5 && landedCuts.length > 0) || (isV6 && Boolean(pendingPrune)))
         ? Effect.gen(function* () {
             yield* closeoutClipAndNotify(reason);
             if (workerThread) {
@@ -923,12 +1953,22 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
                 });
               }
             }
+            yield* prunePendingWorktree(`prune-pending-finalize`);
           })
         : Effect.void;
 
     let metaResolved = false;
 
     for (let round = startRound; round <= maxRounds; round += 1) {
+      const antiBloat = isV6
+        ? buildAntiBloatBanner({
+            cumulativeNetProdLoc,
+            maxNetProdLoc,
+            nearCeilingFiles: trackedCeilingFiles,
+          })
+        : { triggered: false, banner: '' };
+      const inspectWorktreePath =
+        isV6 && pendingPrune ? pendingPrune.worktreePath : worktreePath;
       const roundStart = isV2
         ? yield* step(
             `round-start-r${round}`,
@@ -945,16 +1985,44 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
         const check = yield* step(
           `goal-check-r${round}`,
           { returns: MeasureSchema },
-          Effect.tryPromise(() => runShell(payload.goalCheckCmd!, worktreePath))
+          Effect.tryPromise(() => runShell(payload.goalCheckCmd!, inspectWorktreePath))
         );
         if (check.exitCode === 0) {
-          yield* finalizeBuilderTitle('goal_achieved');
-          return { status: 'goal_achieved', rounds: round - 1, landedCuts };
+          if (isV6 && activeMode === 'converge') {
+            if (!reuseExistingWorktree) {
+              const challengerRes = yield* runBlindChallenger(
+                `goal-check-r${round}`,
+                round,
+                inspectWorktreePath
+              );
+              if (challengerRes.verdict === 'unavailable') {
+                yield* finalizeBuilderTitle('challenger_unavailable');
+                return { status: 'challenger_unavailable', rounds: round - 1, landedCuts };
+              }
+              if (challengerRes.verdict === 'converged') {
+                const tasteDecision = yield* handleTasteBatchOnConverge(
+                  round,
+                  'goal-check',
+                  challengerRes.summary
+                );
+                if (!tasteDecision.continueWithNote) {
+                  yield* finalizeBuilderTitle('goal_achieved');
+                  return { status: 'goal_achieved', rounds: round - 1, landedCuts };
+                }
+                approvedTasteForRound = tasteDecision.continueWithNote;
+              } else {
+                lastChallengerGaps = [...challengerRes.majorGaps];
+              }
+            }
+          } else {
+            yield* finalizeBuilderTitle('goal_achieved');
+            return { status: 'goal_achieved', rounds: round - 1, landedCuts };
+          }
         }
       }
 
       if ((isAttachWaitExec || isAttachWaitConfess) && !metaResolved) {
-        const meta = yield* resolveWorkerMeta('worker-meta');
+        const meta = yield* resolveWorkerMeta(isV6 ? `worker-meta-r${round}` : 'worker-meta');
         worktreePath = meta.worktreePath;
         if (!prevHeadSha) prevHeadSha = meta.headSha;
         metaResolved = true;
@@ -1029,18 +2097,41 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
               { returns: Schema.String },
               Effect.sync(() => readRoadmap(init.runDir))
             );
+            const scoutBrief =
+              isV6 && activeMode === 'converge'
+                ? buildConvergeScoutPrompt({
+                    goal: activeGoal,
+                    visionDigest,
+                    peers,
+                    consumers,
+                    outOfScope,
+                    measureSummary,
+                    roadmap: roadmapForScout,
+                    lastDiffStat,
+                    lastCommitMsg,
+                    researchHints: payload.researchHints ?? '',
+                    antiBloatBanner: antiBloat.banner,
+                    challengerGaps: lastChallengerGaps,
+                    round,
+                  })
+                : buildScoutPrompt({
+                    goal: isV6 ? activeGoal : payload.goal,
+                    measureSummary,
+                    roadmap: roadmapForScout,
+                    lastDiffStat,
+                    lastCommitMsg,
+                    researchHints: payload.researchHints ?? '',
+                    round,
+                    visionDigest: isV6 ? visionDigest : undefined,
+                    antiBloatBanner: isV6 ? antiBloat.banner : undefined,
+                  });
             const scoutAttempt = yield* agent.try(`scout-r${round}`, {
               project: init.projectRoot,
-              brief: buildScoutPrompt({
-                goal: payload.goal,
-                measureSummary,
-                roadmap: roadmapForScout,
-                lastDiffStat,
-                lastCommitMsg,
-                researchHints: payload.researchHints ?? '',
-                round,
-              }),
+              brief: scoutBrief,
               model: scoutModel,
+              ...(isV6
+                ? { workspace: { type: 'existing_worktree' as const, worktreePath: inspectWorktreePath } }
+                : {}),
               runtimeMode: 'full-access',
               title: `🔭 pandora-scout r${round}`,
               returns: ScoutSchema,
@@ -1064,7 +2155,58 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
                   );
                 })
               );
+
+              if (isV6 && activeMode === 'converge') {
+                for (const item of roundScout.askTasteItems ?? []) {
+                  const key = item.title.toLowerCase();
+                  if (
+                    !askedTasteTitles.has(key) &&
+                    !pendingTasteItems.some((existing) => existing.title.toLowerCase() === key)
+                  ) {
+                    pendingTasteItems.push(item);
+                  }
+                }
+                if (
+                  roundScout.readyForConvergenceCheck &&
+                  !antiBloat.triggered &&
+                  !approvedTasteForRound &&
+                  !reuseExistingWorktree
+                ) {
+                  const challengerRes = yield* runBlindChallenger(
+                    `pre-r${round}`,
+                    round,
+                    inspectWorktreePath
+                  );
+                  if (challengerRes.verdict === 'unavailable') {
+                    yield* finalizeBuilderTitle('challenger_unavailable');
+                    return { status: 'challenger_unavailable', rounds: round - 1, landedCuts };
+                  }
+                  if (challengerRes.verdict === 'converged') {
+                    const tasteDecision = yield* handleTasteBatchOnConverge(
+                      round,
+                      'pre',
+                      challengerRes.summary
+                    );
+                    if (!tasteDecision.continueWithNote) {
+                      yield* finalizeBuilderTitle('goal_met');
+                      return { status: 'goal_met', rounds: round - 1, landedCuts };
+                    }
+                    approvedTasteForRound = tasteDecision.continueWithNote;
+                    roundScout = {
+                      ...roundScout,
+                      readyForConvergenceCheck: false,
+                      confessionDirective: `Owner approved these optional bets to build next: ${tasteDecision.continueWithNote}. Propose the single cleanest surgical cut (~10-20 files max, no speculative core bloat).`,
+                    };
+                  } else {
+                    lastChallengerGaps = [...challengerRes.majorGaps];
+                  }
+                }
+              }
             }
+          }
+
+          if (isV6 && pendingPrune) {
+            yield* prunePendingWorktree(`prune-worktree-prev-r${round}`);
           }
 
           const roadmapForConfess =
@@ -1077,15 +2219,20 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
               : '';
 
           const confessPrompt = buildConfessionPrompt({
-            goal: payload.goal,
+            goal: isV6 ? activeGoal : payload.goal,
             measureSummary,
             round,
             priorHeadDiff: lastDiffStat,
-            contextNotes: init.contextNotes,
+            contextNotes: isV6 ? activeContextNotes : init.contextNotes,
             roadmap: roadmapForConfess,
             freshRound: isV5 && workerThread === undefined,
             scout: roundScout,
             v2: isV2,
+            mode: isV6 ? activeMode : undefined,
+            visionDigest: isV6 ? visionDigest : undefined,
+            antiBloatBanner: isV6 ? antiBloat.banner : undefined,
+            antiBloatTriggered: isV6 ? antiBloat.triggered : undefined,
+            challengerGaps: isV6 ? lastChallengerGaps : undefined,
           });
 
           if (isV5 && workerThread === undefined && !reuseExistingWorktree) {
@@ -1209,7 +2356,9 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
             workerReply = confess.value;
 
             if (!metaResolved) {
-              const meta = yield* resolveWorkerMeta('worker-meta');
+              const meta = yield* resolveWorkerMeta(
+                isV6 ? `worker-meta-r${round}` : 'worker-meta'
+              );
               worktreePath = meta.worktreePath;
               currentBranch = meta.branch;
               if (!prevHeadSha) prevHeadSha = meta.headSha;
@@ -1228,7 +2377,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
           const founder = yield* agent(`founder-r${round}-a${attempt}`, {
             project: init.projectRoot,
             brief: buildFounderPrompt({
-              goal: payload.goal,
+              goal: isV6 ? activeGoal : payload.goal,
               policyTable: init.policyTable,
               measureSummary,
               lastDiffStat,
@@ -1240,6 +2389,11 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
               round,
               attempt,
               landHint: payload.landHint ?? (isV5 ? V5_PRE_LAND_GATE : ''),
+              mode: isV6 ? activeMode : undefined,
+              visionDigest: isV6 ? visionDigest : undefined,
+              antiBloatBanner: isV6 ? antiBloat.banner : undefined,
+              antiBloatTriggered: isV6 ? antiBloat.triggered : undefined,
+              approvedTasteForRound: isV6 ? approvedTasteForRound : undefined,
             }),
             model: founderModel,
             workspace: { type: 'existing_worktree', worktreePath },
@@ -1265,13 +2419,17 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
             Effect.tryPromise(async () => {
               const verdictPath = resolve(init.runDir, `verdict-r${round}-a${attempt}.json`);
               writeFileSync(verdictPath, `${JSON.stringify(verdict, null, 2)}\n`);
-              const res = await execAsync('node', [
+              const enforceArgs = [
                 init.policyScript,
                 'enforce',
                 '--verdict-file',
                 verdictPath,
                 ...policyDoorArgs(payload),
-              ]);
+              ];
+              if (isV6 && approvedTasteForRound) {
+                enforceArgs.push('--approve-door', 'productTaste');
+              }
+              const res = await execAsync('node', enforceArgs);
               if (res.exitCode !== 0 && res.exitCode !== 2) {
                 throw new Error(
                   `policy.mjs enforce failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`
@@ -1300,12 +2458,129 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
                 'denied_door'
               );
             }
+            yield* prunePendingWorktree(`prune-denied-r${round}`);
             return yield* stop(
               `Denied door(s) crossed in r${round}: ${enforced.denyDoors.join(', ')}`
             );
           }
 
           if (enforced.action === 'goal_met') {
+            if (isV6 && activeMode === 'converge') {
+              if (approvedTasteForRound) {
+                if (attempt <= maxRejections) {
+                  const remindPush = yield* agent(`worker-r${round}-taste-remind-${attempt}`, {
+                    thread: workerThread!,
+                    brief: `Owner explicitly approved these optional bets for this round: ${approvedTasteForRound}\n\nDo not skip them. Propose ONE surgical cut (~10-20 files max) implementing the top approved bet.`,
+                    timeout: '4 hours',
+                  });
+                  workerReply = remindPush.value;
+                  continue;
+                }
+                zeroProgressRounds += 1;
+                if (zeroProgressRounds >= 2) {
+                  yield* finalizeBuilderTitle('diminishing_returns');
+                  return { status: 'diminishing_returns', rounds: round, landedCuts };
+                }
+                if (round === maxRounds && tasteRolloverBumps < 1) {
+                  maxRounds += 1;
+                  tasteRolloverBumps += 1;
+                }
+                if (workerThread) {
+                  yield* settleBuilderThread(
+                    `settle-taste-rollover-r${round}`,
+                    workerThread.threadId,
+                    `⚪ ${init.slug} r${round}`,
+                    'taste_rollover'
+                  );
+                  workerThread = undefined;
+                }
+                reuseExistingWorktree = worktreePath !== init.projectRoot;
+                metaResolved = true;
+                approvedVerdict = null;
+                break;
+              }
+              const challengerRes = yield* runBlindChallenger(
+                `founder-r${round}-a${attempt}`,
+                round,
+                worktreePath
+              );
+              if (challengerRes.verdict === 'unavailable') {
+                yield* finalizeBuilderTitle('challenger_unavailable');
+                return { status: 'challenger_unavailable', rounds: round - 1, landedCuts };
+              }
+              if (challengerRes.verdict === 'converged') {
+                const tasteDecision = yield* handleTasteBatchOnConverge(
+                  round,
+                  `founder-a${attempt}`,
+                  challengerRes.summary
+                );
+                if (!tasteDecision.continueWithNote) {
+                  yield* finalizeBuilderTitle('goal_met');
+                  return { status: 'goal_met', rounds: round - 1, landedCuts };
+                }
+                approvedTasteForRound = tasteDecision.continueWithNote;
+                if (attempt > maxRejections) {
+                  if (round === maxRounds && tasteRolloverBumps < 1) {
+                    maxRounds += 1;
+                    tasteRolloverBumps += 1;
+                  }
+                  if (workerThread) {
+                    yield* settleBuilderThread(
+                      `settle-taste-next-r${round}`,
+                      workerThread.threadId,
+                      `⚪ ${init.slug} r${round}`,
+                      'taste_approved_next_round'
+                    );
+                    workerThread = undefined;
+                  }
+                  reuseExistingWorktree = worktreePath !== init.projectRoot;
+                  metaResolved = true;
+                  approvedVerdict = null;
+                  break;
+                }
+                const tastePush = yield* agent(`worker-r${round}-taste-${attempt}`, {
+                  thread: workerThread!,
+                  brief: `Owner approved these optional bets to build next: ${tasteDecision.continueWithNote}\n\nDo NOT edit files yet. Give me your top surgical single-subsystem cut(s) (~10-20 files max, no speculative core bloat).`,
+                  timeout: '4 hours',
+                });
+                workerReply = tastePush.value;
+                continue;
+              }
+              lastChallengerGaps = [...challengerRes.majorGaps];
+              if (attempt > maxRejections) {
+                zeroProgressRounds += 1;
+                if (zeroProgressRounds >= 2) {
+                  yield* finalizeBuilderTitle('diminishing_returns');
+                  return { status: 'diminishing_returns', rounds: round, landedCuts };
+                }
+                if (isV5 && workerThread) {
+                  yield* settleBuilderThread(
+                    `settle-challenger-r${round}`,
+                    workerThread.threadId,
+                    `⚪ ${init.slug} r${round}`,
+                    'challenger_rollover'
+                  );
+                  workerThread = undefined;
+                }
+                reuseExistingWorktree = worktreePath !== init.projectRoot;
+                metaResolved = true;
+                approvedVerdict = null;
+                break;
+              }
+              const gapLines = challengerRes.majorGaps
+                .map(
+                  (g, i) =>
+                    `${i + 1}. [${g.severity} ${g.layer}] ${g.summary} (${g.evidence}) -> ${g.fixDirection}`
+                )
+                .join('\n');
+              const gapPush = yield* agent(`worker-r${round}-challenger-${attempt}`, {
+                thread: workerThread!,
+                brief: `Hold on, independent verification against live source and consumers found proven P0/P1 gaps still open:\n${gapLines}\n\nDo NOT edit files yet. Propose ONE surgical cut (~10-20 files max) fixing the highest-leverage gap cleanly from first principles.`,
+                timeout: '4 hours',
+              });
+              workerReply = gapPush.value;
+              continue;
+            }
             yield* finalizeBuilderTitle('goal_met');
             return { status: 'goal_met', rounds: round - 1, landedCuts };
           }
@@ -1400,6 +2675,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
                   'owner_stopped'
                 );
               }
+              yield* prunePendingWorktree(`prune-stopped-r${round}`);
               return yield* stop(
                 `Owner stopped at r${round} door: ${Option.isSome(answer) ? (answer.value.reason ?? 'stopped') : 'timed out'}`
               );
@@ -1438,6 +2714,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
                   'max_rejections'
                 );
               }
+              yield* prunePendingWorktree(`prune-rejected-r${round}`);
               return yield* stop(
                 `Worker failed to propose a bold non-workaround cut after ${maxRejections + 1} tries in r${round}.`
               );
@@ -1452,6 +2729,20 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
           }
 
           if (enforced.action === 'reset_worker') {
+            if (isV6 && workerThread) {
+              yield* settleBuilderThread(
+                `settle-reset-r${round}`,
+                workerThread.threadId,
+                `⚪ ${init.slug} r${round}`,
+                'worker_reset'
+              );
+              zeroProgressRounds += 1;
+              if (zeroProgressRounds >= 2) {
+                workerThread = undefined;
+                yield* finalizeBuilderTitle('diminishing_returns');
+                return { status: 'diminishing_returns', rounds: round, landedCuts };
+              }
+            }
             const reset = yield* agent(`worker-r${round}-reset`, {
               project: init.projectRoot,
               brief: verdict.founderMessage,
@@ -1472,8 +2763,13 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
 
         if (!approvedVerdict) continue;
 
+        const antiBloatExecGuard =
+          isV6 && antiBloat.triggered
+            ? `\n\nANTI-BLOAT PRE-LAND REQUIREMENT: Before landing, verify via \`git diff --numstat\` that your net production LOC delta (excluding tests/docs) is <= 0. Do not land an additive commit while the anti-bloat ratchet is active.`
+            : '';
+
         const execBrief = isV5
-          ? `${approvedVerdict.founderMessage}\n\n${V5_PRE_LAND_GATE}\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`
+          ? `${approvedVerdict.founderMessage}${antiBloatExecGuard}\n\n${V5_PRE_LAND_GATE}\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`
           : `${approvedVerdict.founderMessage}\n\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`;
 
         yield* agent(`worker-r${round}-exec`, {
@@ -1505,7 +2801,11 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
           return { headSha, commitMsg, diffStat, patchPath, landed };
         })
       );
+      const execHeadSha = diff.landed ? diff.headSha : '';
       const execCommitMsg = diff.commitMsg;
+      let repairHeadSha = '';
+      let repairAttempted = false;
+      let repairLanded = false;
 
       let roundAuditVerdict = 'clean';
 
@@ -1519,12 +2819,13 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
         const auditRes = yield* agent(`audit-r${round}`, {
           project: init.projectRoot,
           brief: buildReviewerPrompt({
-            goal: payload.goal,
+            goal: isV6 ? activeGoal : payload.goal,
             commitSha: diff.headSha,
             patchPath: diff.patchPath,
             policyTable: init.policyTable,
             roadmap: roadmapForAudit,
             isRecheck: false,
+            visionDigest: isV6 ? visionDigest : undefined,
           }),
           model: auditorModel,
           workspace: { type: 'existing_worktree', worktreePath },
@@ -1537,8 +2838,13 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
         roundAuditVerdict = auditRes.value.verdict;
 
         if (auditRes.value.verdict !== 'clean') {
+          repairAttempted = true;
+          const antiBloatRepairGuard =
+            isV6 && antiBloat.triggered
+              ? `\nKeep net production LOC <= 0 while fixing these issues.`
+              : '';
           const repairBrief = isV5
-            ? `${auditRes.value.repairMessage || auditRes.value.summary}\n\n${V5_PRE_LAND_GATE}\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`
+            ? `${auditRes.value.repairMessage || auditRes.value.summary}${antiBloatRepairGuard}\n\n${V5_PRE_LAND_GATE}\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`
             : `${auditRes.value.repairMessage || auditRes.value.summary}\n\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`;
           yield* agent(`worker-r${round}-repair`, {
             thread: workerThread!,
@@ -1573,6 +2879,8 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
           );
 
           if (repairDiff.landed) {
+            repairLanded = true;
+            repairHeadSha = repairDiff.headSha;
             diff = repairDiff;
             if (!isV2) {
               const recheck = yield* agent(`audit-r${round}-recheck`, {
@@ -1638,7 +2946,75 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
         measureSummary = measured.output;
       }
 
+      let roundLocDelta: typeof LocDeltaSchema.Type | null = null;
+
       if (diff.landed) {
+        if (isV6) {
+          roundLocDelta = yield* step(
+            `loc-delta-r${round}`,
+            { returns: LocDeltaSchema },
+            Effect.tryPromise(async () => {
+              const shas = [...new Set([execHeadSha, repairHeadSha].filter(Boolean))];
+              const chunks: string[] = [];
+              for (const sha of shas) {
+                const showRes = await execAsync(
+                  'git',
+                  ['show', '--numstat', '-z', '--format=', sha],
+                  { cwd: worktreePath }
+                );
+                if (showRes.exitCode === 0 && showRes.stdout) {
+                  chunks.push(showRes.stdout);
+                }
+              }
+              const numstatPath = resolve(init.runDir, `round-${round}.numstat`);
+              writeFileSync(numstatPath, chunks.join('\0'));
+              const res = await execAsync('node', [
+                init.policyScript,
+                'loc-delta',
+                '--numstat-file',
+                numstatPath,
+                '--cwd',
+                worktreePath,
+              ]);
+              if (res.exitCode !== 0) {
+                throw new Error(
+                  `policy.mjs loc-delta failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+                );
+              }
+              return JSON.parse(res.stdout) as typeof LocDeltaSchema.Type;
+            })
+          );
+          cumulativeNetProdLoc += roundLocDelta.net;
+          const byPath = new Map(trackedCeilingFiles.map((f) => [f.path, f]));
+          for (const d of roundLocDelta.fileDeltas ?? []) {
+            if (!d.exists || d.lines < 900 || d.net < 0) {
+              byPath.delete(d.path);
+            } else if (d.net > 0 && d.lines >= 900) {
+              byPath.set(d.path, { path: d.path, lines: d.lines });
+            }
+          }
+          for (const f of roundLocDelta.filesNearCeiling) {
+            byPath.set(f.path, f);
+          }
+          trackedCeilingFiles = [...byPath.values()];
+          approvedTasteForRound = null;
+          if (lastChallengerGaps.length <= 1) {
+            lastChallengerGaps = [];
+          }
+          zeroProgressRounds = 0;
+          yield* step(
+            `save-loc-r${round}`,
+            { returns: Schema.Void },
+            Effect.sync(() => {
+              const rSign = roundLocDelta!.net >= 0 ? '+' : '';
+              const cSign = cumulativeNetProdLoc >= 0 ? '+' : '';
+              appendRoadmapLines(init.runDir, '## Cumulative Net Prod LOC', [
+                `- [r${round}] ${rSign}${roundLocDelta!.net} prod LOC (+${roundLocDelta!.added}/-${roundLocDelta!.deleted} across ${roundLocDelta!.prodFiles} files) | Total: ${cSign}${cumulativeNetProdLoc} / +${maxNetProdLoc}`,
+              ]);
+            })
+          );
+        }
+
         const card = yield* step(
           `cut-inbox-r${round}`,
           { returns: Schema.String },
@@ -1679,7 +3055,16 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
               writeFileSync(scoreLogPath, `${measureSummary}\n`);
               logArgs.push('--score-file', scoreLogPath);
             } else if (!scoreCmd) {
-              logArgs.push('--impact', 'n/a (no scoreCmd)');
+              if (isV6 && roundLocDelta) {
+                const rSign = roundLocDelta.net >= 0 ? '+' : '';
+                const cSign = cumulativeNetProdLoc >= 0 ? '+' : '';
+                logArgs.push(
+                  '--impact',
+                  `${activeMode} (net prod LOC ${rSign}${roundLocDelta.net}, total ${cSign}${cumulativeNetProdLoc}/+${maxNetProdLoc})`
+                );
+              } else {
+                logArgs.push('--impact', 'n/a (no scoreCmd)');
+              }
             }
             const res = await execAsync('node', logArgs);
             if (res.exitCode !== 0) {
@@ -1715,6 +3100,12 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
         }
         prevHeadSha = diff.headSha;
         lastCommitMsg = diff.commitMsg;
+      } else if (isV6 && activeMode === 'converge') {
+        zeroProgressRounds += 1;
+        if (zeroProgressRounds >= 2) {
+          yield* finalizeBuilderTitle('diminishing_returns');
+          return { status: 'diminishing_returns', rounds: round, landedCuts };
+        }
       }
 
       if (isV5 && round < maxRounds && workerThread) {
@@ -1727,44 +3118,60 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5) {
           `⚪ ${init.slug} r${round}`,
           `r${round} rollover`
         );
-        const pruneRes = yield* step(
-          `prune-worktree-r${round}`,
-          { returns: Schema.Struct({ pruned: Schema.Boolean }) },
-          Effect.tryPromise(async () => {
-            if (!diff.landed || !finishedWorktree || finishedWorktree === init.projectRoot) {
-              return { pruned: false };
-            }
-            const safeToPrune =
-              init.baseRef.includes('/') &&
-              (await checkLanded({
-                cwd: finishedWorktree,
-                prevSha: '',
-                headSha: diff.headSha,
-                baseRef: init.baseRef,
-                requireRemoteLanding: true,
-              }));
-            if (!safeToPrune) {
-              return { pruned: false };
-            }
-            await execAsync('git', ['worktree', 'remove', '--force', finishedWorktree], {
-              cwd: init.projectRoot,
-            });
-            if (finishedBranch && finishedBranch !== 'main' && finishedBranch !== 'next') {
-              await execAsync('git', ['branch', '-D', finishedBranch], {
+        if (isV6) {
+          const allRoundWorkLanded = diff.landed && (!repairAttempted || repairLanded);
+          if (allRoundWorkLanded && finishedWorktree && finishedWorktree !== init.projectRoot) {
+            pendingPrune = {
+              worktreePath: finishedWorktree,
+              branch: finishedBranch,
+              headSha: diff.headSha,
+            };
+            reuseExistingWorktree = false;
+          } else {
+            reuseExistingWorktree = finishedWorktree !== init.projectRoot;
+            metaResolved = true;
+          }
+          workerThread = undefined;
+        } else {
+          const pruneRes = yield* step(
+            `prune-worktree-r${round}`,
+            { returns: Schema.Struct({ pruned: Schema.Boolean }) },
+            Effect.tryPromise(async () => {
+              if (!diff.landed || !finishedWorktree || finishedWorktree === init.projectRoot) {
+                return { pruned: false };
+              }
+              const safeToPrune =
+                init.baseRef.includes('/') &&
+                (await checkLanded({
+                  cwd: finishedWorktree,
+                  prevSha: '',
+                  headSha: diff.headSha,
+                  baseRef: init.baseRef,
+                  requireRemoteLanding: true,
+                }));
+              if (!safeToPrune) {
+                return { pruned: false };
+              }
+              await execAsync('git', ['worktree', 'remove', '--force', finishedWorktree], {
                 cwd: init.projectRoot,
               });
-            }
-            return { pruned: true };
-          })
-        );
-        if (pruneRes.pruned) {
-          worktreePath = init.projectRoot;
-          reuseExistingWorktree = false;
-          metaResolved = false;
-        } else {
-          reuseExistingWorktree = true;
+              if (finishedBranch && finishedBranch !== 'main' && finishedBranch !== 'next') {
+                await execAsync('git', ['branch', '-D', finishedBranch], {
+                  cwd: init.projectRoot,
+                });
+              }
+              return { pruned: true };
+            })
+          );
+          if (pruneRes.pruned) {
+            worktreePath = init.projectRoot;
+            reuseExistingWorktree = false;
+            metaResolved = false;
+          } else {
+            reuseExistingWorktree = true;
+          }
+          workerThread = undefined;
         }
-        workerThread = undefined;
       }
     }
 
@@ -1813,7 +3220,7 @@ workflow(
   makePandoraBody(4)
 );
 
-export default workflow(
+workflow(
   'pandora',
   {
     version: 5,
@@ -1821,4 +3228,18 @@ export default workflow(
     asks: { 'one-way-door': 'Pandora one-way door' },
   },
   makePandoraBody(5)
+);
+
+export default workflow(
+  'pandora',
+  {
+    version: 6,
+    payload: PayloadSchema,
+    asks: {
+      'one-way-door': 'Pandora one-way door',
+      'launch-proposal': 'Pandora launch proposal',
+      'taste-batch': 'Pandora batched taste & scope calls',
+    },
+  },
+  makePandoraBody(6)
 );

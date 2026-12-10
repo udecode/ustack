@@ -8,7 +8,13 @@ import { fileURLToPath } from 'node:url';
 
 import {
   applyDoorGateToVerdict,
+  checkAntiBloatGate,
+  computeProdLocDelta,
   enforceDoorPolicy,
+  extractVisionDigest,
+  formatLaunchProposal,
+  inferPandoraMode,
+  isProductionCodePath,
   isTerminalThreadStatus,
   resolveDoorPolicy,
   summarizeScoreImpact,
@@ -93,6 +99,50 @@ describe('pandora policy and T3 workflow', () => {
       reasoning: 'test',
     });
     assert.equal(gatedDeny.verdict.action, 'reject_dig_deeper');
+    assert.deepEqual(gatedDeny.blockedByDeny, ['externalReleaseOrBilling']);
+
+    const gatedEscalatedDeny = applyDoorGateToVerdict(preLaunch, {
+      action: 'escalate_human',
+      chosenCutTitle: 'Publish npm release',
+      crossedDoors: ['externalReleaseOrBilling'],
+      founderMessage: 'Publish',
+      reasoning: 'test',
+    });
+    assert.equal(gatedEscalatedDeny.verdict.action, 'reject_dig_deeper');
+    assert.deepEqual(gatedEscalatedDeny.blockedByDeny, ['externalReleaseOrBilling']);
+
+    const gatedRevertDeny = applyDoorGateToVerdict(preLaunch, {
+      action: 'revert_and_rethink',
+      chosenCutTitle: 'Revert billing',
+      crossedDoors: ['externalReleaseOrBilling'],
+      founderMessage: 'Revert',
+      reasoning: 'test',
+    });
+    assert.equal(gatedRevertDeny.verdict.action, 'reject_dig_deeper');
+    assert.deepEqual(gatedRevertDeny.blockedByDeny, ['externalReleaseOrBilling']);
+
+    // A Founder that already rejected a denied cut must not abort the run.
+    const alreadyRejectedDeny = applyDoorGateToVerdict(preLaunch, {
+      action: 'reject_dig_deeper',
+      chosenCutTitle: null,
+      crossedDoors: ['externalReleaseOrBilling'],
+      founderMessage: 'Drop billing cut',
+      reasoning: 'test',
+    });
+    assert.equal(alreadyRejectedDeny.verdict.action, 'reject_dig_deeper');
+    assert.deepEqual(alreadyRejectedDeny.blockedByDeny, []);
+
+    // One-shot --approve-door lifts `ask` but never overrides explicit `deny`.
+    const yoloWithApprove = resolveDoorPolicy({
+      approvedOnce: ['productTaste'],
+      preset: 'yolo-internal',
+    });
+    assert.equal(yoloWithApprove.productTaste, 'deny');
+    const preLaunchWithApprove = resolveDoorPolicy({
+      approvedOnce: ['productTaste'],
+      preset: 'pre-launch',
+    });
+    assert.equal(preLaunchWithApprove.productTaste, 'allow');
 
     const dir = mkdtempSync(join(tmpdir(), 'pandora-cli-'));
     const verdictFile = join(dir, 'verdict.json');
@@ -226,6 +276,38 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /version:\s*2/);
     assert.match(wfSource, /version:\s*3/);
     assert.match(wfSource, /version:\s*4/);
+    assert.match(wfSource, /version:\s*5/);
+    assert.match(wfSource, /version:\s*6/);
+    assert.match(wfSource, /'launch-proposal':\s*'Pandora launch proposal'/);
+    assert.match(wfSource, /'taste-batch':\s*'Pandora batched taste & scope calls'/);
+    assert.match(wfSource, /notify-launch-proposal/);
+    assert.match(wfSource, /format-launch-proposal/);
+    assert.match(wfSource, /buildConvergeScoutPrompt/);
+    assert.match(wfSource, /buildBlindChallengerPrompt/);
+    assert.match(wfSource, /runBlindChallenger/);
+    assert.match(wfSource, /handleTasteBatchOnConverge/);
+    assert.match(wfSource, /ANTI-BLOAT RATCHET ACTIVE/);
+    assert.match(wfSource, /'infer-mode'/);
+    assert.match(wfSource, /'loc-delta'/);
+    assert.match(wfSource, /'vision-digest'/);
+    assert.match(wfSource, /'format-proposal'/);
+    assert.match(wfSource, /diminishing_returns/);
+    assert.match(wfSource, /DEFAULT_CHALLENGER_MODEL/);
+    assert.match(wfSource, /FALLBACK_CHALLENGER_MODEL/);
+    assert.match(wfSource, /challenger_unavailable/);
+    assert.match(wfSource, /truncateHead\(args\.visionDigest/);
+    assert.doesNotMatch(wfSource, /truncateTail\(args\.visionDigest/);
+    assert.match(wfSource, /attachPhase "\$\{attachPhase\}" requires builderThreadId/);
+    assert.match(wfSource, /'status', '--porcelain'/);
+    assert.match(wfSource, /'worktree', 'remove', target\.worktreePath/);
+    assert.match(wfSource, /'branch', '-d', target\.branch/);
+    assert.match(wfSource, /'show', '--numstat', '-z', '--format=', sha/);
+    assert.match(wfSource, /'--approve-door', 'productTaste'/);
+    assert.match(wfSource, /\(\?:\$\{key\}\)/);
+    assert.match(wfSource, /productTasteDenied/);
+    assert.match(wfSource, /tasteRolloverBumps < 1/);
+    assert.match(wfSource, /isV6 \? `worker-meta-r\$\{round\}` : 'worker-meta'/);
+    assert.match(wfSource, /ANTI-BLOAT PRE-LAND REQUIREMENT/);
     assert.match(wfSource, /scoutModel = payload\.scoutModel \?\? DEFAULT_XHIGH_MODEL/);
     assert.match(wfSource, /scout-r\$\{round\}/);
     assert.match(wfSource, /3-slot Exploration Portfolio/);
@@ -235,6 +317,7 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /notify-door-r/);
     assert.match(wfSource, /🟠 \$\{settledTitle\}/);
     assert.match(wfSource, /Owner refinement \(must follow\)/);
+    assert.match(wfSource, /closeout-clip-and-notify/);
     assert.match(wfSource, /finalize-title/);
     assert.match(wfSource, /checkLanded/);
     assert.match(wfSource, /merge-base', '--is-ancestor'/);
@@ -255,5 +338,272 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /'--score-file'/);
     assert.match(wfSource, /const execCommitMsg = diff\.commitMsg/);
     assert.match(wfSource, /~10-20 files max/);
+  });
+
+  it('auto-picks metric vs converge mode from goal, peers, consumers, and scoreCmd', () => {
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Reach #1 React editor latency across 88 lanes',
+        scoreCmd: 'node measure.mjs',
+      }).mode,
+      'metric'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Become the #1 React editor',
+        peers: ['prosemirror', 'lexical'],
+        scoreCmd: 'node measure.mjs',
+      }).mode,
+      'metric'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Make Plate the fastest React editor, beating Lexical and Tiptap',
+        peers: ['lexical', 'tiptap'],
+        scoreCmd: 'node measure.mjs',
+      }).mode,
+      'metric'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Beat Lexical and Tiptap typing speed',
+        scoreCmd: 'node measure.mjs',
+      }).mode,
+      'metric'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Improve performance by 50%',
+        peers: ['lexical'],
+        scoreCmd: 'node measure.mjs',
+      }).mode,
+      'metric'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Best-in-class global history matching Notion across Plite, Space, and Paper',
+      }).mode,
+      'converge'
+    );
+    assert.equal(
+      inferPandoraMode({
+        consumers: ['private-apps/space', 'private-apps/paper'],
+        goal: 'Match Notion history parity, track latency as a secondary metric',
+        peers: ['Notion', 'Google Docs'],
+        scoreCmd: 'node measure-glue.mjs',
+      }).mode,
+      'converge'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Notion parity across Space and Paper without growing bundle size',
+        peers: ['Notion'],
+        scoreCmd: 'node measure-glue.mjs',
+      }).mode,
+      'converge'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'GoodNotes parity on ink reflow under 16ms',
+        peers: ['GoodNotes'],
+        scoreCmd: 'node measure-ink.mjs',
+      }).mode,
+      'converge'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Achieve Notion parity for tables and keep typing latency under 16ms',
+        peers: ['Notion'],
+        scoreCmd: 'node measure-tables.mjs',
+      }).mode,
+      'converge'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Redesign the undo history memory model to match Google Docs',
+        peers: ['Google Docs'],
+        scoreCmd: 'node measure-history.mjs',
+      }).mode,
+      'converge'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Cover all Notion global history flows without glue',
+        scoreCmd: 'node measure-glue.mjs',
+      }).mode,
+      'converge'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Best-in-class global history',
+        mode: 'metric',
+      }).mode,
+      'metric'
+    );
+    assert.equal(
+      inferPandoraMode({
+        goal: 'Cut bundle gzip size by 50%',
+        mode: 'converge',
+        scoreCmd: 'node bundle.mjs',
+      }).mode,
+      'converge'
+    );
+  });
+
+  it('tracks production LOC deltas, filters tests/docs, handles -z renames, and triggers anti-bloat gate only on grown files', () => {
+    assert.equal(isProductionCodePath('packages/plitejs/src/history/index.ts'), true);
+    assert.equal(isProductionCodePath('apps/www/src/app/(app)/docs/page.tsx'), true);
+    assert.equal(isProductionCodePath('packages/plitejs/src/history/index.spec.ts'), false);
+    assert.equal(isProductionCodePath('packages/plitejs/test/history.ts'), false);
+    assert.equal(isProductionCodePath('content/docs/history.mdx'), false);
+    assert.equal(isProductionCodePath('docs/vision/plite.md'), false);
+    assert.equal(isProductionCodePath('apps/www/surface-budget-baseline.json'), false);
+    assert.equal(isProductionCodePath('apps/www/src/registry/changelog/2026-12-08.json'), false);
+    assert.equal(isProductionCodePath('bun.lock'), false);
+    assert.equal(isProductionCodePath('package.json'), false);
+
+    const dir = mkdtempSync(join(tmpdir(), 'pandora-loc-'));
+    try {
+      const grownBig = join(dir, 'packages-a.ts');
+      writeFileSync(grownBig, `${'const x = 1;\n'.repeat(920)}`);
+      const shrunkBig = join(dir, 'packages-shrunk.ts');
+      writeFileSync(shrunkBig, `${'const s = 1;\n'.repeat(920)}`);
+      const exact899 = join(dir, 'packages-899.ts');
+      writeFileSync(exact899, `${'const e = 1;\n'.repeat(899)}`);
+      const smallFile = join(dir, 'packages-b.ts');
+      writeFileSync(smallFile, 'export const y = 2;\n');
+
+      const zNumstat = [
+        '120\t20\tpackages-a.ts',
+        '10\t40\tpackages-shrunk.ts',
+        '5\t0\tpackages-899.ts',
+        '10\t40\tpackages-b.ts',
+        '500\t0\tpackages-a.spec.ts',
+        '300\t10\tdocs/guide.md',
+        '-\t-\tassets/logo.png',
+        '25\t5\t\0docs/old.md\0packages-b.ts',
+      ].join('\0');
+
+      const delta = computeProdLocDelta(zNumstat, { ceiling: 900, cwd: dir });
+      assert.equal(delta.added, 120 + 10 + 5 + 10 + 25);
+      assert.equal(delta.deleted, 20 + 40 + 0 + 40);
+      assert.equal(delta.net, 70);
+      assert.equal(delta.prodFiles, 4);
+      // Only packages-a.ts grew and sits >= 900 lines; shrunkBig shrank (-30), exact899 has 899 lines!
+      assert.deepEqual(delta.filesNearCeiling, [{ lines: 920, path: 'packages-a.ts' }]);
+
+      assert.equal(
+        checkAntiBloatGate({ cumulativeNetProdLoc: 1400, maxNetProdLoc: 1500 }).triggered,
+        false
+      );
+      assert.equal(
+        checkAntiBloatGate({ cumulativeNetProdLoc: 1600, maxNetProdLoc: 1500 }).triggered,
+        true
+      );
+      assert.equal(
+        checkAntiBloatGate({
+          cumulativeNetProdLoc: 100,
+          filesNearCeiling: [
+            { lines: 950, path: 'a.ts' },
+            { lines: 960, path: 'b.ts' },
+            { lines: 990, path: 'c.ts' },
+          ],
+          maxNetProdLoc: 1500,
+        }).triggered,
+        true
+      );
+
+      writeFileSync(
+        join(dir, 'VISION.md'),
+        `# Vision\n\n${'Redesign from first principles. '.repeat(200)}\n`
+      );
+      const vision = extractVisionDigest(dir);
+      assert.match(vision.source ?? '', /VISION\.md$/);
+      assert.ok(vision.digest.length <= 2000, `digest too long: ${vision.digest.length}`);
+      assert.match(vision.digest, /Redesign from first principles, then KISS/);
+      assert.match(vision.digest, /Zero speculative core\/substrate bloat/);
+      assert.throws(
+        () => extractVisionDigest(dir, 'MISSING_VISION.md'),
+        /Explicit visionFile not found/
+      );
+
+      const proposal = formatLaunchProposal({
+        consumers: ['private-apps/space', 'private-apps/paper'],
+        goal: 'Best-in-class global history without speculative plitejs bloat',
+        maxNetProdLoc: 1500,
+        maxRounds: 4,
+        modeReason: 'peers/consumers configured',
+        outOfScope: ['Reload persistence'],
+        peers: ['Notion', 'Google Docs'],
+        policyTable: '- publicApiBreak: allow\n- productTaste: ask',
+        preset: 'pre-launch',
+        resolvedMode: 'converge',
+        slug: 'global-history',
+        visionSource: join(dir, 'VISION.md'),
+      });
+      assert.match(proposal, /\*\*Pandora v6 Launch Proposal\*\*/);
+      assert.match(proposal, /Auto-picked mode:\*\* `converge`/);
+      assert.match(proposal, /Peers:\*\* Notion, Google Docs/);
+      assert.match(proposal, /Consumers:\*\* private-apps\/space, private-apps\/paper/);
+      assert.match(proposal, /Out of scope \/ blocked/);
+      assert.match(proposal, /Blind Challenger/);
+
+      // Exercise v6 CLI subcommands end-to-end, including explicit --mode auto overriding input file.
+      const modeInput = join(dir, 'mode.json');
+      writeFileSync(
+        modeInput,
+        JSON.stringify({
+          consumers: ['Space'],
+          goal: 'Cover all Notion history flows',
+          mode: 'metric',
+          peers: ['Notion'],
+        })
+      );
+      const inferRes = spawnSync(
+        'node',
+        [POLICY_SCRIPT, 'infer-mode', '--mode', 'auto', '--input-file', modeInput],
+        { encoding: 'utf-8' }
+      );
+      assert.equal(inferRes.status, 0);
+      assert.equal(JSON.parse(inferRes.stdout).mode, 'converge');
+
+      const numstatFile = join(dir, 'diff.numstat');
+      writeFileSync(numstatFile, zNumstat);
+      const locRes = spawnSync(
+        'node',
+        [POLICY_SCRIPT, 'loc-delta', '--numstat-file', numstatFile, '--cwd', dir],
+        { encoding: 'utf-8' }
+      );
+      assert.equal(locRes.status, 0);
+      assert.equal(JSON.parse(locRes.stdout).net, 70);
+
+      const visionRes = spawnSync(
+        'node',
+        [POLICY_SCRIPT, 'vision-digest', '--project', dir],
+        { encoding: 'utf-8' }
+      );
+      assert.equal(visionRes.status, 0);
+      assert.match(JSON.parse(visionRes.stdout).digest, /VISION\.md/);
+
+      const proposalInput = join(dir, 'proposal.json');
+      writeFileSync(
+        proposalInput,
+        JSON.stringify({
+          goal: 'Best global history',
+          modeReason: 'no scoreCmd',
+          resolvedMode: 'converge',
+          slug: 'global-history',
+        })
+      );
+      const propRes = spawnSync(
+        'node',
+        [POLICY_SCRIPT, 'format-proposal', '--input-file', proposalInput],
+        { encoding: 'utf-8' }
+      );
+      assert.equal(propRes.status, 0);
+      assert.match(JSON.parse(propRes.stdout).proposal, /Pandora v6 Launch Proposal/);
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
   });
 });

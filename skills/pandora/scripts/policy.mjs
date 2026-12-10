@@ -45,6 +45,408 @@ async function waitForThreads(threadIds, { intervalSec = 15, timeoutSec = 10800 
   }
 }
 
+export const DEFAULT_MAX_NET_PROD_LOC = Object.freeze({
+  converge: 1500,
+  metric: 800,
+});
+
+export const DEFAULT_MAX_ROUNDS = Object.freeze({
+  converge: 4,
+  metric: 6,
+});
+
+const PARITY_INTENT_RE =
+  /\b(parity|cover\s+all|handle\s+all|all\s+cases|adopt|adoption|end-to-end|best\s+architecture|best-in-class|converge|redesign|global\s+history|feature\s+completeness|match(?:ing)?\s+(?:or\s+beat(?:ing)?\s+)?(?:notion|google\s+docs|apple\s+pages|goodnotes|notability|figma|linear|obsidian|airtable)|gaps?)\b/i;
+
+const PEER_PRODUCT_RE =
+  /\b(notion|google\s+docs|apple\s+pages|goodnotes|notability|figma|obsidian|airtable)\b/i;
+
+const METRIC_GOAL_RE =
+  /(?:^|\s)#1\s+react\b|\b(benchmark|perf|performance|fastest|speed|speedup|faster(?:\s+than)?|latency|throughput|fps|gzip|bundle\s+size|preload\s+size|work[- ]?count|scoreboard|render\s+time|memory\s+(?:usage|footprint|leak|budget|ceiling)|heap|p95|p99|\d+\s*(?:ms|kb|mb|kib|mib)\b|\d+\s*%\s*(?:faster|smaller|reduction|improvement|cut)|improve\s+performance\s+by\s+\d+\s*%)\b/i;
+
+const SECONDARY_METRIC_GUARD_RE =
+  /\b(without\s+(?:growing|regressing|increasing)\s+(?:bundle|latency|size|memory)|secondary\s+metric|track\s+latency\s+as\s+a?\s*secondary|(?:keep|stay)\s+[\w\s-]{0,30}(?:latency|frame\s*time|bundle|size)\s+under\s+\d+\s*(?:ms|kb|mb)|under\s+\d+\s*ms)\b/gi;
+
+const NON_PROD_PATH_RE = [
+  /\.(test|spec)\.[cm]?[jt]sx?$/i,
+  /(^|\/)(__tests__|__snapshots__|fixtures)(\/|$)/i,
+  /^(?:packages\/[^/]+\/)?tests?\//i,
+  /\.(md|mdx|snap)$/i,
+  /^(?:docs|content|\.changeset)\//i,
+  /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lock|package\.json)$/i,
+  /-baseline\.json$/i,
+  /^apps\/www\/src\/registry\/changelog\/.*\.json$/i,
+];
+
+function normalizeList(items) {
+  if (!items) return [];
+  const arr = Array.isArray(items) ? items : [items];
+  return arr
+    .flatMap((item) => String(item).split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function inferPandoraMode({
+  mode = 'auto',
+  goal = '',
+  scoreCmd = '',
+  measureCmd = '',
+  peers = [],
+  consumers = [],
+} = {}) {
+  const normalizedMode = String(mode || 'auto').trim().toLowerCase();
+  if (normalizedMode === 'metric' || normalizedMode === 'converge') {
+    return { mode: normalizedMode, reason: 'explicit mode' };
+  }
+  if (normalizedMode !== 'auto') {
+    throw new Error(
+      `Unknown Pandora mode "${mode}". Expected one of: auto, metric, converge`
+    );
+  }
+
+  const hasScore = Boolean(String(scoreCmd || measureCmd || '').trim());
+  const peerList = normalizeList(peers);
+  const consumerList = normalizeList(consumers);
+  const text = String(goal || '');
+  const cleanedForMetric = text.replace(SECONDARY_METRIC_GUARD_RE, ' ');
+  const hasMetricSignal = METRIC_GOAL_RE.test(cleanedForMetric);
+  const hasParityIntent =
+    PARITY_INTENT_RE.test(text) || PEER_PRODUCT_RE.test(text);
+
+  if (!hasScore) {
+    return {
+      mode: 'converge',
+      reason: 'no scoreCmd configured; using peer/consumer convergence loop',
+    };
+  }
+  if (
+    (peerList.length > 0 || consumerList.length > 0) &&
+    hasParityIntent &&
+    !hasMetricSignal
+  ) {
+    return {
+      mode: 'converge',
+      reason:
+        'peers/consumers and parity goal configured; keeping scoreCmd as secondary signal',
+    };
+  }
+  if (hasParityIntent && !hasMetricSignal) {
+    return {
+      mode: 'converge',
+      reason:
+        'goal targets peer parity, architecture, or adoption; keeping scoreCmd as secondary signal',
+    };
+  }
+  if (hasMetricSignal) {
+    return {
+      mode: 'metric',
+      reason: 'scoreCmd and numeric performance/bundle target detected',
+    };
+  }
+  if (peerList.length > 0 || consumerList.length > 0) {
+    return {
+      mode: 'converge',
+      reason:
+        'peers/consumers configured without a numeric perf/bundle target; keeping scoreCmd as secondary signal',
+    };
+  }
+  return {
+    mode: 'metric',
+    reason: 'scoreCmd configured for numeric target optimization',
+  };
+}
+
+export function isProductionCodePath(filePath) {
+  const normalized = String(filePath || '')
+    .replace(/\\/g, '/')
+    .replace(/^"|"$/g, '')
+    .trim();
+  if (!normalized) return false;
+  return !NON_PROD_PATH_RE.some((re) => re.test(normalized));
+}
+
+function countFileLines(filePath) {
+  const raw = readFileSync(filePath, 'utf-8');
+  if (!raw) return 0;
+  const trimmedTrailingNewline = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+  return trimmedTrailingNewline ? trimmedTrailingNewline.split('\n').length : 0;
+}
+
+function parseNumstatEntries(numstatText) {
+  const text = String(numstatText || '');
+  const entries = [];
+
+  if (text.includes('\0')) {
+    const tokens = text.split('\0');
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (!token) continue;
+      // Skip commit header newlines that may precede entries in `git show --numstat -z --format=`.
+      const cleaned = token.replace(/^\n+/, '');
+      if (!cleaned) continue;
+      const parts = cleaned.split('\t');
+      if (parts.length < 3) continue;
+      const [rawAdd, rawDel, pathPart] = parts;
+      if (pathPart === '') {
+        // Rename/copy entry in -z format: "<add>\t<del>\t\0<oldPath>\0<newPath>\0".
+        const oldPath = tokens[i + 1] ?? '';
+        const newPath = tokens[i + 2] ?? '';
+        i += 2;
+        entries.push({ newPath, oldPath, rawAdd, rawDel });
+      } else {
+        entries.push({ newPath: pathPart, oldPath: pathPart, rawAdd, rawDel });
+      }
+    }
+    return entries;
+  }
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split('\t');
+    if (parts.length < 3) continue;
+    const [rawAdd, rawDel, ...rest] = parts;
+    const rawPath = rest.join('\t').trim();
+    if (rawPath.includes(' => ')) {
+      const braceMatch = rawPath.match(/^(.*)\{([^{}]*) => ([^{}]*)\}(.*)$/);
+      if (braceMatch) {
+        const oldPath = `${braceMatch[1]}${braceMatch[2]}${braceMatch[4]}`.replace(
+          /\/+/g,
+          '/'
+        );
+        const newPath = `${braceMatch[1]}${braceMatch[3]}${braceMatch[4]}`.replace(
+          /\/+/g,
+          '/'
+        );
+        entries.push({ newPath, oldPath, rawAdd, rawDel });
+      } else {
+        const [oldPath, newPath] = rawPath.split(' => ').map((s) => s.trim());
+        entries.push({ newPath, oldPath, rawAdd, rawDel });
+      }
+    } else {
+      entries.push({ newPath: rawPath, oldPath: rawPath, rawAdd, rawDel });
+    }
+  }
+  return entries;
+}
+
+export function computeProdLocDelta(
+  numstatText,
+  { cwd = null, ceiling = 900 } = {}
+) {
+  let added = 0;
+  let deleted = 0;
+  const perFile = new Map();
+
+  const recordFile = (path, add, del) => {
+    const prev = perFile.get(path) ?? { added: 0, deleted: 0 };
+    prev.added += add;
+    prev.deleted += del;
+    perFile.set(path, prev);
+  };
+
+  for (const entry of parseNumstatEntries(numstatText)) {
+    if (entry.rawAdd === '-' || entry.rawDel === '-') continue;
+    const addNum = Number.parseInt(entry.rawAdd, 10);
+    const delNum = Number.parseInt(entry.rawDel, 10);
+    if (!Number.isFinite(addNum) || !Number.isFinite(delNum)) continue;
+
+    const oldProd = isProductionCodePath(entry.oldPath);
+    const newProd = isProductionCodePath(entry.newPath);
+
+    if (entry.oldPath === entry.newPath) {
+      if (!newProd) continue;
+      added += addNum;
+      deleted += delNum;
+      recordFile(entry.newPath, addNum, delNum);
+    } else if (oldProd && newProd) {
+      added += addNum;
+      deleted += delNum;
+      recordFile(entry.oldPath, 0, delNum);
+      recordFile(entry.newPath, addNum, 0);
+    } else if (!oldProd && newProd) {
+      // Moved from non-prod into prod: count full new file size if available, else addNum.
+      let importedLines = addNum;
+      if (cwd) {
+        const absNew = resolve(cwd, entry.newPath);
+        if (existsSync(absNew)) {
+          try {
+            importedLines = Math.max(addNum, countFileLines(absNew));
+          } catch {
+            // Keep addNum fallback.
+          }
+        }
+      }
+      added += importedLines;
+      recordFile(entry.newPath, importedLines, 0);
+    } else if (oldProd && !newProd) {
+      // Moved out of prod into non-prod: treat as deletion from prod.
+      deleted += Math.max(delNum, addNum);
+      recordFile(entry.oldPath, 0, Math.max(delNum, addNum));
+    }
+  }
+
+  const touchedProdPaths = [...perFile.keys()].sort();
+  const fileDeltas = [];
+  const filesNearCeiling = [];
+
+  for (const rel of touchedProdPaths) {
+    const stats = perFile.get(rel);
+    const net = stats.added - stats.deleted;
+    let lines = 0;
+    let exists = false;
+    if (cwd) {
+      const abs = resolve(cwd, rel);
+      if (existsSync(abs)) {
+        try {
+          lines = countFileLines(abs);
+          exists = true;
+        } catch {
+          exists = false;
+        }
+      }
+    }
+    fileDeltas.push({
+      added: stats.added,
+      deleted: stats.deleted,
+      exists,
+      lines,
+      net,
+      path: rel,
+    });
+    if (exists && lines >= ceiling && net > 0) {
+      filesNearCeiling.push({ lines, path: rel });
+    }
+  }
+
+  return {
+    added,
+    deleted,
+    fileDeltas,
+    filesNearCeiling,
+    net: added - deleted,
+    prodFiles: touchedProdPaths.length,
+    touchedProdPaths,
+  };
+}
+
+export function checkAntiBloatGate({
+  cumulativeNetProdLoc = 0,
+  maxNetProdLoc = DEFAULT_MAX_NET_PROD_LOC.converge,
+  filesNearCeiling = [],
+} = {}) {
+  const reasons = [];
+  if (cumulativeNetProdLoc > maxNetProdLoc) {
+    reasons.push(
+      `cumulative net prod LOC +${cumulativeNetProdLoc} exceeds budget +${maxNetProdLoc}`
+    );
+  }
+  if (filesNearCeiling.length >= 3) {
+    const names = filesNearCeiling
+      .slice(0, 5)
+      .map((f) => `${f.path} (${f.lines}L)`)
+      .join(', ');
+    reasons.push(
+      `${filesNearCeiling.length} grown prod files crowd the file-size ceiling (${names})`
+    );
+  }
+  return {
+    reason: reasons.join('; '),
+    triggered: reasons.length > 0,
+  };
+}
+
+export const CORE_VISION_LAWS = [
+  '- Redesign from first principles, then KISS: test a 10x/50%+ cut or unified primitive before bolting on glue or edge-case guards.',
+  '- Hard cuts over compatibility: never stack aliases, shims, or parallel fallback engines; migrate callers and delete the old path.',
+  '- Zero speculative core/substrate bloat (e.g. plitejs): never add low-level core APIs or hooks unless consumers prove the gap cannot live cleanly in framework/app wiring; equally, fix genuine repeated substrate bugs in the substrate instead of hiding them in app glue.',
+  '- No launch-deadline freeze: never defer a foundational architecture cut out of schedule or rewrite fear.',
+  '- Verify on the real surface: prove UI/editing behavior in the real browser and consumer apps, never from model-only claims.',
+].join('\n');
+
+export function extractVisionDigest(projectRoot, explicitVisionFile = null) {
+  const buildDigest = (filePath) => {
+    const raw = readFileSync(filePath, 'utf-8').trim();
+    const header = `${CORE_VISION_LAWS}\n\nRepo Vision (${filePath}):\n`;
+    const trailer = `\n[...see full ${filePath}...]`;
+    const budget = Math.max(400, 1950 - header.length - trailer.length);
+    const excerpt =
+      raw.length <= budget ? raw : `${raw.slice(0, budget).trimEnd()}${trailer}`;
+    return {
+      digest: `${header}${excerpt}`,
+      source: filePath,
+    };
+  };
+
+  if (explicitVisionFile) {
+    const explicitPath = resolve(projectRoot, explicitVisionFile);
+    if (!existsSync(explicitPath)) {
+      throw new Error(`Explicit visionFile not found: ${explicitPath}`);
+    }
+    return buildDigest(explicitPath);
+  }
+
+  const candidate = resolve(projectRoot, 'VISION.md');
+  if (!existsSync(candidate)) {
+    return {
+      digest: CORE_VISION_LAWS,
+      source: null,
+    };
+  }
+  return buildDigest(candidate);
+}
+
+export function formatLaunchProposal({
+  slug,
+  goal,
+  resolvedMode,
+  modeReason,
+  preset = 'pre-launch',
+  policyTable = '',
+  peers = [],
+  consumers = [],
+  scoreCmd = '',
+  outOfScope = [],
+  maxRounds = DEFAULT_MAX_ROUNDS[resolvedMode] ?? 4,
+  maxNetProdLoc = DEFAULT_MAX_NET_PROD_LOC[resolvedMode] ?? 1500,
+  visionSource = null,
+}) {
+  const peerList = normalizeList(peers);
+  const consumerList = normalizeList(consumers);
+  const outList = normalizeList(outOfScope);
+  const lines = [
+    `**Pandora v6 Launch Proposal** (\`${slug}\`)`,
+    '',
+    `- **Auto-picked mode:** \`${resolvedMode}\` (${modeReason})`,
+    `- **Vision-aligned goal:** ${goal}`,
+    `- **Vision guardrails:** ${visionSource ? `\`${visionSource}\` + ` : ''}first-principles redesign (KISS, hard cuts over glue), zero speculative substrate/core bloat, net prod LOC budget \`+${maxNetProdLoc}\` (exceeding forces a subtraction round).`,
+  ];
+  if (resolvedMode === 'converge') {
+    lines.push(
+      `- **Peers:** ${peerList.length > 0 ? peerList.join(', ') : '(Scout discovers top live + OSS peers in r1)'}`,
+      `- **Consumers:** ${consumerList.length > 0 ? consumerList.join(', ') : '(Scout audits downstream apps/packages)'}`,
+      `- **Stop gate:** Independent cross-model Blind Challenger finds 0 proven P0/P1 gaps (or 2 zero-progress rounds / max ${maxRounds} rounds).`
+    );
+    if (scoreCmd) {
+      lines.push(`- **Secondary metric check:** \`${scoreCmd}\``);
+    }
+  } else {
+    lines.push(
+      `- **Scoreboard:** \`${scoreCmd || '(none)'}\``,
+      `- **Stop gate:** Scoreboard meets target or max ${maxRounds} rounds.`
+    );
+  }
+  if (outList.length > 0) {
+    lines.push(`- **Out of scope / blocked (do not loop):** ${outList.join('; ')}`);
+  }
+  lines.push(
+    `- **Doors (\`${preset}\`):**`,
+    policyTable || '- (default preset)'
+  );
+  return lines.join('\n');
+}
+
 export const DOOR_NAMES = Object.freeze([
   'publicApiBreak',
   'dropFeature',
@@ -135,7 +537,22 @@ export function resolveDoorPolicy({
   applyList(allow, 'allow');
   applyList(ask, 'ask');
   applyList(deny, 'deny');
-  applyList(approvedOnce, 'allow');
+  // One-shot approvals can only lift an `ask` door, never override an explicit `deny`.
+  for (const rawItem of approvedOnce) {
+    for (const door of String(rawItem)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      if (!DOOR_NAMES.includes(door)) {
+        throw new Error(
+          `Unknown door "${door}". Valid doors: ${DOOR_NAMES.join(', ')}`
+        );
+      }
+      if (doors[door] === 'ask') {
+        doors[door] = 'allow';
+      }
+    }
+  }
 
   // Autonomous loops never authorize external releases, billing/Stripe flips,
   // or production deploys regardless of flags.
@@ -175,7 +592,7 @@ export function enforceDoorPolicy(doors, crossedDoors = []) {
  * Coordinator threads.
  */
 export function applyDoorGateToVerdict(doors, verdict) {
-  if (!verdict || verdict.action !== 'execute') {
+  if (!verdict) {
     return {
       allowed: true,
       blockedByDeny: [],
@@ -185,7 +602,12 @@ export function applyDoorGateToVerdict(doors, verdict) {
   }
 
   const check = enforceDoorPolicy(doors, verdict.crossedDoors ?? []);
-  if (check.blockedByDeny.length > 0) {
+  if (
+    check.blockedByDeny.length > 0 &&
+    (verdict.action === 'execute' ||
+      verdict.action === 'escalate_human' ||
+      verdict.action === 'revert_and_rethink')
+  ) {
     return {
       ...check,
       verdict: {
@@ -193,6 +615,16 @@ export function applyDoorGateToVerdict(doors, verdict) {
         action: 'reject_dig_deeper',
         founderMessage: `Drop that cut, it crosses something off-limits (${check.blockedByDeny.join(', ')}). Give me the single boldest architectural deletion we can do inside our current boundaries.`,
       },
+    };
+  }
+
+  if (verdict.action !== 'execute') {
+    return {
+      allowed: true,
+      blockedByDeny: [],
+      needsHumanAsk:
+        verdict.action === 'escalate_human' ? check.needsHumanAsk : [],
+      verdict,
     };
   }
 
@@ -331,24 +763,36 @@ async function runCli(argv) {
     approvedOnce: [],
     ask: [],
     auditVerdict: 'clean',
+    ceiling: 900,
     commitSha: '',
+    consumers: [],
+    cwd: null,
     deny: [],
     doorsList: [],
     globalInbox: null,
+    goal: '',
     impact: '',
     inbox: null,
+    inputFile: null,
     interval: 15,
     level: null,
+    mode: 'auto',
+    modeSpecified: false,
+    numstatFile: null,
+    peers: [],
     policyFile: null,
     preset: 'pre-launch',
+    project: null,
     round: '1',
     runName: '',
+    scoreCmd: '',
     scoreFile: null,
     summary: '',
     threads: [],
     timeout: 10800,
     title: '',
     verdictFile: null,
+    visionFile: null,
   };
 
   for (let i = 1; i < argv.length; i += 1) {
@@ -381,7 +825,68 @@ async function runCli(argv) {
     else if (arg === '--threads') opts.threads.push(next());
     else if (arg === '--interval') opts.interval = Number(next());
     else if (arg === '--timeout') opts.timeout = Number(next());
+    else if (arg === '--mode') {
+      opts.mode = next();
+      opts.modeSpecified = true;
+    }
+    else if (arg === '--goal') opts.goal = next();
+    else if (arg === '--score-cmd') opts.scoreCmd = next();
+    else if (arg === '--peers') opts.peers.push(next());
+    else if (arg === '--consumers') opts.consumers.push(next());
+    else if (arg === '--input-file') opts.inputFile = next();
+    else if (arg === '--numstat-file') opts.numstatFile = next();
+    else if (arg === '--cwd') opts.cwd = next();
+    else if (arg === '--ceiling') opts.ceiling = Number(next());
+    else if (arg === '--project') opts.project = next();
+    else if (arg === '--vision-file') opts.visionFile = next();
     else throw new Error(`Unknown option: ${arg}`);
+  }
+
+  if (sub === 'infer-mode') {
+    const fileInput = opts.inputFile
+      ? JSON.parse(readFileSync(opts.inputFile, 'utf-8'))
+      : {};
+    const res = inferPandoraMode({
+      consumers:
+        opts.consumers.length > 0 ? opts.consumers : fileInput.consumers,
+      goal: opts.goal || fileInput.goal,
+      measureCmd: fileInput.measureCmd,
+      mode: opts.modeSpecified ? opts.mode : (fileInput.mode ?? opts.mode),
+      peers: opts.peers.length > 0 ? opts.peers : fileInput.peers,
+      scoreCmd: opts.scoreCmd || fileInput.scoreCmd,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (sub === 'loc-delta') {
+    const rawNumstat = opts.numstatFile
+      ? readFileSync(opts.numstatFile, 'utf-8')
+      : readFileSync(0, 'utf-8');
+    const res = computeProdLocDelta(rawNumstat, {
+      ceiling: opts.ceiling,
+      cwd: opts.cwd,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (sub === 'vision-digest') {
+    if (!opts.project) {
+      throw new Error('vision-digest requires --project <dir>');
+    }
+    const res = extractVisionDigest(opts.project, opts.visionFile);
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (sub === 'format-proposal') {
+    if (!opts.inputFile) {
+      throw new Error('format-proposal requires --input-file <json>');
+    }
+    const data = JSON.parse(readFileSync(opts.inputFile, 'utf-8'));
+    console.log(JSON.stringify({ proposal: formatLaunchProposal(data) }, null, 2));
+    return;
   }
 
   if (sub === 'wait-thread') {
@@ -449,7 +954,7 @@ async function runCli(argv) {
   }
 
   throw new Error(
-    'Usage: node policy.mjs <resolve|enforce|log-cut|wait-thread> [options]'
+    'Usage: node policy.mjs <resolve|enforce|log-cut|wait-thread|infer-mode|loc-delta|vision-digest|format-proposal> [options]'
   );
 }
 
