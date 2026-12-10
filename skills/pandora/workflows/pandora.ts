@@ -156,6 +156,11 @@ const RoundSummarySchema = Schema.Struct({
   elapsedMinutes: Schema.Number,
 });
 
+const DoorNotifySchema = Schema.Struct({
+  threadId: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+
 const DEFAULT_WORKER_MODEL = {
   instanceId: 'BA',
   model: 'gemini-4-neon',
@@ -188,13 +193,16 @@ function truncateTail(text: string, maxChars = 10000): string {
 function execAsync(
   command: string,
   args: ReadonlyArray<string>,
-  options: { cwd?: string } = {}
+  options: { cwd?: string; input?: string } = {}
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(command, [...args], {
       cwd: options.cwd,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [options.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
+    if (options.input !== undefined && child.stdin) {
+      child.stdin.end(options.input);
+    }
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
@@ -483,8 +491,44 @@ CODE CORRECTNESS REVIEW PROTOCOL:
 Submit strict JSON matching the output schema.`;
 }
 
-function makePandoraBody(version: 1 | 2) {
+function buildDoorConciergePrompt(args: {
+  slug: string;
+  round: number;
+  cutTitle: string;
+  askDoors: ReadonlyArray<string>;
+  summary: string;
+  runId: string;
+  waitName: string;
+  settledTitle: string;
+}): string {
+  return `You are a thin Pandora decision relay thread for the owner.
+
+TURN 1 (RIGHT NOW, DO NOT CALL ANY TOOLS):
+Reply with ONLY the concise decision card below (plain, scannable, no filler), then end your turn and wait for the owner's reply:
+
+**Pandora r${args.round} needs your call** (\`${args.slug}\` | doors: \`${args.askDoors.join(', ') || 'owner review'}\`)
+**Cut:** ${args.cutTitle}
+
+${args.summary}
+
+Reply \`go\` (or a tweak like \`only on X, go\`), \`skip <why>\`, or \`stop\`.
+
+---
+
+TURN 2 (ONLY AFTER THE OWNER REPLIES):
+1. Map the owner's reply to JSON:
+   - Approval (with optional refinement/tweak): \`{"choice":"approve","reason":"<owner tweak if any, or omit>"}\`
+   - Rejection / pivot: \`{"choice":"dig_deeper","reason":"<owner's pushback>"}\`
+   - Stop run: \`{"choice":"stop","reason":"<owner's reason or 'owner stopped'>"}\`
+2. Run this exact shell command (properly JSON-quoted):
+   \`t3 workflow signal '<JSON>' --run ${args.runId} --wait ${args.waitName}\`
+3. Rename this thread to \`${args.settledTitle}\` (dropping the orange circle) via \`t3_thread_update\` (\`action: "rename"\`), then settle it via \`t3_thread_organize\` (\`settled: true\`).
+4. Reply with one short line confirming the choice sent to Pandora.`;
+}
+
+function makePandoraBody(version: 1 | 2 | 3) {
   const isV2 = version >= 2;
+  const isV3 = version >= 3;
   return Effect.fn(function* (payload: typeof PayloadSchema.Type, run: { readonly id: string }) {
     const slug = payload.slug ?? slugify(payload.goal);
     yield* title(`🔥 Pandora: ${slug}`);
@@ -882,7 +926,60 @@ function makePandoraBody(version: 1 | 2) {
           }
 
           if (enforced.action === 'escalate_human') {
-            const answer = yield* ask(`door-r${round}-a${attempt}`, {
+            const waitName = `door-r${round}-a${attempt}`;
+            const cutLabel = (verdict.chosenCutTitle ?? init.slug).slice(0, 48);
+            if (isV3) {
+              yield* step(
+                `notify-door-r${round}-a${attempt}`,
+                { returns: DoorNotifySchema },
+                Effect.tryPromise(async () => {
+                  const settledTitle = `${init.slug}: ${cutLabel}`;
+                  const prompt = buildDoorConciergePrompt({
+                    slug: init.slug,
+                    round,
+                    cutTitle: verdict.chosenCutTitle ?? init.slug,
+                    askDoors: enforced.askDoors,
+                    summary: verdict.humanDecisionSummary ?? verdict.founderMessage,
+                    runId: run.id,
+                    waitName,
+                    settledTitle,
+                  });
+                  const res = await execAsync(
+                    't3',
+                    [
+                      'thread',
+                      'start',
+                      '--title',
+                      `🟠 ${settledTitle}`,
+                      '--provider',
+                      'BA',
+                      '--model',
+                      'gemini-4-hydrogen',
+                      '--option',
+                      'thought_level=low',
+                      '--json',
+                      init.projectRoot,
+                      '-',
+                    ],
+                    { input: prompt }
+                  );
+                  if (res.exitCode !== 0) {
+                    return {
+                      threadId: null,
+                      error: (res.stderr || res.stdout || `exit ${res.exitCode}`).slice(0, 400),
+                    };
+                  }
+                  try {
+                    const parsed = JSON.parse(res.stdout) as { threadId?: string; id?: string };
+                    return { threadId: parsed.threadId ?? parsed.id ?? null, error: null };
+                  } catch {
+                    return { threadId: null, error: null };
+                  }
+                })
+              );
+            }
+
+            const answer = yield* ask(waitName, {
               kind: 'one-way-door',
               title: `Pandora r${round}: ${verdict.chosenCutTitle ?? init.slug} (${enforced.askDoors.join(', ') || 'owner review'})`,
               choices: [
@@ -916,7 +1013,14 @@ function makePandoraBody(version: 1 | 2) {
             }
 
             if (answer.value.choice === 'approve') {
-              approvedVerdict = { ...verdict, action: 'execute' };
+              const ownerNote = answer.value.reason?.trim();
+              approvedVerdict = {
+                ...verdict,
+                action: 'execute',
+                founderMessage: ownerNote
+                  ? `${verdict.founderMessage}\n\nOwner refinement (must follow): ${ownerNote}`
+                  : verdict.founderMessage,
+              };
               break;
             }
 
@@ -1210,7 +1314,7 @@ workflow(
   makePandoraBody(1)
 );
 
-export default workflow(
+workflow(
   'pandora',
   {
     version: 2,
@@ -1218,4 +1322,14 @@ export default workflow(
     asks: { 'one-way-door': 'Pandora one-way door' },
   },
   makePandoraBody(2)
+);
+
+export default workflow(
+  'pandora',
+  {
+    version: 3,
+    payload: PayloadSchema,
+    asks: { 'one-way-door': 'Pandora one-way door' },
+  },
+  makePandoraBody(3)
 );

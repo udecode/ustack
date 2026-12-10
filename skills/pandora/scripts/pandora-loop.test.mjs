@@ -416,6 +416,10 @@ describe('pandora v2 policy, prompts, and schemas', () => {
     assert.doesNotMatch(wfSource, /\b(execFileSync|spawnSync|execSync)\b/);
     assert.match(wfSource, /version:\s*1/);
     assert.match(wfSource, /version:\s*2/);
+    assert.match(wfSource, /version:\s*3/);
+    assert.match(wfSource, /notify-door-r/);
+    assert.match(wfSource, /🟠 \$\{settledTitle\}/);
+    assert.match(wfSource, /Owner refinement \(must follow\)/);
     assert.match(wfSource, /within\(\s*'pandora-score',\s*\{\s*limit:\s*1\s*\}/);
     assert.match(wfSource, /builderThreadId/);
     assert.match(wfSource, /scoreCmd/);

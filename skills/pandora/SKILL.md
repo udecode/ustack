@@ -13,7 +13,7 @@ metadata:
 
 ## Modes
 
-- **Visible Builder + T3 Workflow (default, 0 coordinator tokens):** Sync `workflows/pandora.ts` to `~/.t3/workflows/pandora.ts`, launch ONE visible Builder (`t3_thread_launch`, `title:'🔥 <slug>'`, worktree, `runtimeMode:'full-access'`, `BA/gemini-4-neon @high`, idle), then run `t3 workflow start pandora --key <slug> --input '{"goal":"...","project":"<repo>","builderThreadId":"<id>"}'`. Founder/Reviewer live under **Cmd+K > Open workflows**; `ask` doors pause under **Workflows > Needs you**; 3-line `[1/5..5/5]` cards log to `docs/plans/artifacts/pandora-inbox.md`.
+- **Visible Builder + T3 Workflow (default, 0 coordinator tokens):** Sync `workflows/pandora.ts` to `~/.t3/workflows/pandora.ts`, launch ONE visible Builder (`t3_thread_launch`, `title:'🔥 <slug>'`, worktree, `runtimeMode:'full-access'`, `BA/gemini-4-neon @high`, idle), then run `t3 workflow start pandora --key <slug> --input '{"goal":"...","project":"<repo>","builderThreadId":"<id>"}'`. Founder/Reviewer live under **Cmd+K > Open workflows**; `ask` doors open a visible `🟠 <slug>: <cut>` sidebar thread (Hydrogen `@low`, auto-signals workflow + settles on your reply, with **Workflows > Needs you** as fallback); 3-line `[1/5..5/5]` cards log to `docs/plans/artifacts/pandora-inbox.md`.
 - **CLI fallback:** `node <skill>/scripts/pandora-loop.mjs --help`.
 
 ## Doors (`scripts/policy.mjs`, code-enforced)
