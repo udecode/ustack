@@ -226,6 +226,7 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /version:\s*2/);
     assert.match(wfSource, /version:\s*3/);
     assert.match(wfSource, /version:\s*4/);
+    assert.match(wfSource, /scoutModel = payload\.scoutModel \?\? DEFAULT_XHIGH_MODEL/);
     assert.match(wfSource, /scout-r\$\{round\}/);
     assert.match(wfSource, /External Priors Mined/);
     assert.match(wfSource, /PLATEAU PARADIGM-SHIFT RULE/);

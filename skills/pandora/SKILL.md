@@ -9,7 +9,7 @@ metadata:
 
 # Pandora
 
-**Scout -> Builder -> Founder -> Reviewer -> Score.** Reserve for unresolved multi-round bets, not known 1-shot fixes. Each round, **Scout** (`neon @high`, read-only) mines 2-3 new external repos (category leaders, code editors, cross-domain optimized apps/engines; tracked in `roadmap.md`) for smoking guns, plateaus, and mechanisms to fuse. Visible **Builder** (`neon @high`, worktree, plain 2am text), fresh **Founder** (`neon @xhigh`, forces paradigm shifts on plateaus), **Reviewer** (`neon @xhigh` + `sol @xhigh` & `fable @high`, 1 repair max on crashes/corruption/security/hacks), optional **Score** (`scoreCmd`).
+**Scout -> Builder -> Founder -> Reviewer -> Score.** Reserve for unresolved multi-round bets, not known 1-shot fixes. Each round, **Scout** (`neon @xhigh`, read-only) mines 2-3 new external repos (category leaders, code editors, cross-domain optimized apps/engines; tracked in `roadmap.md`) for smoking guns, plateaus, and mechanisms to fuse. Visible **Builder** (`neon @high`, worktree, plain 2am text), fresh **Founder** (`neon @xhigh`, forces paradigm shifts on plateaus), **Reviewer** (`neon @xhigh` + `sol @xhigh` & `fable @high`, 1 repair max on crashes/corruption/security/hacks), optional **Score** (`scoreCmd`).
 
 ## Run
 

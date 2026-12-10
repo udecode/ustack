@@ -752,7 +752,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4) {
     const attachedBuilderThreadId = payload.builderThreadId ?? payload.workerThreadId;
     const workerModel = payload.builderModel ?? payload.workerModel ?? DEFAULT_WORKER_MODEL;
     const founderModel = payload.founderModel ?? DEFAULT_XHIGH_MODEL;
-    const scoutModel = payload.scoutModel ?? DEFAULT_WORKER_MODEL;
+    const scoutModel = payload.scoutModel ?? DEFAULT_XHIGH_MODEL;
     const auditorModel = payload.reviewerModel ?? payload.auditorModel ?? DEFAULT_XHIGH_MODEL;
     const startRound = payload.startRound ?? 1;
     const maxRounds = payload.maxRounds ?? 6;
