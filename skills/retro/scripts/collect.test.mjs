@@ -1190,33 +1190,60 @@ test('cleanUserText strips T3 quote prefixes and assistant_citations before corr
     assert.equal(classifyPrompt(pandoraTurn), 'automated', `expected automated for: ${pandoraTurn}`);
   }
 
-  // Every turn inside a transcript whose first prompt starts with Pandora's Box loop is automated,
-  // even if the first turn predates sinceMs and a later synthetic turn lacks standard prefixes.
+  // Pandora automated turns (kickoff + Founder/Reviewer) stay filtered per-message,
+  // while genuine human steering typed later in the same Pandora thread is preserved.
   const pandoraJsonl = [
     JSON.stringify({
       content: "<USER_REQUEST>\nWe are running a Pandora's Box loop for core perf.\n</USER_REQUEST>",
-      created_at: '2026-12-01T00:00:00Z',
+      created_at: '2026-12-09T11:00:00Z',
       source: 'USER_EXPLICIT',
       step_index: 1,
+      type: 'USER_INPUT',
+    }),
+    JSON.stringify({
+      content: '<USER_REQUEST>\nYou are the Synthetic Founder gate for round 2.\n</USER_REQUEST>',
+      created_at: '2026-12-09T11:30:00Z',
+      source: 'USER_EXPLICIT',
+      step_index: 2,
       type: 'USER_INPUT',
     }),
     JSON.stringify({
       content: '<USER_REQUEST>\nThat wrapper is still broken, rip it out completely.\n</USER_REQUEST>',
       created_at: '2026-12-09T12:00:00Z',
       source: 'USER_EXPLICIT',
-      step_index: 2,
+      step_index: 3,
       type: 'USER_INPUT',
     }),
   ].join('\n');
   const sinceMs = Date.parse('2026-12-05T00:00:00Z');
-  assert.deepEqual(extractPromptsFromJsonl(pandoraJsonl, { runtime: 'antigravity', sinceMs }), []);
+  const humanOnly = extractPromptsFromJsonl(pandoraJsonl, { runtime: 'antigravity', sinceMs });
+  assert.equal(humanOnly.length, 1);
+  assert.equal(humanOnly[0].kind, 'correction');
+  assert.equal(humanOnly[0].text, 'That wrapper is still broken, rip it out completely.');
   const withAuto = extractPromptsFromJsonl(pandoraJsonl, {
     includeAutomated: true,
     runtime: 'antigravity',
     sinceMs,
   });
-  assert.equal(withAuto.length, 1);
+  assert.equal(withAuto.length, 3);
   assert.equal(withAuto[0].kind, 'automated');
+  assert.equal(withAuto[1].kind, 'automated');
+  assert.equal(withAuto[2].kind, 'correction');
+
+  // A flake (passing rerun) clears a prior bundle red so convergence is not falsely blocked.
+  const flakeCleared = deriveActiveLocalCiReds({}, [
+    { at: '2026-12-09T10:00:00Z', kind: 'red', step: 'consumer-bundle-budget', tip: 'aaaa1111' },
+    { at: '2026-12-09T10:05:00Z', kind: 'flake', step: 'consumer-bundle-budget', tip: 'aaaa1111' },
+  ]);
+  assert.deepEqual(flakeCleared, []);
+  const overridesAfterFlake = computeConvergenceOverrides(
+    {
+      codeHealth: { deliveryBytes: { staleReason: 'sha-behind', status: 'baseline' }, status: 'ok' },
+      queue: { localCi: { greenAgeHours: 1, greenBehindCommits: 0, red: flakeCleared.map((r) => r.step) } },
+    },
+    []
+  );
+  assert.deepEqual(overridesAfterFlake, []);
 
   // Streaming usage extraction works without loading full file into prompt scan and handles chunk boundaries.
   const base = mkdtempSync(path.join(tmpdir(), 'retro-stream-usage-'));

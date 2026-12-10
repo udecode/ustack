@@ -31,7 +31,6 @@ const CMD_TIMEOUT_MS = 20_000;
 
 const AUTO_PROMPT_RE =
   /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|research|review|design|test|general) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |You are the (?:independent read-only Reviewer|Synthetic Founder gate|Round \d+ Audit Lead)\b|You are a thin Pandora decision relay\b|We are running a Pandora'?s Box loop\b|Here are the latest numbers after the last commit\b|(?:Pull|Take|Go with|Run|Do)\s+Cut\b|Go with\s+#\d+\b|Fix\s+(?:these|the|three|four|five|six)\b|Before (?:moving (?:to|on)|this closes)\b|(?:Good|Solid) architectural direction\b|Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Note:\s+Stop on this thread\b|Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
-const PANDORA_TRANSCRIPT_START_RE = /^We are running a Pandora'?s Box loop\b/iu;
 const TRIVIAL_REPLY_RE =
   /^(?:go|ok|y|yes|no|n|sure|continue|proceed|done|thanks|thx|ok go|go all|yes go|looks good|lgtm|(?:ok\s+)?[/$]?retro(?:\s+\S+)?)[.!?]*$/iu;
 const CORRECTION_RE =
@@ -290,11 +289,6 @@ export function extractPromptsFromJsonl(
   }
 
   const fullByStep = runtime === 'antigravity' ? loadFullUserContents(sourceFile, truncatedSteps) : new Map();
-  const isPandoraTranscript =
-    firstUserCandidate !== null &&
-    PANDORA_TRANSCRIPT_START_RE.test(
-      cleanUserText(fullByStep.get(firstUserCandidate.stepIndex) ?? firstUserCandidate.raw)
-    );
   const out = [];
   for (const candidate of candidates) {
     const raw = fullByStep.get(candidate.stepIndex) ?? candidate.raw;
@@ -302,7 +296,7 @@ export function extractPromptsFromJsonl(
     if (assistantPrefixes && cleaned.length >= 50 && assistantPrefixes.has(cleaned.slice(0, 60))) {
       continue;
     }
-    const kind = !cleaned ? 'empty' : isPandoraTranscript ? 'automated' : classifyPrompt(cleaned);
+    const kind = !cleaned ? 'empty' : classifyPrompt(cleaned);
     if (kind === 'empty') continue;
     if (kind === 'automated' && !includeAutomated) continue;
     out.push({
@@ -1271,9 +1265,9 @@ export function deriveActiveLocalCiReds(state, events, isAncestor = () => false)
       for (const step of [...active.keys()]) {
         if (!isDeployStep(step) && !isPerfStep(step)) active.delete(step);
       }
-    } else if (event.kind === 'passed') {
+    } else if (event.kind === 'passed' || event.kind === 'flake') {
       if (event.step) active.delete(event.step);
-    } else if (event.kind === 'red' || event.kind === 'flake') {
+    } else if (event.kind === 'red') {
       if (event.step) active.set(event.step, event);
     }
   }
