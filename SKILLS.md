@@ -22,7 +22,7 @@
 
 | Skill | Purpose |
 | --- | --- |
-| [pandora](skills/pandora/SKILL.md) | Run Pandora's Box via T3 Workflows (Scout -> Builder -> Founder -> Reviewer -> Score) with dynamic cross-domain external research, Neon @xhigh Founder/Reviewer, Cut Inbox, and door presets. Use for /pandora, 'open pandora's box', or looping bold cuts. |
+| [pandora](skills/pandora/SKILL.md) | Run Pandora's Box v6 via T3 Workflows (auto-picked metric or converge mode, Vision-aligned proposal gate, Scout -> Builder -> Founder -> Reviewer -> Blind Challenger) for looping bold cuts until the goal converges. |
 | [passwords](skills/passwords/SKILL.md) | Set up unattended 1Password access on a Mac or sign in to websites and apps without repeated human approvals. Use for new-device setup, passwords, authenticator codes, email or SMS verification, passkey alternatives, and blocked logins. |
 | [redo](skills/redo/SKILL.md) | Redo a prior pstack run at a higher effort or stronger model, treating its plan as a draft and rerunning only units below target. Use for \"redo <plan, page or PR>\" or a Babysit levels failure. |
 | [start](skills/start/SKILL.md) | Launch one or more standalone top-level T3 Code worktree threads (`t3_thread_launch` / `create_threads`) from a short prompt or the current chat's agreed plan. Use for /start, /start <task>, or spinning off independent work. |

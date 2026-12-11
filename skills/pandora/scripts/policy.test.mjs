@@ -326,6 +326,8 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /scoreCmd/);
     assert.match(wfSource, /reasoningEffort:\s*"xhigh"/);
     assert.doesNotMatch(wfSource, /\badversarial\b/i);
+    assert.doesNotMatch(wfSource, /plitejs|platejs|pnpm check/);
+    assert.match(wfSource, /resolveDefaultBaseRef/);
     assert.match(wfSource, /roundAuditVerdict = 'fixed'/);
     assert.match(wfSource, /round-summary-r/);
     assert.match(wfSource, /You do NOT own the risk of suggesting these/);

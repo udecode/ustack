@@ -341,7 +341,7 @@ export function checkAntiBloatGate() {
 export const CORE_VISION_LAWS = [
   '- Redesign from first principles, then KISS: test a 10x/50%+ cut or unified primitive before bolting on glue or edge-case guards.',
   '- Hard cuts over compatibility: never stack aliases, shims, or parallel fallback engines; migrate callers and delete the old path.',
-  '- Zero speculative core/substrate bloat (e.g. plitejs): never add low-level core APIs or hooks unless consumers prove the gap cannot live cleanly in framework/app wiring; equally, fix genuine repeated substrate bugs in the substrate instead of hiding them in app glue.',
+  '- Zero speculative core/substrate bloat: never add low-level core APIs or hooks unless consumers prove the gap cannot live cleanly in framework/app wiring; equally, fix genuine repeated substrate bugs in the substrate instead of hiding them in app glue.',
   '- No launch-deadline freeze: never defer a foundational architecture cut out of schedule or rewrite fear.',
   '- Verify on the real surface: prove UI/editing behavior in the real browser and consumer apps, never from model-only claims.',
 ].join('\n');

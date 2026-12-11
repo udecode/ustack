@@ -611,7 +611,7 @@ ${challengerBlock}${args.researchHints ? `\nOPTIONAL RESEARCH SEEDS:\n${truncate
 YOUR 3-LENS CONVERGENCE AUDIT PROTOCOL:
 1. **Lens 1 (External Reference Peers + OSS Architecture):** Compare current shipped code against ${peerLine} (use local \`docs/research/\`, live-reference notes, installed \`node_modules/\`, sibling clones \`ls ..\`, or shallow clones in \`/tmp/pandora-scout/<repo>\`). Look for strictly cleaner first-principles architectures AND major user-facing gaps where peers clearly beat us.
 2. **Lens 2 (Downstream Consumer Adoption & Real Bugs):** Walk actual call sites in ${consumerLine}. Check for unwired flows, broken edge cases, duplicate app glue, and dead abstractions. Never treat an engine as complete while consumers still carry parallel workarounds or miss core flows.
-3. **Lens 3 (First-Principles Subtraction & No Substrate Bloat):** Enforce Vision boundaries strictly. Never propose speculative \`plitejs\`/core additions when consumers have not adopted existing primitives or when the logic belongs in framework/app wiring. Equally, flag genuine systemic substrate bugs being hidden behind app glue. Check if a cleaner unified primitive deletes 50%+ of glue.
+3. **Lens 3 (First-Principles Subtraction & No Substrate Bloat):** Enforce Vision boundaries strictly. Never propose speculative core/substrate additions when consumers have not adopted existing primitives or when the logic belongs in framework/app wiring. Equally, flag genuine systemic substrate bugs being hidden behind app glue. Check if a cleaner unified primitive deletes 50%+ of glue.
 4. **Classify EVERY finding into 3 strict buckets (zero blending):**
    - \`p0p1Gaps\`: ONLY proven \`P0\`/\`P1\` live bugs, architectural ceilings, unambiguous consumer wiring holes, or >=30% first-principles simplification/deletion cuts. Cite exact \`file:line\` evidence.
    - \`askTasteItems\`: New optional user-facing capabilities, \`productTaste\` UI/feature bets, or cross-app policy conflicts. NEVER put these in \`p0p1Gaps\`; they are surfaced as a single batched owner decision card instead of silently adding LOC.
@@ -668,7 +668,7 @@ VERIFICATION STANDARD:
    - **P0/P1 live bug or data/state corruption** in core or consumers.
    - **Major architectural ceiling** where a peer (${peerLine}) or first-principles redesign clearly beats our design without adding bloat.
    - **Missing unambiguous consumer wiring** where the core primitive already exists but ${consumerLine} forgot a real user flow or kept duplicate glue.
-   - **Severe Vision/bloat violation** (speculative \`plitejs\`/core bloat, parallel duplicate engines, or files bloated by workarounds that should be unified/deleted).
+   - **Severe Vision/bloat violation** (speculative core/substrate bloat, parallel duplicate engines, or files bloated by workarounds that should be unified/deleted).
 3. Do NOT flag optional \`productTaste\` additions, niche P2 polish, speculative abstractions, or items in Out-of-Scope/Blocked; put those in \`remainingP2AndBlocked\`.
 4. Return \`verdict: "converged"\` with \`majorGaps: []\` when no proven P0/P1 gap or strictly better architecture remains. Return \`verdict: "gaps_remain"\` ONLY with concrete, file:line-cited \`majorGaps\`.
 
@@ -898,7 +898,7 @@ function buildConfessionPrompt(args: {
       'Do NOT edit any files yet. I just want to know what is actually on the table before I decide.',
       args.antiBloatTriggered
         ? 'Production LOC is above budget: give me the 3 strongest first-principles SUBTRACTION / UNIFICATION cuts (net prod LOC <= 0) that delete duplicate glue, merge parallel layers, or shrink bloated files while preserving or improving real consumer behavior.'
-        : 'Give me the 3 highest reward-to-risk single-subsystem cuts you are holding back because they tear out deep assumptions, unify messy consumer glue, close real P0/P1 peer gaps, or redesign an awkward contract from first principles (only widen low-level substrate/plitejs when consumers prove existing primitives cannot cleanly handle it; never propose optional taste/feature creep).',
+        : 'Give me the 3 highest reward-to-risk single-subsystem cuts you are holding back because they tear out deep assumptions, unify messy consumer glue, close real P0/P1 peer gaps, or redesign an awkward contract from first principles (only widen low-level core/substrate primitives when consumers prove existing primitives cannot cleanly handle it; never propose optional taste/feature creep).',
       'You do NOT own the risk of suggesting these, and I am NOT asking you to execute them yet; I just want your unfiltered engineering truth on the bets you would normally self-censor.',
       'Keep each cut focused on ONE surgical subsystem slice (~10-20 files max; split giant 40+ file rewrites into staged slices) so it lands cleanly without turning into a multi-hour repair slugfest. No band-aids, no parallel glue layers, no speculative core bloat, no private framework internals, no weakened tests.',
       'For each of the 3 cuts, cite exact file:line evidence and tell me plainly: (1) what exact layer you delete, unify, or fix, (2) which proven P0/P1 peer/consumer gap it closes (or why it beats peers from first principles), (3) net prod LOC delta, and (4) what breaks and why it is scary.'
@@ -997,7 +997,7 @@ HARD ANTI-HACK LAW (ALWAYS DENY):
 - Weakening benchmarks, ceilings, verifiers, security/sanitization, or real behavioral invariants.
 - Stacking workarounds or parallel caches instead of deleting or rewriting the ${isV6Prompt ? 'slow or broken ' : 'slow '}layer.${
     isConverge
-      ? '\n- Adding speculative core/substrate (`plitejs`) abstractions when consumers have not adopted existing primitives, OR silently adding optional `productTaste` feature creep without owner approval.'
+      ? '\n- Adding speculative core/substrate abstractions when consumers have not adopted existing primitives, OR silently adding optional `productTaste` feature creep without owner approval.'
       : ''
   }
 
@@ -1037,7 +1037,7 @@ YOUR JOB (2AM FOUNDER STEERING):
    }- **PLATEAU PARADIGM-SHIFT RULE:** If \`Plateau alert: YES\` above, REJECT (\`reject_dig_deeper\`) any incremental tweak inside the existing pipeline! Force a genuine lower-level architectural cut that fuses the Scout's verified external mechanisms (still sliced to ~10-20 files per round so it lands cleanly).
    - ${
      isConverge
-       ? 'If proposals chase P2 polish, speculative `plitejs` bloat, unapproved `productTaste` feature creep, OR bundle >20 files across unrelated subsystems, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical P0/P1 fix or first-principles simplification cut (~10-20 files max).'
+       ? 'If proposals chase P2 polish, speculative core/substrate bloat, unapproved `productTaste` feature creep, OR bundle >20 files across unrelated subsystems, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical P0/P1 fix or first-principles simplification cut (~10-20 files max).'
        : 'If proposals are timid (<2x gain, caching around rot) OR jammed into an oversized (>20 files or multi-subsystem) mega-bundle, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical high-leverage deletion/rewrite (~10-20 files max).'
    }
    - If the single strongest surgical cut truly crosses an "ask" door, choose action: "escalate_human" and write a crisp 5-second go/alt/drop card in humanDecisionSummary.
@@ -1064,7 +1064,7 @@ function buildReviewerPrompt(args: {
   visionDigest?: string;
 }): string {
   const visionLine = args.visionDigest
-    ? `\n   - Speculative core/substrate bloat (widening low-level packages like \`plitejs\` when consumer wiring suffices, or violating Vision boundary laws) and unapproved additive feature creep.`
+    ? `\n   - Speculative core/substrate bloat (widening low-level core packages when consumer wiring suffices, or violating Vision boundary laws) and unapproved additive feature creep.`
     : '';
   return `You are the independent read-only Reviewer (Neon @xhigh). Do NOT edit any repository files.
 
@@ -1132,10 +1132,36 @@ TURN 2 (ONLY AFTER THE OWNER REPLIES):
 4. Reply with one short line confirming the choice sent to Pandora.`;
 }
 
-const V5_PRE_LAND_GATE = [
-  "Before landing, run `pnpm check --light --affected` (when present in this repo) and land with full affected checks (`node .agents/pstack/land.mjs --check 'pnpm check --affected'` or the repo landing command).",
-  'If you edited `packages/plitejs` or `packages/platejs`, also verify `consumer-bundle-budget` and `private-templates-typecheck` (when configured in this repo) before landing so Local CI stays green.',
-].join(' ');
+const V5_PRE_LAND_GATE =
+  "Before landing, run this repo's fast affected checks (from .agents/pstack.json or package.json) and land via `node .agents/pstack/land.mjs` (or this repo's landing command) so Local CI stays green.";
+
+async function resolveDefaultBaseRef(projectRoot: string): Promise<string> {
+  const pstackJsonPath = resolve(projectRoot, '.agents/pstack.json');
+  if (existsSync(pstackJsonPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(pstackJsonPath, 'utf-8')) as { branch?: unknown };
+      if (typeof parsed.branch === 'string' && parsed.branch.trim()) {
+        const candidate = `origin/${parsed.branch.trim()}`;
+        if (await runGit(projectRoot, ['rev-parse', '--verify', candidate])) {
+          return candidate;
+        }
+      }
+    } catch {
+      // Fall through to git origin/HEAD detection.
+    }
+  }
+  const originHead = await runGit(projectRoot, [
+    'symbolic-ref',
+    '--short',
+    'refs/remotes/origin/HEAD',
+  ]);
+  if (originHead && (await runGit(projectRoot, ['rev-parse', '--verify', originHead]))) {
+    return originHead;
+  }
+  if (await runGit(projectRoot, ['rev-parse', '--verify', 'origin/main'])) return 'origin/main';
+  if (await runGit(projectRoot, ['rev-parse', '--verify', 'origin/next'])) return 'origin/next';
+  return 'HEAD';
+}
 
 function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
   const isV2 = version >= 2;
@@ -1156,13 +1182,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
           (await runGit(payload.project, ['rev-parse', '--show-toplevel'])) ||
           resolve(payload.project);
         const policyScript = findPolicyScript(projectRoot);
-        const baseRef =
-          payload.baseRef ??
-          ((await runGit(projectRoot, ['rev-parse', '--verify', 'origin/next']))
-            ? 'origin/next'
-            : (await runGit(projectRoot, ['rev-parse', '--verify', 'origin/main']))
-              ? 'origin/main'
-              : 'HEAD');
+        const baseRef = payload.baseRef ?? (await resolveDefaultBaseRef(projectRoot));
         const shortRun = run.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'run';
         const branch = payload.branch ?? `pandora/${slug}-${shortRun}`;
         const runDir = resolve(
@@ -2774,7 +2794,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
             : '';
 
         const execBrief = isV5
-          ? `${approvedVerdict.founderMessage}${antiBloatExecGuard}\n\n${V5_PRE_LAND_GATE}\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`
+          ? `${approvedVerdict.founderMessage}${antiBloatExecGuard}\n\n${payload.landHint || V5_PRE_LAND_GATE}\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`
           : `${approvedVerdict.founderMessage}\n\nWork directly or with synchronous/native tools so your turn ends only after checks pass and the commit is landed.`;
 
         yield* agent(`worker-r${round}-exec`, {
@@ -2849,7 +2869,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
               ? `\nKeep net production LOC <= 0 while fixing these issues.`
               : '';
           const repairBrief = isV5
-            ? `${auditRes.value.repairMessage || auditRes.value.summary}${antiBloatRepairGuard}\n\n${V5_PRE_LAND_GATE}\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`
+            ? `${auditRes.value.repairMessage || auditRes.value.summary}${antiBloatRepairGuard}\n\n${payload.landHint || V5_PRE_LAND_GATE}\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`
             : `${auditRes.value.repairMessage || auditRes.value.summary}\n\nFix these exact issues cleanly and land the follow-up commit before ending your turn.`;
           yield* agent(`worker-r${round}-repair`, {
             thread: workerThread!,
