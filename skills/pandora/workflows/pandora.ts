@@ -418,6 +418,23 @@ function readRoadmap(runDir: string): string {
   return existsSync(p) ? readFileSync(p, 'utf-8') : '';
 }
 
+// Monotonic upward override only so replay of already-completed rounds never diverges.
+function readMaxRoundsOverride(runDir: string, currentMax: number): number {
+  const p = resolve(runDir, 'max-rounds');
+  if (!existsSync(p)) return currentMax;
+  try {
+    const raw = readFileSync(p, 'utf-8').trim();
+    if (!/^\d+$/.test(raw)) return currentMax;
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isSafeInteger(parsed) && parsed > currentMax) {
+      return parsed;
+    }
+  } catch {
+    return currentMax;
+  }
+  return currentMax;
+}
+
 function writeRoadmap(runDir: string, markdown: string): void {
   if (!markdown || !markdown.trim()) return;
   mkdirSync(runDir, { recursive: true });
@@ -1336,8 +1353,10 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
     let maxNetProdLoc = isV6
       ? (init.maxNetProdLoc ?? (activeMode === 'converge' ? 1500 : 800))
       : 0;
-    let maxRounds =
-      payload.maxRounds ?? (isV6 ? (activeMode === 'converge' ? 4 : 6) : 6);
+    let maxRounds = readMaxRoundsOverride(
+      init.runDir,
+      payload.maxRounds ?? (isV6 ? (activeMode === 'converge' ? 4 : 6) : 6)
+    );
     const maxRejections = payload.maxRejections ?? 2;
     const attachPhase = payload.attachPhase ?? 'fresh';
     const runAudit = payload.review ?? payload.audit ?? true;
@@ -1474,7 +1493,10 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
         if (modeOverride) {
           activeMode = modeOverride;
           if (payload.maxRounds === undefined) {
-            maxRounds = activeMode === 'converge' ? 4 : 6;
+            maxRounds = readMaxRoundsOverride(
+              init.runDir,
+              activeMode === 'converge' ? 4 : 6
+            );
           }
           if (payload.maxNetProdLoc === undefined) {
             maxNetProdLoc = activeMode === 'converge' ? 1500 : 800;
@@ -3091,6 +3113,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
         }
       }
 
+      maxRounds = readMaxRoundsOverride(init.runDir, maxRounds);
       if (isV5 && round < maxRounds && workerThread) {
         const finishedThreadId = workerThread.threadId;
         const finishedWorktree = worktreePath;
