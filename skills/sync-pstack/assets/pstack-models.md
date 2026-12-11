@@ -11,9 +11,9 @@ Model and effort tiers:
 - `gemini-4-hydrogen @medium`: larger read-only evidence/research delegates (`delegate_task` in T3 Code; `evidence, research`), plus `operator` watch (explicit exception; manual rotation). Never acts otherwise.
 - `gemini-4-neon @medium`: trivial acting lanes (`docs, registry, sync`, `clip`, pure mechanical `triage classify`, and explicit `/no-comments` review; routine coding checks comments inline during `deslop`). `video transcripts` reads extracted frames directly in Neon (or `opus @medium` / headless `agy --print=` from CLI runtimes).
 - `gemini-4-neon @high`: core coding (`feature`, `refactoring`, `bug-fix`, `perf-issue`, `hillclimb`), all Local CI fixers (never Hydrogen), plans, verdicts, `triage` coding/understanding/fix, UI/visual lead and still-judge (delegating UI builds to `opus @high` via `delegate_task`, never launching standalone UI threads directly on Opus), `arena runners` (Claude seat per sheet and Neon), `arena cross-judge pool`, and `interrogate reviewers` (Claude seat per sheet and Neon).
-- `xhigh`: Sol (`codex:gpt-6.2-sol @xhigh`, always) and `strongest judgment` (`agy:gemini-4-neon @xhigh` in Antigravity, `opus @xhigh` in Claude Code; only when named or after two `high` attempts fail). Never use `gemini-4-neon @xhigh` for any other role (swap to `@high`).
+- `xhigh`: `strongest judgment` (`agy:gemini-4-neon @xhigh` in Antigravity, `opus @xhigh` in Claude Code; only when named or after two `high` attempts fail) and `codex:gpt-6.3-astra @xhigh` when paired with a `gemini-4-neon @xhigh` lead (such as Pandora or `/retro`). Never use `gemini-4-neon @xhigh` for any other role (swap to `@high`).
 
-Swarm workers inherit parent at `high`. Panels seat three distinct families: Claude `@high` (sheet default `opus @high`, or project `modelsOverrides` such as `fable @high or opus @high`), `codex:gpt-6.2-sol @xhigh`, and `agy:gemini-4-neon @high` (both `interrogate` and `arena` runners; via `delegate_task` in T3 Code, or `cross.mjs` in Claude Code / Codex CLI, optionally falling back `agy:gemini-4-neon@high|claude:opus@high`). Sol always runs at `@xhigh` with no `or opus` fallback: when Codex is unavailable, out of quota, or refuses the prompt, skip the Sol seat and continue with the answering seats (owner's word, 2026-11-27). `codex:<model> @<effort>` runs read-only via `node .agents/pstack/cross.mjs`. The arena cross-judge pool is Opus at `high` and Gemini 4 Neon at `high`. There is no `architect runners` or `how explorer` line: `architect` is pstack's own sketch, with an arena for a large or contested design. Never dispatch fable, sonnet, haiku, pro, flash or flash_lite.
+Swarm workers inherit parent at `high`. Panels seat three distinct families: Claude `@high` (sheet default `opus @high`, or project `modelsOverrides` such as `fable @high or opus @high`), `codex:gpt-6.3-astra @high` (`@xhigh` when the Neon lead runs `@xhigh`, as in Pandora or `/retro`), and `agy:gemini-4-neon @high` (both `interrogate` and `arena` runners; via `delegate_task` in T3 Code, or `cross.mjs` in Claude Code / Codex CLI, optionally falling back `agy:gemini-4-neon@high|claude:opus@high`). Astra has no `or opus` fallback: when Codex is unavailable, out of quota, or refuses the prompt, skip the Astra seat and continue with the answering seats (owner's word, 2026-11-27). `codex:<model> @<effort>` runs read-only via `node .agents/pstack/cross.mjs`. The arena cross-judge pool is Opus at `high` and Gemini 4 Neon at `high`. There is no `architect runners` or `how explorer` line: `architect` is pstack's own sketch, with an arena for a large or contested design. Never dispatch fable, sonnet, haiku, pro, flash or flash_lite.
 
 feature, refactoring: inherit-parent
 bug-fix: inherit-parent
@@ -23,10 +23,10 @@ triage coding, triage fix: inherit-parent @high
 judgment and prose: inherit-parent
 strongest judgment: agy:gemini-4-neon @xhigh
 ui, visual: opus @high
-arena runners: opus @high, codex:gpt-6.2-sol @xhigh, agy:gemini-4-neon @high
+arena runners: opus @high, codex:gpt-6.3-astra @high, agy:gemini-4-neon @high
 arena cross-judge pool: opus @high, agy:gemini-4-neon @high
 swarm workers: inherit-parent @high
-interrogate reviewers: opus @high, codex:gpt-6.2-sol @xhigh, agy:gemini-4-neon @high
+interrogate reviewers: opus @high, codex:gpt-6.3-astra @high, agy:gemini-4-neon @high
 no-comments reviewer: agy:gemini-4-neon @medium
 operator: agy:gemini-4-hydrogen @medium
 local ci fixers: agy:gemini-4-neon @high

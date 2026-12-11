@@ -34,9 +34,9 @@ test('convertClaudeMcpServer translates http url to serverUrl and preserves stdi
   assert.equal(convertClaudeMcpServer({}), null);
 });
 
-test('DEFAULT_PSTACK_MODELS matches shared pstack-models lanes and omits Opus fallback for Sol', () => {
-  assert.match(DEFAULT_PSTACK_MODELS, /^interrogate reviewers: opus @high, codex:gpt-6\.2-sol @xhigh, agy:gemini-4-neon @high$/mu);
-  assert.match(DEFAULT_PSTACK_MODELS, /^arena runners: opus @high, codex:gpt-6\.2-sol @xhigh, agy:gemini-4-neon @high$/mu);
+test('DEFAULT_PSTACK_MODELS matches shared pstack-models lanes and omits Opus fallback for Astra', () => {
+  assert.match(DEFAULT_PSTACK_MODELS, /^interrogate reviewers: opus @high, codex:gpt-6\.3-astra @high, agy:gemini-4-neon @high$/mu);
+  assert.match(DEFAULT_PSTACK_MODELS, /^arena runners: opus @high, codex:gpt-6\.3-astra @high, agy:gemini-4-neon @high$/mu);
   assert.match(DEFAULT_PSTACK_MODELS, /^swarm workers: inherit @high$/mu);
   assert.match(DEFAULT_PSTACK_MODELS, /^triage coding, triage fix: inherit @high$/mu);
   assert.match(DEFAULT_PSTACK_MODELS, /^no-comments reviewer: agy:gemini-4-hydrogen @medium$/mu);
@@ -359,7 +359,7 @@ test('apply unions custom favorites and providerModelPreferences without overwri
   const settings = JSON.parse(readFileSync(join(home, '.t3/userdata/settings.json'), 'utf8'));
   assert.ok(settings.favorites.some((fav) => fav.provider === 'custom-account' && fav.model === 'gemini-4-neon'));
   assert.ok(settings.favorites.some((fav) => fav.provider === 'claudeAgent' && fav.model === 'claude-opus-5-5'));
-  assert.ok(settings.favorites.some((fav) => fav.provider === 'codex' && fav.model === 'gpt-6.2-sol'));
+  assert.ok(settings.favorites.some((fav) => fav.provider === 'codex' && fav.model === 'gpt-6.3-astra'));
   assert.deepEqual(settings.providerModelPreferences.antigravity.hiddenModels, ['gemini-4-hydrogen', 'gpt-oss-120b-medium']);
   assert.deepEqual(settings.providerModelPreferences.antigravity.modelOrder, ['gemini-4-neon']);
   assert.deepEqual(settings.providerModelPreferences['custom-account'], {

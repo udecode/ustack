@@ -438,7 +438,7 @@ export function sheetMisses(text, max) {
   const misses = [...roles].flatMap(([role, value]) => [...new Set(value.match(NEVER))].map((model) => `\`${role}:\` names ${model}, which no pstack project dispatches`));
   for (const role of SEAT_ROLES) {
     const value = roles.get(role);
-    if (value === undefined) { misses.push(`add the line \`${role}: opus, codex:gpt-6.2-sol\`, or \`${role}: codex:gpt-6.2-sol\` without Claude Code`); continue; }
+    if (value === undefined) { misses.push(`add the line \`${role}: opus, codex:gpt-6.3-astra\`, or \`${role}: codex:gpt-6.3-astra\` without Claude Code`); continue; }
     for (const [model, at] of value.split(/,|\s+or\s+/u).map((entry) => entry.trim().split(/\s+/u))) {
       const effort = at?.match(/^@(\w+)$/u)?.[1];
       const floor = capEffort(SEAT_FLOOR, max);

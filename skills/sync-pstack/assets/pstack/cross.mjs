@@ -23,7 +23,7 @@ function managedCodexConfig() {
   return ['/etc/codex', '/Library/Managed Preferences/com.openai.codex.plist', `/Library/Managed Preferences/${user}/com.openai.codex.plist`].find((p) => existsSync(p));
 }
 
-export const MODELS = { agy: 'gemini-4-neon', claude: 'opus', codex: 'gpt-6.2-sol' };
+export const MODELS = { agy: 'gemini-4-neon', claude: 'opus', codex: 'gpt-6.3-astra' };
 const CLAUDE_LIMIT = /hit your [a-z -]{0,20}limit|usage limit|rate[- ]?limit|quota reached|overloaded/iu;
 const AGY_LIMIT = /quota reached|usage limit|rate[- ]?limit|resource_exhausted|overloaded/iu;
 

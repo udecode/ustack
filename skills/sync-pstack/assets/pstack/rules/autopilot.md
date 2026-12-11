@@ -2,7 +2,7 @@
 # Autopilot
 
 - **Autopilot.** Run to completion without pausing. Classify noticeable calls (`safe`/`look`/`answer`), pick the recommended/most reversible default, record it in `## Defaults` with its reversal word, and proceed.
-  - **Hard stops (`## Open questions`):** production deploy/release, pushing `main`, force-pushing a shared branch, deleting non-run data (outside `cleanup`), missing product sign-in during exploration, or an unrunnable sheet model (except skipped Sol seats).
+  - **Hard stops (`## Open questions`):** production deploy/release, pushing `main`, force-pushing a shared branch, deleting non-run data (outside `cleanup`), missing product sign-in during exploration, or an unrunnable sheet model (except skipped Astra seats).
 <!-- section long-runs -->
 <!-- section plans -->
   - **Third plan stop.** Stop before a third plan on one topic (`pages.md`).

@@ -7,12 +7,12 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { claudeSessionRun, effectiveModelsSheet, invocationRun, isBannedLeadModel, pluginLag } from '../assets/pstack/lead.mjs';
 
-test('isBannedLeadModel blocks gemini-4-hydrogen and allows neon/opus/sol', () => {
+test('isBannedLeadModel blocks gemini-4-hydrogen and allows neon/opus/astra', () => {
   assert.equal(isBannedLeadModel('gemini-4-hydrogen'), true);
   assert.equal(isBannedLeadModel('GEMINI-4-HYDROGEN'), true);
   assert.equal(isBannedLeadModel('gemini-4-neon'), false);
   assert.equal(isBannedLeadModel('claude-fable-5-2'), false);
-  assert.equal(isBannedLeadModel('gpt-6.2-sol'), false);
+  assert.equal(isBannedLeadModel('gpt-6.3-astra'), false);
 });
 
 const LEAD = fileURLToPath(new URL('../assets/pstack/lead.mjs', import.meta.url));
@@ -217,9 +217,9 @@ test('t3Lead resolves real Antigravity transcripts across brain roots and uses n
   assert.equal(probeFindLead({ ...t3, HOME: home, T3_USERDATA_DIR: t3User, GEMINI_HOME: geminiHome, ANTIGRAVITY_APP_DATA_DIR: appData, ANTIGRAVITY_CONVERSATION_ID: id }).run?.transcript, appTranscript);
 
   // Non-Antigravity T3 fallback returns null transcript (never synthetic <sessionId>.jsonl)
-  const codexT3 = stubT3Node(join(home, 'app-data'), { inheritedProviderInstanceId: 'codex', inheritedModel: 'gpt-6.2-sol', inheritedOptions: [{ id: 'reasoningEffort', value: 'xhigh' }] });
+  const codexT3 = stubT3Node(join(home, 'app-data'), { inheritedProviderInstanceId: 'codex', inheritedModel: 'gpt-6.3-astra', inheritedOptions: [{ id: 'reasoningEffort', value: 'high' }] });
   const nonAgy = probeFindLead({ ...codexT3, HOME: home, T3CODE_THREAD_ID: 't3:codex-1' });
-  assert.deepEqual(nonAgy.run, { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh', transcript: null });
+  assert.deepEqual(nonAgy.run, { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'high', transcript: null });
 });
 
 test('standalone antigravity/agy sessions resolve model, effort and real transcript without T3_ACP_MCP_NODE', () => {

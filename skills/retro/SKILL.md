@@ -11,14 +11,14 @@ metadata:
 
 Auto loops (`/ceo`, CI fixers, hygiene) optimize inside existing rules and miss premise rot. `/retro` runs dynamic lanes, fact-vs-judgment separation, self-audit, a dashboard, and a post-fix convergence loop until findings drop below threshold.
 
-Stay read-only until owner picks cuts. Never run `/retro` on a blind cron; trigger only on 0-token tripwires (auto-land Sol-gated Bucket A plus graduated `bold-bet` categories from `--graduate` or `>= 3` straight approvals, max 2 convergence rounds; route Bucket B to Owner Inbox as `bold-bet` with `--scope`/`--category`, or `--supersedes` if strictly better). Keep manual `/retro` and `/retro product` out-of-the-loop.
+Stay read-only until owner picks cuts. Never run `/retro` on a blind cron; trigger only on 0-token tripwires (auto-land Astra-gated Bucket A plus graduated `bold-bet` categories from `--graduate` or `>= 3` straight approvals, max 2 convergence rounds; route Bucket B to Owner Inbox as `bold-bet` with `--scope`/`--category`, or `--supersedes` if strictly better). Keep manual `/retro` and `/retro product` out-of-the-loop.
 
 ## Model-tier law
 
 - `gemini-4-hydrogen @medium`: read-only **fact mining only** (counts, git/log/disk); never judgment, cuts, coding, or reviews.
 - `gemini-4-neon @medium`: trivial acts (narrow config/doc/mechanical edits).
 - `gemini-4-neon @high`: coding, worktree cuts, reviews.
-- `gemini-4-neon @xhigh` + cross-model skeptic (`claude-fable-5-2 @high` / `gpt-6.2-sol @xhigh`): lane selection, judging, adversarial checks, Third-Eye cuts, self-audit.
+- `gemini-4-neon @xhigh` + cross-model skeptic (`claude-fable-5-2 @high` / `gpt-6.3-astra @xhigh`): lane selection, judging, adversarial checks, Third-Eye cuts, self-audit.
 
 ## Stage 0: Telemetry + Dynamic Lanes (never static)
 
@@ -42,7 +42,7 @@ Launch lanes via `delegate_task` (`gemini-4-hydrogen @medium`, `role: "research"
 
 ## Stage 2: Cross-Model Judgment, Skepticism & Retro Self-Audit
 
-Lead (`Neon @xhigh`) + skeptic (`claude-fable-5-2 @high` or `gpt-6.2-sol @xhigh`) run 5 checks before showing the owner:
+Lead (`Neon @xhigh`) + skeptic (`claude-fable-5-2 @high` or `gpt-6.3-astra @xhigh`) run 5 checks before showing the owner:
 
 1. **Kill false positives:** Test every claim against `VISION.md`, intentional copy-ownership (shadcn/Pro/Business), and live files; drop or sharpen weak claims.
 2. **Third-Eye cuts:** Zero sunk-cost bias: pick 2-3 bold 50%+ deletions, collapses, or pivots auto-`/ceo` is too timid to propose.

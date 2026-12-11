@@ -10,7 +10,7 @@
 <!-- # relies ../hooks/session-start-context.md "User instructions (CLAUDE.md, AGENTS.md, direct requests) take precedence." -->
 - Precedence: latest user correction > project rules > this block > pstack. Never hand-edit this block (rendered by `sync-pstack` from `udecode/ustack`).
 <!-- # adds -->
-- **Orchestration and effort.** T3 Antigravity leads on `gemini-4-neon @high` (`xhigh` only for `strongest judgment`); Claude on `opus` (`@.claude/pstack-models.md`); Codex on `gpt-6.2-sol`. Never call `define_subagent`; route `>= 5`-file exploration/logs to `gemini-4-hydrogen @medium` (`@low` small lookups). Read `.agents/pstack/rules/orchestration.md` before delegating.
+- **Orchestration and effort.** T3 Antigravity leads on `gemini-4-neon @high` (`xhigh` only for `strongest judgment`); Claude on `opus` (`@.claude/pstack-models.md`); Codex on `gpt-6.3-astra`. Never call `define_subagent`; route `>= 5`-file exploration/logs to `gemini-4-hydrogen @medium` (`@low` small lookups). Read `.agents/pstack/rules/orchestration.md` before delegating.
 <!-- if maxEffort -->
 <!-- # adds -->
 - **Effort cap.** Max `{{maxEffort}}` (`maxEffort` in `.agents/pstack.json`, enforced by `cross.mjs`).

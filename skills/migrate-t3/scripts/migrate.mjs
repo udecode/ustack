@@ -34,9 +34,9 @@ export const DEFAULT_PSTACK_MODELS = `# pstack model configuration (Antigravity)
 
 Antigravity (\`gemini-4-neon @high\`) is the default lead across all projects. Native Antigravity subagents (\`invoke_subagent\`) always use \`inherit\`, never \`pro\`, \`flash\`, or \`flash_lite\`. Neon \`@high\` leads and judges UI/visual work while delegating UI builds to Claude Opus (\`opus @high\`), and simpler or mechanical lanes run on \`gemini-4-hydrogen\` (\`@low\` / \`@medium\`).
 
-Model and effort tiers: \`gemini-4-hydrogen @low\` for simple doc/changelog/registry/sync updates and small read-only lookups; \`gemini-4-hydrogen @medium\` for larger read-only evidence/research delegates, \`no-comments reviewer\`, \`clip\`, and pure mechanical triage classify/link (\`operator\` runs on Hydrogen or Neon \`@medium\`/\`@low\`, manual rotation; \`video transcripts\` uses \`opus @medium\`); \`gemini-4-neon @high\` for core coding (\`feature\`, \`refactoring\`, \`bug-fix\`, \`perf-issue\`, \`hillclimb\`), all Local CI fixers (never Hydrogen), plans, verdicts, \`triage\` coding/understanding/fix, \`arena cross-judge pool\`, and Opus/Neon \`arena runners\` & \`interrogate reviewers\` (\`opus @high\` for UI/visual); \`xhigh\` for Sol (\`codex:gpt-6.2-sol @xhigh\`, always, with no \`or opus\` fallback) and \`strongest judgment\` only (never Neon \`@xhigh\` elsewhere).
+Model and effort tiers: \`gemini-4-hydrogen @low\` for simple doc/changelog/registry/sync updates and small read-only lookups; \`gemini-4-hydrogen @medium\` for larger read-only evidence/research delegates, \`no-comments reviewer\`, \`clip\`, and pure mechanical triage classify/link (\`operator\` runs on Hydrogen or Neon \`@medium\`/\`@low\`, manual rotation; \`video transcripts\` uses \`opus @medium\`); \`gemini-4-neon @high\` for core coding (\`feature\`, \`refactoring\`, \`bug-fix\`, \`perf-issue\`, \`hillclimb\`), all Local CI fixers (never Hydrogen), plans, verdicts, \`triage\` coding/understanding/fix, \`arena cross-judge pool\`, and Opus/Neon \`arena runners\` & \`interrogate reviewers\` (\`opus @high\` for UI/visual); \`codex:gpt-6.3-astra @high\` by default (\`@xhigh\` when paired with a \`gemini-4-neon @xhigh\` lead, e.g. Pandora or \`/retro\`, with no \`or opus\` fallback) and \`xhigh\` for \`strongest judgment\` only (never Neon \`@xhigh\` elsewhere).
 
-Panel and arena seats keep multi-family diversity through \`node .agents/pstack/cross.mjs\` when the project has \`sync-pstack\` helpers; otherwise panels run on \`inherit\`. When Codex is unavailable, out of quota, or refuses, skip the Sol seat and continue with the answering seats. Never dispatch \`fable\`, \`pro\`, \`flash\`, \`flash_lite\`, \`sonnet\`, or \`haiku\`.
+Panel and arena seats keep multi-family diversity through \`node .agents/pstack/cross.mjs\` when the project has \`sync-pstack\` helpers; otherwise panels run on \`inherit\`. When Codex is unavailable, out of quota, or refuses, skip the Astra seat and continue with the answering seats. Never dispatch \`fable\`, \`pro\`, \`flash\`, \`flash_lite\`, \`sonnet\`, or \`haiku\`.
 
 feature, refactoring: inherit
 bug-fix: inherit
@@ -46,10 +46,10 @@ triage coding, triage fix: inherit @high
 judgment and prose: inherit
 strongest judgment: agy:gemini-4-neon @xhigh
 ui, visual: opus @high
-arena runners: opus @high, codex:gpt-6.2-sol @xhigh, agy:gemini-4-neon @high
+arena runners: opus @high, codex:gpt-6.3-astra @high, agy:gemini-4-neon @high
 arena cross-judge pool: opus @high, agy:gemini-4-neon @high
 swarm workers: inherit @high
-interrogate reviewers: opus @high, codex:gpt-6.2-sol @xhigh, agy:gemini-4-neon @high
+interrogate reviewers: opus @high, codex:gpt-6.3-astra @high, agy:gemini-4-neon @high
 no-comments reviewer: agy:gemini-4-hydrogen @medium
 operator: agy:gemini-4-hydrogen @medium
 local ci fixers: agy:gemini-4-neon @high

@@ -195,8 +195,8 @@ test('modelsOverrides renders project seat overrides into .claude/pstack-models.
     config: {
       ...CONFIG,
       modelsOverrides: {
-        'arena runners': 'fable @high or opus @high, codex:gpt-6.2-sol @xhigh, agy:gemini-4-neon @high',
-        'interrogate reviewers': 'fable @high or opus @high, codex:gpt-6.2-sol @xhigh, agy:gemini-4-neon @high',
+        'arena runners': 'fable @high or opus @high, codex:gpt-6.3-astra @high, agy:gemini-4-neon @high',
+        'interrogate reviewers': 'fable @high or opus @high, codex:gpt-6.3-astra @high, agy:gemini-4-neon @high',
       },
     },
     agents: '# App\n',
@@ -204,8 +204,8 @@ test('modelsOverrides renders project seat overrides into .claude/pstack-models.
   const applied = cli('apply', root);
   assert.equal(applied.status, 0, `${applied.stdout}${applied.stderr}`);
   const sheet = read(root, '.claude/pstack-models.md');
-  assert.match(sheet, /^arena runners: fable @high or opus @high, codex:gpt-6\.2-sol @xhigh, agy:gemini-4-neon @high$/mu);
-  assert.match(sheet, /^interrogate reviewers: fable @high or opus @high, codex:gpt-6\.2-sol @xhigh, agy:gemini-4-neon @high$/mu);
+  assert.match(sheet, /^arena runners: fable @high or opus @high, codex:gpt-6\.3-astra @high, agy:gemini-4-neon @high$/mu);
+  assert.match(sheet, /^interrogate reviewers: fable @high or opus @high, codex:gpt-6\.3-astra @high, agy:gemini-4-neon @high$/mu);
   assert.match(sheet, /Never dispatch sonnet, haiku, pro, flash or flash_lite\./u);
   assert.equal(cli('check', root).status, 0);
 

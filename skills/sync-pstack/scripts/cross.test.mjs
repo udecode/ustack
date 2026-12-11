@@ -51,7 +51,7 @@ test('cross routes between Claude and Codex, enforces read-only/maxEffort/--bypa
   // --bypass and --reach lanes + mutually exclusive / retired / unknown flags.
   const worker = run(['--to', 'codex', '--bypass', 'research it'], { PSTACK_READ_ONLY: '1' });
   assert.equal(worker.status, 0, worker.stderr);
-  assert.match(worker.stdout, /^exec -m gpt-6\.2-sol -c model_reasoning_effort=high --dangerously-bypass-approvals-and-sandbox /u);
+  assert.match(worker.stdout, /^exec -m gpt-6\.3-astra -c model_reasoning_effort=high --dangerously-bypass-approvals-and-sandbox /u);
   assert.match(worker.stdout, /^ro=unset$/mu);
 
   const reach = run(['--to', 'codex', '--reach', '--model', 'gpt-6-astra', 'review it'], { CODEX_PERMISSION_PROFILE: ':danger-full-access' });
@@ -102,7 +102,7 @@ test('cross enforces idle watchdog, timeout kill, exit code with lingering child
   assert.match(ask('codex', '#!/bin/sh\nsleep 30\n').text, /^no sign of work for 1 seconds: /u);
   assert.deepEqual(
     ask('codex', '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac; done\nfor i in 1 2 3 4; do echo step >&2; sleep 0.35; done\necho worked > "$out"\n'),
-    { runtime: 'codex', ok: true, text: 'worked', seat: 'gpt-6.2-sol @default' },
+    { runtime: 'codex', ok: true, text: 'worked', seat: 'gpt-6.3-astra @default' },
   );
 
   // Timeout kills a stubborn runtime that traps TERM (and ignores a late answer written on TERM).
