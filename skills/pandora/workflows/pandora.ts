@@ -50,6 +50,8 @@ const PayloadSchema = Schema.Struct({
   policyFile: Schema.optional(Schema.String),
   baseRef: Schema.optional(Schema.String),
   branch: Schema.optional(Schema.String),
+  worktreePath: Schema.optional(Schema.String),
+  skipInitialScout: Schema.optional(Schema.Boolean),
   builderThreadId: Schema.optional(Schema.String),
   workerThreadId: Schema.optional(Schema.String),
   contextFile: Schema.optional(Schema.String),
@@ -1104,6 +1106,7 @@ function buildFounderPrompt(args: {
   approvedTasteForRound?: string | null;
   persistentBranch?: boolean;
   consecutiveStallRounds?: number;
+  autonomousStallPivot?: boolean;
 }): string {
   const isV6Prompt = args.mode !== undefined;
   const isConverge = args.mode === 'converge';
@@ -1194,7 +1197,9 @@ YOUR JOB (2AM FOUNDER STEERING):
        : ''
    }- **PLATEAU PARADIGM-SHIFT RULE:** If \`Plateau alert: YES\` above, REJECT (\`reject_dig_deeper\`) any incremental tweak inside the existing pipeline! Force a genuine lower-level architectural cut that fuses the Scout's verified external mechanisms (replacing the slow layer wholesale instead of patching around it).${
      (args.consecutiveStallRounds ?? 0) >= 2
-       ? `\n   - **SUSTAINED STALL PIVOT (${args.consecutiveStallRounds} consecutive flat/reverted rounds):** Do NOT keep looping blindly on the same tactic. Choose \`action: "escalate_human"\` and write a blunt 5-second founder pivot card in \`humanDecisionSummary\` naming why the last ${args.consecutiveStallRounds} rounds stalled and proposing the single boldest architectural pivot for the owner to approve or steer.`
+       ? args.autonomousStallPivot
+         ? `\n   - **SUSTAINED STALL SELF-PIVOT (${args.consecutiveStallRounds} consecutive flat rounds):** Do NOT keep looping on the same layer and do NOT wake the owner unless the cut genuinely crosses an "ask" door. Pivot autonomously now to a wholesale replacement, lower layer, or external-repo mechanism.`
+         : `\n   - **SUSTAINED STALL PIVOT (${args.consecutiveStallRounds} consecutive flat/reverted rounds):** Do NOT keep looping blindly on the same tactic. Choose \`action: "escalate_human"\` and write a blunt 5-second founder pivot card in \`humanDecisionSummary\` naming why the last ${args.consecutiveStallRounds} rounds stalled and proposing the single boldest architectural pivot for the owner to approve or steer.`
        : ''
    }
    - ${
@@ -1202,7 +1207,7 @@ YOUR JOB (2AM FOUNDER STEERING):
        ? 'If proposals chase P2 polish, speculative core/substrate bloat, unapproved `productTaste` feature creep, or timid glue tweaks, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE bold P0/P1 fix or first-principles simplification cut.'
        : 'If proposals are timid (<2x gain, caching around rot, or avoiding the core slow layer), choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE bold whole-layer deletion/rewrite.'
    }
-   - If the single strongest cut truly crosses an "ask" door (or sustained stall pivot applies), choose action: "escalate_human" and write a crisp 5-second go/alt/drop card in humanDecisionSummary.
+   - If the single strongest cut truly crosses an "ask" door${args.autonomousStallPivot ? '' : ' (or sustained stall pivot applies)'}, choose action: "escalate_human" and write a crisp 5-second go/alt/drop card in humanDecisionSummary.
    - Never approve a cut crossing any "deny" door.
    - Otherwise choose action: "execute" on ONE clean, high-leverage architectural cut whose doors are all allowed.${
      args.persistentBranch
@@ -2289,7 +2294,13 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
             })
           );
         } else {
-          if (runScout) {
+          const shouldRunScout =
+            runScout &&
+            (!isV8 ||
+              (round === startRound && !payload.skipInitialScout) ||
+              consecutiveStallRounds >= 1 ||
+              lastChallengerGaps.length > 0);
+          if (shouldRunScout) {
             const roadmapForScout = yield* step(
               `read-roadmap-scout-r${round}`,
               { returns: Schema.String },
@@ -2984,6 +2995,28 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
           brief: execBrief,
           timeout: '4 hours',
         });
+
+        if (isV8 && workerThread) {
+          const dirtyCheck = yield* step(
+            `dirty-check-r${round}`,
+            { returns: Schema.Struct({ needsCommitNudge: Schema.Boolean }) },
+            Effect.tryPromise(async () => {
+              const headSha = await runGit(worktreePath, ['rev-parse', 'HEAD']);
+              if (headSha && headSha !== prevHeadSha) {
+                return { needsCommitNudge: false };
+              }
+              const porcelain = await runGit(worktreePath, ['status', '--porcelain']);
+              return { needsCommitNudge: porcelain.trim().length > 0 };
+            })
+          );
+          if (dirtyCheck.needsCommitNudge) {
+            yield* agent(`worker-r${round}-commit-nudge`, {
+              thread: workerThread,
+              brief: `Your last turn paused with uncommitted edits on \`${currentBranch}\`. Finish fast local verification and commit your r${round} changes cleanly to this branch now (do NOT push or land to \`${init.baseRef}\`).`,
+              timeout: '2 hours',
+            });
+          }
+        }
       }
 
       const requireRemoteLanding = isV3 && Boolean(payload.landHint && init.baseRef.startsWith('origin/'));
@@ -3459,7 +3492,8 @@ async function resolveMilestoneDiffRange(
   return 'HEAD~1..HEAD';
 }
 
-function makePandoraV7Body() {
+function makePandoraV7Body(version: 7 | 8 = 7) {
+  const isV8 = version >= 8;
   return Effect.fn(function* (payload: typeof PayloadSchema.Type, run: { readonly id: string }) {
     const slug = payload.slug ?? slugify(payload.goal);
     yield* title(`🔥 Pandora: ${slug}`);
@@ -3821,10 +3855,11 @@ function makePandoraV7Body() {
     let workerThread: { readonly threadId: string } | undefined = attachedBuilderThreadId
       ? { threadId: attachedBuilderThreadId }
       : undefined;
-    let worktreePath = init.projectRoot;
+    let worktreePath = isV8 && payload.worktreePath ? payload.worktreePath : init.projectRoot;
     let currentBranch = init.branch;
-    let branchBaseSha = payload.initialPrevHeadSha ?? '';
+    let branchBaseSha = isV8 && payload.worktreePath ? '' : (payload.initialPrevHeadSha ?? '');
     let prevHeadSha = payload.initialPrevHeadSha ?? '';
+    let lastFastScoredSha = isV8 ? (payload.initialPrevHeadSha ?? '') : '';
     let lastFullScoredSha = '';
     let lastDiffStat = '';
     let lastCommitMsg = '';
@@ -3842,7 +3877,7 @@ function makePandoraV7Body() {
     const productTasteDenied = /\bproductTaste:\s*deny\b/i.test(init.policyTable);
     const pendingTasteItems: Array<typeof ScoutTasteItemSchema.Type> = [];
     const askedTasteTitles = new Set<string>();
-    let metaResolved = false;
+    let metaResolved = Boolean(isV8 && payload.worktreePath);
 
     if (fastScoreCmd && measureSummary === '__DEFERRED_BASELINE_SCORE__') {
       const baseline = yield* within(
@@ -4423,11 +4458,13 @@ function makePandoraV7Body() {
       });
 
     for (let round = startRound; round <= maxRounds; round += 1) {
-      const antiBloat = buildAntiBloatBanner({
-        cumulativeNetProdLoc,
-        maxNetProdLoc,
-        nearCeilingFiles: trackedCeilingFiles,
-      });
+      const antiBloat = isV8
+        ? { banner: '', triggered: false }
+        : buildAntiBloatBanner({
+            cumulativeNetProdLoc,
+            maxNetProdLoc,
+            nearCeilingFiles: trackedCeilingFiles,
+          });
       const inspectWorktreePath = worktreePath || init.projectRoot;
       const roundStart = yield* step(
         `round-start-r${round}`,
@@ -4473,6 +4510,59 @@ function makePandoraV7Body() {
         if (!prevHeadSha) prevHeadSha = meta.headSha;
         if (!branchBaseSha) branchBaseSha = meta.headSha;
         metaResolved = true;
+      }
+
+      if (isV8 && !isAttachWaitExec && worktreePath !== init.projectRoot) {
+        const preHead = yield* step(
+          `pre-head-r${round}`,
+          {
+            returns: Schema.Struct({
+              headSha: Schema.String,
+              mergeBaseSha: Schema.String,
+              commitMsg: Schema.String,
+            }),
+          },
+          Effect.tryPromise(async () => {
+            const headSha = await runGit(worktreePath, ['rev-parse', 'HEAD']);
+            const mergeBaseSha =
+              branchBaseSha ||
+              (await runGit(worktreePath, ['merge-base', init.baseRef, 'HEAD']));
+            const commitMsg = headSha
+              ? await runGit(worktreePath, ['log', '-1', '--format=%s'])
+              : '';
+            return { headSha, mergeBaseSha, commitMsg };
+          })
+        );
+        if (!branchBaseSha && preHead.mergeBaseSha) {
+          branchBaseSha = preHead.mergeBaseSha;
+        }
+        if (fastScoreCmd && preHead.headSha && preHead.headSha !== lastFastScoredSha) {
+          const preMeasured = yield* within(
+            'pandora-score',
+            { limit: 1 },
+            step(
+              `score-pre-r${round}`,
+              { returns: MeasureSchema },
+              Effect.tryPromise(() => runShell(fastScoreCmd, worktreePath))
+            )
+          );
+          measureSummary = preMeasured.output;
+          lastFastScoredSha = preHead.headSha;
+          prevHeadSha = preHead.headSha;
+          if (preHead.commitMsg) lastCommitMsg = preHead.commitMsg;
+          if (fastScoreCmd === scoreCmd) {
+            lastFullScoredSha = preHead.headSha;
+          }
+          yield* step(
+            `save-pre-score-r${round}`,
+            { returns: Schema.Void },
+            Effect.sync(() => {
+              writeFileSync(resolve(init.runDir, `score-pre-r${round}.log`), `${measureSummary}\n`);
+            })
+          );
+        } else if (preHead.headSha && !prevHeadSha) {
+          prevHeadSha = preHead.headSha;
+        }
       }
 
       let approvedVerdict: typeof VerdictSchema.Type | null = null;
@@ -4532,7 +4622,13 @@ function makePandoraV7Body() {
             })
           );
         } else {
-          if (runScout) {
+          const shouldRunScout =
+            runScout &&
+            (!isV8 ||
+              (round === startRound && !payload.skipInitialScout) ||
+              consecutiveStallRounds >= 1 ||
+              lastChallengerGaps.length > 0);
+          if (shouldRunScout) {
             const roadmapForScout = yield* step(
               `read-roadmap-scout-r${round}`,
               { returns: Schema.String },
@@ -4825,6 +4921,7 @@ function makePandoraV7Body() {
               approvedTasteForRound,
               persistentBranch: true,
               consecutiveStallRounds,
+              autonomousStallPivot: isV8,
             }),
             model: resolveAntigravityModel(founderModel),
             workspace: { type: 'existing_worktree', worktreePath },
@@ -4944,12 +5041,22 @@ function makePandoraV7Body() {
             break;
           }
 
-          // Code-level 2-round stall pivot escalation so Pandora never spins endlessly on a plateau
-          const isStallPivot =
-            enforced.action === 'escalate_human' ||
-            (enforced.action === 'execute' &&
-              consecutiveStallRounds >= 2 &&
-              Boolean(roundScout?.plateauAlert));
+          // v8 only escalates to the owner when a real "ask" door is crossed; stall pivots run autonomously.
+          // v7 preserves its original 2-round stall pivot escalation for replay compatibility.
+          const isStallPivot = isV8
+            ? enforced.action === 'escalate_human' && enforced.askDoors.length > 0
+            : enforced.action === 'escalate_human' ||
+              (enforced.action === 'execute' &&
+                consecutiveStallRounds >= 2 &&
+                Boolean(roundScout?.plateauAlert));
+
+          if (isV8 && enforced.action === 'escalate_human' && enforced.askDoors.length === 0) {
+            if (verdict.chosenCutTitle && verdict.founderMessage.trim()) {
+              consecutiveStallRounds = 0;
+              approvedVerdict = { ...verdict, action: 'execute' };
+              break;
+            }
+          }
 
           if (isStallPivot) {
             const isStallOnly = enforced.action !== 'escalate_human' || enforced.askDoors.length === 0;
@@ -5122,6 +5229,28 @@ function makePandoraV7Body() {
           brief: execBrief,
           timeout: '4 hours',
         });
+
+        if (isV8 && workerThread) {
+          const dirtyCheck = yield* step(
+            `dirty-check-r${round}`,
+            { returns: Schema.Struct({ needsCommitNudge: Schema.Boolean }) },
+            Effect.tryPromise(async () => {
+              const headSha = await runGit(worktreePath, ['rev-parse', 'HEAD']);
+              if (headSha && headSha !== prevHeadSha) {
+                return { needsCommitNudge: false };
+              }
+              const porcelain = await runGit(worktreePath, ['status', '--porcelain']);
+              return { needsCommitNudge: porcelain.trim().length > 0 };
+            })
+          );
+          if (dirtyCheck.needsCommitNudge) {
+            yield* agent(`worker-r${round}-commit-nudge`, {
+              thread: workerThread,
+              brief: `Your last turn paused with uncommitted edits on \`${currentBranch}\`. Finish fast local verification and commit your r${round} changes cleanly to this branch now (do NOT push or land to \`${init.baseRef}\`).`,
+              timeout: '2 hours',
+            });
+          }
+        }
       }
 
       roundsOnCurrentThread += 1;
@@ -5153,6 +5282,9 @@ function makePandoraV7Body() {
           )
         );
         measureSummary = measured.output;
+        if (isV8) {
+          lastFastScoredSha = diff.headSha;
+        }
         if (fastScoreCmd === scoreCmd) {
           lastFullScoredSha = diff.headSha;
         }
@@ -5167,39 +5299,52 @@ function makePandoraV7Body() {
 
       if (diff.landed) {
         roundsSinceLand += 1;
-        const roundLocDelta = yield* step(
-          `loc-delta-r${round}`,
-          { returns: LocDeltaSchema },
-          Effect.tryPromise(async () => {
-            const range = await resolveDiffRange(worktreePath, prevHeadSha, diff.headSha);
-            const showRes = await execAsync(
-              'git',
-              ['diff', '--numstat', '-z', range],
-              { cwd: worktreePath }
-            );
-            const numstatPath = resolve(init.runDir, `round-${round}.numstat`);
-            writeFileSync(numstatPath, showRes.stdout || '');
-            const res = await execAsync('node', [
-              init.policyScript,
-              'loc-delta',
-              '--numstat-file',
-              numstatPath,
-              '--cwd',
-              worktreePath,
-            ]);
-            if (res.exitCode !== 0) {
-              throw new Error(`policy.mjs loc-delta failed: ${res.stderr || res.stdout}`);
-            }
-            return JSON.parse(res.stdout) as typeof LocDeltaSchema.Type;
-          })
-        );
-        cumulativeNetProdLoc += roundLocDelta.net;
-        const byPath = new Map(trackedCeilingFiles.map((f) => [f.path, f]));
-        for (const d of roundLocDelta.fileDeltas ?? []) {
-          if (!d.exists || d.lines < 900 || d.net < 0) byPath.delete(d.path);
-          else if (d.net > 0 && d.lines >= 900) byPath.set(d.path, { path: d.path, lines: d.lines });
+        if (!isV8) {
+          const roundLocDelta = yield* step(
+            `loc-delta-r${round}`,
+            { returns: LocDeltaSchema },
+            Effect.tryPromise(async () => {
+              const range = await resolveDiffRange(worktreePath, prevHeadSha, diff.headSha);
+              const showRes = await execAsync(
+                'git',
+                ['diff', '--numstat', '-z', range],
+                { cwd: worktreePath }
+              );
+              const numstatPath = resolve(init.runDir, `round-${round}.numstat`);
+              writeFileSync(numstatPath, showRes.stdout || '');
+              const res = await execAsync('node', [
+                init.policyScript,
+                'loc-delta',
+                '--numstat-file',
+                numstatPath,
+                '--cwd',
+                worktreePath,
+              ]);
+              if (res.exitCode !== 0) {
+                throw new Error(`policy.mjs loc-delta failed: ${res.stderr || res.stdout}`);
+              }
+              return JSON.parse(res.stdout) as typeof LocDeltaSchema.Type;
+            })
+          );
+          cumulativeNetProdLoc += roundLocDelta.net;
+          const byPath = new Map(trackedCeilingFiles.map((f) => [f.path, f]));
+          for (const d of roundLocDelta.fileDeltas ?? []) {
+            if (!d.exists || d.lines < 900 || d.net < 0) byPath.delete(d.path);
+            else if (d.net > 0 && d.lines >= 900) byPath.set(d.path, { path: d.path, lines: d.lines });
+          }
+          trackedCeilingFiles = [...byPath.values()];
+          yield* step(
+            `save-loc-r${round}`,
+            { returns: Schema.Void },
+            Effect.sync(() => {
+              const rSign = roundLocDelta.net >= 0 ? '+' : '';
+              const cSign = cumulativeNetProdLoc >= 0 ? '+' : '';
+              appendRoadmapLines(init.runDir, '## Cumulative Net Prod LOC', [
+                `- [r${round} branch] ${rSign}${roundLocDelta.net} prod LOC (+${roundLocDelta.added}/-${roundLocDelta.deleted} across ${roundLocDelta.prodFiles} files) | Total: ${cSign}${cumulativeNetProdLoc}`,
+              ]);
+            })
+          );
         }
-        trackedCeilingFiles = [...byPath.values()];
         approvedTasteForRound = null;
         if (lastChallengerGaps.length <= 1) lastChallengerGaps = [];
 
@@ -5208,18 +5353,6 @@ function makePandoraV7Body() {
         } else {
           consecutiveStallRounds = 0;
         }
-
-        yield* step(
-          `save-loc-r${round}`,
-          { returns: Schema.Void },
-          Effect.sync(() => {
-            const rSign = roundLocDelta.net >= 0 ? '+' : '';
-            const cSign = cumulativeNetProdLoc >= 0 ? '+' : '';
-            appendRoadmapLines(init.runDir, '## Cumulative Net Prod LOC', [
-              `- [r${round} branch] ${rSign}${roundLocDelta.net} prod LOC (+${roundLocDelta.added}/-${roundLocDelta.deleted} across ${roundLocDelta.prodFiles} files) | Total: ${cSign}${cumulativeNetProdLoc}`,
-            ]);
-          })
-        );
 
         const summary = yield* step(
           `round-summary-r${round}`,
@@ -5280,7 +5413,7 @@ workflow(
   makePandoraBody(6)
 );
 
-export default workflow(
+workflow(
   'pandora',
   {
     version: 7,
@@ -5292,5 +5425,19 @@ export default workflow(
       'stall-pivot': 'Pandora sustained-plateau pivot',
     },
   },
-  makePandoraV7Body()
+  makePandoraV7Body(7)
+);
+
+export default workflow(
+  'pandora',
+  {
+    version: 8,
+    payload: PayloadSchema,
+    asks: {
+      'one-way-door': 'Pandora one-way door',
+      'launch-proposal': 'Pandora launch proposal',
+      'taste-batch': 'Pandora batched taste & scope calls',
+    },
+  },
+  makePandoraV7Body(8)
 );
