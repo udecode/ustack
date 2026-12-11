@@ -289,6 +289,15 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /version:\s*4/);
     assert.match(wfSource, /version:\s*5/);
     assert.match(wfSource, /version:\s*6/);
+    assert.match(wfSource, /version:\s*7/);
+    assert.match(wfSource, /makePandoraV7Body/);
+    assert.match(wfSource, /runMilestoneQualityGate/);
+    assert.match(wfSource, /fastScoreCmd/);
+    assert.match(wfSource, /checkpointLand/);
+    assert.match(wfSource, /'stall-pivot':\s*'Pandora sustained-plateau pivot'/);
+    assert.match(wfSource, /ANTI-REVERT LAW/);
+    assert.match(wfSource, /Macro-architecture audit/);
+    assert.doesNotMatch(wfSource, /~10-20 files max/);
     assert.match(wfSource, /'launch-proposal':\s*'Pandora launch proposal'/);
     assert.match(wfSource, /'taste-batch':\s*'Pandora batched taste & scope calls'/);
     assert.match(wfSource, /notify-launch-proposal/);
@@ -350,7 +359,7 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /'log-cut'/);
     assert.match(wfSource, /'--score-file'/);
     assert.match(wfSource, /const execCommitMsg = diff\.commitMsg/);
-    assert.match(wfSource, /~10-20 files max/);
+    assert.match(wfSource, /no arbitrary file-count cap/);
   });
 
   it('auto-picks metric vs converge mode from goal, peers, consumers, and scoreCmd', () => {
@@ -554,8 +563,9 @@ describe('pandora policy and T3 workflow', () => {
         slug: 'global-history',
         visionSource: join(dir, 'VISION.md'),
       });
-      assert.match(proposal, /\*\*Pandora v6 Launch Proposal\*\*/);
+      assert.match(proposal, /\*\*Pandora v7 Launch Proposal\*\*/);
       assert.match(proposal, /Auto-picked mode:\*\* `converge`/);
+      assert.match(proposal, /Persistent branch/);
       assert.match(proposal, /Peers:\*\* Notion, Google Docs/);
       assert.match(proposal, /Consumers:\*\* private-apps\/space, private-apps\/paper/);
       assert.match(proposal, /Out of scope \/ blocked/);
@@ -614,7 +624,7 @@ describe('pandora policy and T3 workflow', () => {
         { encoding: 'utf-8' }
       );
       assert.equal(propRes.status, 0);
-      assert.match(JSON.parse(propRes.stdout).proposal, /Pandora v6 Launch Proposal/);
+      assert.match(JSON.parse(propRes.stdout).proposal, /Pandora v7 Launch Proposal/);
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }

@@ -395,6 +395,7 @@ export function formatLaunchProposal({
   peers = [],
   consumers = [],
   scoreCmd = '',
+  fastScoreCmd = '',
   outOfScope = [],
   maxRounds = DEFAULT_MAX_ROUNDS[resolvedMode] ?? 4,
   maxNetProdLoc = DEFAULT_MAX_NET_PROD_LOC[resolvedMode] ?? 1500,
@@ -404,9 +405,10 @@ export function formatLaunchProposal({
   const consumerList = normalizeList(consumers);
   const outList = normalizeList(outOfScope);
   const lines = [
-    `**Pandora v6 Launch Proposal** (\`${slug}\`)`,
+    `**Pandora v7 Launch Proposal** (\`${slug}\`)`,
     '',
     `- **Auto-picked mode:** \`${resolvedMode}\` (${modeReason})`,
+    `- **Execution model:** Persistent branch -> \`Scout -> Confess -> Founder -> Exec\` inner loop (no arbitrary file-count cap, fast local checks) -> one cohesive 3-model review + full verification + land per milestone/exit (2-round stall triggers owner pivot card).`,
     `- **Vision-aligned goal:** ${goal}`,
     `- **Vision guardrails:** ${visionSource ? `\`${visionSource}\` + ` : ''}first-principles redesign (KISS, hard cuts over glue), zero speculative substrate/core bloat, architectural simplicity without arbitrary line caps.`,
   ];
@@ -414,15 +416,18 @@ export function formatLaunchProposal({
     lines.push(
       `- **Peers:** ${peerList.length > 0 ? peerList.join(', ') : '(Scout discovers top live + OSS peers in r1)'}`,
       `- **Consumers:** ${consumerList.length > 0 ? consumerList.join(', ') : '(Scout audits downstream apps/packages)'}`,
-      `- **Stop gate:** Independent cross-model Blind Challenger finds 0 proven P0/P1 gaps (or 2 zero-progress rounds / max ${maxRounds} rounds).`
+      `- **Stop gate:** Independent cross-model Blind Challenger finds 0 proven P0/P1 gaps (or max ${maxRounds} rounds; 2-round stall pings owner).`
     );
     if (scoreCmd) {
       lines.push(`- **Secondary metric check:** \`${scoreCmd}\``);
     }
   } else {
     lines.push(
-      `- **Scoreboard:** \`${scoreCmd || '(none)'}\``,
-      `- **Stop gate:** Scoreboard meets target or max ${maxRounds} rounds.`
+      `- **Scoreboard (milestone/exit):** \`${scoreCmd || '(none)'}\``,
+      ...(fastScoreCmd && fastScoreCmd !== scoreCmd
+        ? [`- **Fast inner-round check:** \`${fastScoreCmd}\``]
+        : []),
+      `- **Stop gate:** Scoreboard meets target or max ${maxRounds} rounds (2-round stall pings owner).`
     );
   }
   if (outList.length > 0) {

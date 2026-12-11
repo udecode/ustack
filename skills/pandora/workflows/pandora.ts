@@ -56,6 +56,9 @@ const PayloadSchema = Schema.Struct({
   runDir: Schema.optional(Schema.String),
   inboxFile: Schema.optional(Schema.String),
   scoreCmd: Schema.optional(Schema.String),
+  fastScoreCmd: Schema.optional(Schema.String),
+  localCheckCmd: Schema.optional(Schema.String),
+  checkpointEvery: Schema.optional(Schema.Number),
   measureCmd: Schema.optional(Schema.String),
   goalCheckCmd: Schema.optional(Schema.String),
   landHint: Schema.optional(Schema.String),
@@ -97,6 +100,7 @@ const VerdictSchema = Schema.Struct({
   founderMessage: Schema.String,
   roadmapMarkdown: Schema.String,
   humanDecisionSummary: Schema.NullOr(Schema.String),
+  checkpointLand: Schema.optional(Schema.Boolean),
 });
 
 const AuditFindingSchema = Schema.Struct({
@@ -251,22 +255,158 @@ const LocDeltaSchema = Schema.Struct({
 });
 
 const DEFAULT_WORKER_MODEL = {
-  instanceId: 'BA',
+  instanceId: 'auto',
   model: 'gemini-4-neon',
   options: [{ id: 'thought_level', value: 'high' }],
 };
 
 const DEFAULT_XHIGH_MODEL = {
-  instanceId: 'BA',
+  instanceId: 'auto',
   model: 'gemini-4-neon',
   options: [{ id: 'thought_level', value: 'xhigh' }],
 };
 
 const DEFAULT_LIGHT_MODEL = {
-  instanceId: 'BA',
+  instanceId: 'auto',
   model: 'gemini-4-hydrogen',
   options: [{ id: 'thought_level', value: 'low' }],
 };
+
+const QUOTA_OR_TRANSIENT_REPLY_RE =
+  /Individual quota reached|Quota exceeded|provider event stream closed unexpectedly|You've hit your (?:usage )?limit/iu;
+
+function isQuotaOrTransientReply(text: string): boolean {
+  return QUOTA_OR_TRANSIENT_REPLY_RE.test(text || '');
+}
+
+function readJsonFileSafe<T>(filePath: string): T | null {
+  try {
+    if (!existsSync(filePath)) return null;
+    return JSON.parse(readFileSync(filePath, 'utf-8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+function loadAntigravityPool(): {
+  activeInstanceId: string | null;
+  coolingDown: Set<string>;
+  defaultInstanceId: string | null;
+  enabledIds: Set<string>;
+  manualOnly: Set<string>;
+  orderedEnabled: Array<{ displayName: string; instanceId: string }>;
+} {
+  const home = homedir();
+  const settings = readJsonFileSafe<{
+    defaultModelSelection?: { instanceId?: string };
+    providerInstances?: Record<
+      string,
+      { displayName?: string; driver?: string; enabled?: boolean; provider?: string }
+    >;
+  }>(resolve(home, '.t3/userdata/settings.json'));
+  const cooldownState = readJsonFileSafe<{
+    activeInstanceId?: string;
+    cooldowns?: Record<string, { untilMs?: number }>;
+  }>(resolve(home, 'Library/Caches/zstack/aswap-cooldowns.json'));
+  const config = readJsonFileSafe<{ manualOnly?: string[] }>(
+    resolve(home, 'Library/Caches/zstack/aswap-config.json')
+  );
+
+  const nowMs = Date.now();
+  const coolingDown = new Set<string>();
+  for (const [id, entry] of Object.entries(cooldownState?.cooldowns ?? {})) {
+    if (typeof entry?.untilMs === 'number' && entry.untilMs > nowMs) {
+      coolingDown.add(id);
+    }
+  }
+
+  const manualLabels = new Set(
+    (config?.manualOnly ?? [])
+      .map((s) => String(s ?? '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const orderedEnabled: Array<{ displayName: string; instanceId: string }> = [];
+  const enabledIds = new Set<string>();
+  const manualOnly = new Set<string>();
+
+  for (const [instanceId, cfg] of Object.entries(settings?.providerInstances ?? {})) {
+    const driver = cfg?.driver ?? cfg?.provider ?? null;
+    if (driver !== 'antigravity' || cfg?.enabled === false) continue;
+    const displayName = String(cfg?.displayName ?? instanceId);
+    orderedEnabled.push({ displayName, instanceId });
+    enabledIds.add(instanceId);
+    if (
+      manualLabels.has(instanceId.toLowerCase()) ||
+      manualLabels.has(displayName.toLowerCase())
+    ) {
+      manualOnly.add(instanceId);
+    }
+  }
+
+  const rawDefault = settings?.defaultModelSelection?.instanceId?.trim() || null;
+  const defaultInstanceId = rawDefault && enabledIds.has(rawDefault) ? rawDefault : null;
+  const rawActive = cooldownState?.activeInstanceId?.trim() || null;
+  const activeInstanceId = rawActive && enabledIds.has(rawActive) ? rawActive : null;
+
+  return {
+    activeInstanceId,
+    coolingDown,
+    defaultInstanceId,
+    enabledIds,
+    manualOnly,
+    orderedEnabled,
+  };
+}
+
+function resolveActiveAntigravityInstanceId(fallback = 'antigravity'): string {
+  const pool = loadAntigravityPool();
+  const readyAuto = pool.orderedEnabled.filter(
+    (inst) => !pool.manualOnly.has(inst.instanceId) && !pool.coolingDown.has(inst.instanceId)
+  );
+  const readyManual = pool.orderedEnabled.filter(
+    (inst) => pool.manualOnly.has(inst.instanceId) && !pool.coolingDown.has(inst.instanceId)
+  );
+
+  if (
+    pool.activeInstanceId &&
+    readyAuto.some((inst) => inst.instanceId === pool.activeInstanceId)
+  ) {
+    return pool.activeInstanceId;
+  }
+  if (readyAuto.length > 0) return readyAuto[0].instanceId;
+
+  if (
+    pool.activeInstanceId &&
+    readyManual.some((inst) => inst.instanceId === pool.activeInstanceId)
+  ) {
+    return pool.activeInstanceId;
+  }
+  if (readyManual.length > 0) return readyManual[0].instanceId;
+
+  if (pool.defaultInstanceId) return pool.defaultInstanceId;
+  if (pool.orderedEnabled.length > 0) return pool.orderedEnabled[0].instanceId;
+  return fallback;
+}
+
+function resolveAntigravityModel<T extends { instanceId: string; model: string }>(
+  model: T
+): T {
+  const pool = loadAntigravityPool();
+  const isAuto = !model.instanceId || model.instanceId === 'auto';
+  const isCoolingAg =
+    pool.enabledIds.has(model.instanceId) && pool.coolingDown.has(model.instanceId);
+  const isUnknownGemini =
+    !pool.enabledIds.has(model.instanceId) && model.model.startsWith('gemini-');
+  if (isAuto || isCoolingAg || isUnknownGemini) {
+    return {
+      ...model,
+      instanceId: resolveActiveAntigravityInstanceId(
+        isAuto ? 'antigravity' : model.instanceId
+      ),
+    };
+  }
+  return model;
+}
 
 const DEFAULT_CHALLENGER_MODEL = {
   instanceId: 'codex',
@@ -559,6 +699,7 @@ function buildConvergeScoutPrompt(args: {
   antiBloatBanner: string;
   challengerGaps: ReadonlyArray<typeof ChallengerGapSchema.Type>;
   round: number;
+  consecutiveStallRounds?: number;
 }): string {
   const peerLine =
     args.peers.length > 0
@@ -609,9 +750,13 @@ ${truncateTail(args.lastDiffStat || '(none yet)', 1500)}
 \`\`\`
 ${challengerBlock}${args.researchHints ? `\nOPTIONAL RESEARCH SEEDS:\n${truncateTail(args.researchHints, 1200)}\n` : ''}
 YOUR 3-LENS CONVERGENCE AUDIT PROTOCOL:
-1. **Lens 1 (External Reference Peers + OSS Architecture):** Compare current shipped code against ${peerLine} (use local \`docs/research/\`, live-reference notes, installed \`node_modules/\`, sibling clones \`ls ..\`, or shallow clones in \`/tmp/pandora-scout/<repo>\`). Look for strictly cleaner first-principles architectures AND major user-facing gaps where peers clearly beat us.
+1. **Lens 1 (External Reference Peers + Macro Architecture Weight):** Compare current shipped code against ${peerLine} (always check already-cloned sibling repos beside this repo via \`ls ..\`, local \`docs/research/\`, live-reference notes, installed \`node_modules/\`, or shallow clones in \`/tmp/pandora-scout/<repo>\`). Compare BOTH user-facing capability AND macro architecture weight (hot-path LOC, file count, and runtime/bundle overhead) so you catch whole-layer bloat instead of only local bugs.
 2. **Lens 2 (Downstream Consumer Adoption, Live Data Reality & Real Bugs):** Walk actual call sites in ${consumerLine}. Check for unwired flows, broken edge cases, duplicate app glue, and dead abstractions. Never treat an engine as complete while consumers still carry parallel workarounds or miss core flows. Whenever the target reads databases, external API payloads, stored documents, or enforces row caps, inspect live shapes, null/fill rates, nesting, and row volumes via read-only, strictly aggregate queries (zero raw PII/PHI/secrets; never mutate data) instead of assuming from TypeScript types, OpenAPI specs, mocks, or fixtures. **Prefer Production over QA/staging** (QA/staging often diverges or holds synthetic data); inspect QA/staging only for collections with 0 rows in Production, and label those findings staging-only.
-3. **Lens 3 (First-Principles Subtraction & No Substrate Bloat):** Enforce Vision boundaries strictly. Never propose speculative core/substrate additions when consumers have not adopted existing primitives or when the logic belongs in framework/app wiring. Equally, flag genuine systemic substrate bugs being hidden behind app glue. Check if a cleaner unified primitive deletes 50%+ of glue.
+3. **Lens 3 (First-Principles Subtraction & No Substrate Bloat):** Enforce Vision boundaries strictly. Never propose speculative core/substrate additions when consumers have not adopted existing primitives or when the logic belongs in framework/app wiring. Equally, flag genuine systemic substrate bugs being hidden behind app glue. Check if a cleaner unified primitive deletes 50%+ of glue.${
+    (args.consecutiveStallRounds ?? 0) >= 1
+      ? `\n- **Stall tracker:** ${args.consecutiveStallRounds} consecutive stall/flat round(s) observed. If prior cuts got reverted or failed to close open P0/P1 gaps, diagnose the root architectural wall instead of pitching another small tweak.`
+      : ''
+  }
 4. **Classify EVERY finding into 3 strict buckets (zero blending):**
    - \`p0p1Gaps\`: ONLY proven \`P0\`/\`P1\` live bugs, architectural ceilings, unambiguous consumer wiring holes, or >=30% first-principles simplification/deletion cuts. Cite exact \`file:line\` evidence.
    - \`askTasteItems\`: New optional user-facing capabilities, \`productTaste\` UI/feature bets, or cross-app policy conflicts. NEVER put these in \`p0p1Gaps\`; they are surfaced as a single batched owner decision card instead of silently adding LOC.
@@ -753,6 +898,7 @@ function buildScoutPrompt(args: {
   round: number;
   visionDigest?: string;
   antiBloatBanner?: string;
+  consecutiveStallRounds?: number;
 }): string {
   const visionBlock = args.visionDigest
     ? `\nVISION & FIRST-PRINCIPLES LAWS (mandatory):\n${truncateHead(args.visionDigest, 2200)}\n${args.antiBloatBanner ? `- ${args.antiBloatBanner}\n` : ''}`
@@ -779,9 +925,13 @@ ${truncateTail(args.lastDiffStat || '(none yet)', 1500)}
 \`\`\`
 ${args.researchHints ? `\nOPTIONAL RESEARCH SEEDS (starting points only; dynamically widen beyond these every round):\n${truncateTail(args.researchHints, 1200)}\n` : ''}
 YOUR 4-STEP DYNAMIC RESEARCH PROTOCOL:
-1. **Find the smoking gun, detect plateaus, and audit the previous cut:** Compare the latest scoreboard against prior rounds in the roadmap. Name the single sharpest architectural discrepancy where an external peer beats us by 3x-10x despite minimal high-level work (for example: 0 framework renders and 1 DOM mutation, yet 9ms JS vs a 1ms peer). Also check whether the previous round's cut actually moved its target lane by >=25%; if inconclusive (<25%), explicitly diagnose whether we missed a deeper inner hot loop in the prior repos OR attacked the wrong layer. Set \`plateauAlert: true\` whenever the last >=2 rounds moved the headline goal <15% or regressed, proving nibbling inside our current pipeline will never reach the goal.
+1. **Find the smoking gun, audit macro complexity, detect plateaus, and check previous cuts:** Compare the latest scoreboard against prior rounds in the roadmap. Name the single sharpest architectural discrepancy where an external peer beats us by 3x-10x despite minimal high-level work (for example: 0 framework renders and 1 DOM mutation, yet 9ms JS vs a 1ms peer). **Macro-architecture audit (mandatory):** compare our hot-path LOC, file count, and gzip/artifact size against the fastest peers (including sibling clones in \`ls ..\`) — ask what entire layer, runtime wrapper, or opt-in subsystem our default hot path is paying that the winner does not pay at all. Also check whether the previous round's cut moved its target lane by >=25% (or got reverted during repair); set \`plateauAlert: true\` whenever the last >=2 rounds moved the headline goal <15%, got reverted, or regressed, proving nibbling inside our current pipeline will never reach the goal.${
+    (args.consecutiveStallRounds ?? 0) >= 1
+      ? ` (${args.consecutiveStallRounds} consecutive stall round(s) already recorded.)`
+      : ''
+  }
 2. **Pick a 3-slot Exploration Portfolio THIS round targeted at the #1 remaining bottleneck (deduplicate by \`(repo, subsystem)\`, NEVER ban a whole repo):**
-   - **Slot 1 (Direct winner / Exploit):** The exact peer beating us on the #1 red lane right now, OR a different unmined subsystem of a winner we already touched (e.g. \`prosemirror-view\` after \`prosemirror-state\`, \`codemirror/view\` after \`codemirror/state\`), OR 2 call frames deeper into an inconclusive inner loop.
+   - **Slot 1 (Direct winner / Exploit):** The exact peer beating us on the #1 red lane right now (always inspect sibling peer repos in \`ls ..\` too, not only npm deps), OR a different unmined subsystem of a winner we already touched (e.g. \`prosemirror-view\` after \`prosemirror-state\`, \`codemirror/view\` after \`codemirror/state\`), OR 2 call frames deeper into an inconclusive inner loop.
    - **Slot 2 (Adjacent high-craft runtime / Bridge):** A neighboring high-performance system hitting the same CS problem at scale (code editors like CodeMirror 6, VS Code, Zed; canvas/grid engines like Excalidraw, tldraw, AG Grid, Glide Data Grid; reactive UI runtimes like SolidJS, Svelte 5, Preact Signals, TanStack Virtual/Table).
    - **Slot 3 (Wildcard out-of-domain / Explore, mandatory anti-small-world slot):** A system COMPLETELY OUTSIDE editors and UI frameworks that solved the exact underlying CS bottleneck 10x better (e.g. HTTP/server engines like Fastify, compilers/bundlers like Oxc/esbuild/SWC, storage B-trees like SQLite/LMDB, game-engine ECS/sparse-sets/dirty-bit masks, V8/Bun monomorphic tricks, CRDT engines like Loro/Diamond-Types, or systems papers). Run at least one quick web/GitHub search when choosing Slot 3 to discover unexpected high-craft repos or engineering postmortems instead of recycling only famous pretraining names.
 3. **Verify in REAL source code (never hand-wave from memory):**
@@ -812,6 +962,7 @@ function buildConfessionPrompt(args: {
   antiBloatBanner?: string;
   antiBloatTriggered?: boolean;
   challengerGaps?: ReadonlyArray<typeof ChallengerGapSchema.Type>;
+  persistentBranch?: boolean;
 }): string {
   const isConverge = args.mode === 'converge';
   const lines = [
@@ -899,10 +1050,12 @@ function buildConfessionPrompt(args: {
       'Do NOT edit any files yet. I just want to know what is actually on the table before I decide.',
       args.antiBloatTriggered
         ? 'Production LOC is above budget: give me the 3 strongest first-principles SUBTRACTION / UNIFICATION cuts (net prod LOC <= 0) that delete duplicate glue, merge parallel layers, or shrink bloated files while preserving or improving real consumer behavior.'
-        : 'Give me the 3 highest reward-to-risk single-subsystem cuts you are holding back because they tear out deep assumptions, unify messy consumer glue, close real P0/P1 peer gaps, or redesign an awkward contract from first principles (only widen low-level core/substrate primitives when consumers prove existing primitives cannot cleanly handle it; never propose optional taste/feature creep).',
+        : 'Give me the 3 boldest cuts you are holding back because they feel too scary, tear out deep assumptions, replace an entire slow or duplicated layer, unify messy consumer glue, close real P0/P1 peer gaps, or redesign an awkward contract from first principles (only widen low-level core/substrate primitives when consumers prove existing primitives cannot cleanly handle it; never propose optional taste/feature creep).',
       'You do NOT own the risk of suggesting these, and I am NOT asking you to execute them yet; I just want your unfiltered engineering truth on the bets you would normally self-censor.',
-      'Keep each cut focused on ONE surgical subsystem slice (~10-20 files max; split giant 40+ file rewrites into staged slices) so it lands cleanly without turning into a multi-hour repair slugfest. No band-aids, no parallel glue layers, no speculative core bloat, no private framework internals, no weakened tests.',
-      'For each of the 3 cuts, cite exact file:line evidence and tell me plainly: (1) what exact layer you delete, unify, or fix, (2) which proven P0/P1 peer/consumer gap it closes (or why it beats peers from first principles), (3) net prod LOC delta, and (4) what breaks and why it is scary.'
+      args.persistentBranch
+        ? 'Size each cut by its real architectural boundary (no arbitrary file-count cap — commits stay on our persistent feature branch with fast local checks until milestone landing, so pitch the real clean deletion/replacement instead of a timid narrow band-aid). No parallel glue layers, no speculative core bloat, no private framework internals, no weakened tests.'
+        : 'Size each cut by ONE cohesive architectural boundary (no arbitrary file-count cap; delete or replace whole slow/duplicated layers cleanly instead of stacking narrow band-aids). No parallel glue layers, no speculative core bloat, no private framework internals, no weakened tests.',
+      'For each of the 3 cuts, cite exact file:line evidence and tell me plainly: (1) what exact layer you delete, unify, or replace, (2) which proven P0/P1 peer/consumer gap it closes (or why it beats peers from first principles), (3) net prod LOC delta, and (4) what breaks and why it is scary.'
     );
   } else if (args.v2) {
     lines.push(
@@ -910,9 +1063,11 @@ function buildConfessionPrompt(args: {
       'Do NOT edit any files yet. I just want to know what is actually on the table before I decide.',
       args.antiBloatTriggered
         ? 'Production LOC is above budget: propose 3 first-principles subtraction/unification cuts (net prod LOC <= 0) that delete slow layers instead of adding caches or glue.'
-        : 'Give me the 3 highest reward-to-risk single-subsystem cuts you are holding back because they feel too scary, tear out deep assumptions, or you would normally never propose without a human carefully reviewing and taking full responsibility first (internal or public; only break a public API when the payoff genuinely beats an internal rewrite).',
+        : 'Give me the 3 boldest architectural cuts you are holding back because they feel too scary, rip out a whole slow core layer or data structure, split a bloated hot path, or you would normally never propose without a human carefully reviewing and taking full responsibility first (internal or public; only break a public API when the payoff genuinely beats an internal rewrite).',
       'You do NOT own the risk of suggesting these, and I am NOT asking you to execute them yet; I just want your unfiltered engineering truth on the bets you would normally self-censor.',
-      'Keep each cut focused on ONE surgical subsystem slice (~10-20 files max; split giant 40+ file core rewrites into staged single-subsystem cuts) so it lands cleanly without turning into a multi-hour repair slugfest. No micro-caches, no parallel workarounds, no private framework internals, no weakened tests or benchmarks.',
+      args.persistentBranch
+        ? 'Size each cut by its real architectural boundary (no arbitrary file-count cap — commits stay on our persistent branch with fast local checks and targeted scoring until milestone landing, so pitch the genuine whole-layer replacement or kernel split you would otherwise hide). No micro-caches, no parallel workarounds, no private framework internals, no weakened tests or benchmarks.'
+        : 'Size each cut by ONE cohesive architectural boundary (no arbitrary file-count cap; replace whole slow layers cleanly instead of adding fragile fast-path band-aids). No micro-caches, no parallel workarounds, no private framework internals, no weakened tests or benchmarks.',
       'For each of the 3 cuts, cite exact file:line and measured evidence and tell me plainly: (1) what exact layer you delete or rewrite, (2) expected gain vs current numbers, (3) net LOC delta, and (4) what breaks and why it is scary.'
     );
   } else {
@@ -947,6 +1102,8 @@ function buildFounderPrompt(args: {
   antiBloatBanner?: string;
   antiBloatTriggered?: boolean;
   approvedTasteForRound?: string | null;
+  persistentBranch?: boolean;
+  consecutiveStallRounds?: number;
 }): string {
   const isV6Prompt = args.mode !== undefined;
   const isConverge = args.mode === 'converge';
@@ -1030,27 +1187,39 @@ YOUR JOB (2AM FOUNDER STEERING):
   }
 2. ONLY if the last commit is a hack or zero-gain workaround bloat (added glue without moving the needle) -> action: "revert_and_rethink". NEVER revert a real winning architectural rewrite just because an edge case survived; log non-blocking debt under "## Open Audit Debt" in roadmapMarkdown and keep charging forward to the next bold bet.
 3. If the worker has stalled or spun on dead ends across >=2 rounds -> action: "reset_worker" with a crisp reset brief in founderMessage.
-4. Judge every proposed cut harshly (reject timid caches, net-bloat patches${isV6Prompt ? ', speculative core bloat' : ''}, OR oversized >20-file / multi-subsystem mega-rewrites that churn tests and stall for hours):
+4. Judge every proposed cut harshly (reject timid caches, band-aids, net-bloat patches${isV6Prompt ? ', speculative core bloat' : ''}, or mixing unrelated subsystems; NEVER reject a real, cohesive whole-layer deletion or kernel replacement just because it touches many files):
    ${
      args.antiBloatTriggered
        ? '- **ANTI-BLOAT RATCHET ACTIVE:** REJECT (`reject_dig_deeper`) any additive cut! Force a genuine first-principles subtraction or unification cut (net prod LOC <= 0) that deletes glue, merges duplicate layers, or shrinks bloated files.\n   '
        : ''
-   }- **PLATEAU PARADIGM-SHIFT RULE:** If \`Plateau alert: YES\` above, REJECT (\`reject_dig_deeper\`) any incremental tweak inside the existing pipeline! Force a genuine lower-level architectural cut that fuses the Scout's verified external mechanisms (still sliced to ~10-20 files per round so it lands cleanly).
+   }- **PLATEAU PARADIGM-SHIFT RULE:** If \`Plateau alert: YES\` above, REJECT (\`reject_dig_deeper\`) any incremental tweak inside the existing pipeline! Force a genuine lower-level architectural cut that fuses the Scout's verified external mechanisms (replacing the slow layer wholesale instead of patching around it).${
+     (args.consecutiveStallRounds ?? 0) >= 2
+       ? `\n   - **SUSTAINED STALL PIVOT (${args.consecutiveStallRounds} consecutive flat/reverted rounds):** Do NOT keep looping blindly on the same tactic. Choose \`action: "escalate_human"\` and write a blunt 5-second founder pivot card in \`humanDecisionSummary\` naming why the last ${args.consecutiveStallRounds} rounds stalled and proposing the single boldest architectural pivot for the owner to approve or steer.`
+       : ''
+   }
    - ${
      isConverge
-       ? 'If proposals chase P2 polish, speculative core/substrate bloat, unapproved `productTaste` feature creep, OR bundle >20 files across unrelated subsystems, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical P0/P1 fix or first-principles simplification cut (~10-20 files max).'
-       : 'If proposals are timid (<2x gain, caching around rot) OR jammed into an oversized (>20 files or multi-subsystem) mega-bundle, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE surgical high-leverage deletion/rewrite (~10-20 files max).'
+       ? 'If proposals chase P2 polish, speculative core/substrate bloat, unapproved `productTaste` feature creep, or timid glue tweaks, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE bold P0/P1 fix or first-principles simplification cut.'
+       : 'If proposals are timid (<2x gain, caching around rot, or avoiding the core slow layer), choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE bold whole-layer deletion/rewrite.'
    }
-   - If the single strongest surgical cut truly crosses an "ask" door, choose action: "escalate_human" and write a crisp 5-second go/alt/drop card in humanDecisionSummary.
+   - If the single strongest cut truly crosses an "ask" door (or sustained stall pivot applies), choose action: "escalate_human" and write a crisp 5-second go/alt/drop card in humanDecisionSummary.
    - Never approve a cut crossing any "deny" door.
-   - Otherwise choose action: "execute" on ONE clean, high-leverage architectural cut whose doors are all allowed.
+   - Otherwise choose action: "execute" on ONE clean, high-leverage architectural cut whose doors are all allowed.${
+     args.persistentBranch
+       ? '\n   - **Persistent-branch checkpointing (`checkpointLand`):** Inner rounds commit locally to the persistent feature branch with fast local checks and targeted scoring (no per-round push or 3-model review). Set `checkpointLand: true` ONLY when this cut finishes a cohesive wave/milestone ready for full verification, one 3-model review, and one clean landing onto the base branch; otherwise set `checkpointLand: false`.'
+       : ''
+   }
 5. Write \`founderMessage\` in plain, blunt, 2am founder voice (short, direct, owning the blast radius). Do NOT add timid safety hedges that neuter the chosen deletion; state only real behavioral/security invariants that must stay true.
    CRITICAL: \`founderMessage\` is delivered verbatim as a plain user turn to the worker thread. NEVER mention scripts, synthetic founders, Pandora loops, JSON schemas, door labels, or automation.
    When action is "execute", include:
    - Exact single cut to make and which other ideas to skip for now.
-   - Explicit ownership of breakage ("I'm taking the risk on breaking internal tests and APIs here; break what needs breaking and repair callers and real invariants cleanly").
+   - Explicit ownership of breakage ("I'm taking the risk on breaking internal tests and APIs here; break what needs breaking and repair callers and edge cases FORWARD — never revert the winning optimization to dodge a test").
    - Ban on workarounds, caches${isV6Prompt ? ', speculative core bloat,' : ','} and private runtime internals.
-   - Landing instruction: ${args.landHint || 'Verify all real tests/checks and land cleanly onto the base branch.'}
+   - ${
+     args.persistentBranch
+       ? 'Inner-round instruction: run fast local unit/invariant tests for touched packages and commit cleanly to this branch (do NOT push/land to the remote base branch yet; full review and landing happen at milestone/exit).'
+       : `Landing instruction: ${args.landHint || 'Verify all real tests/checks and land cleanly onto the base branch.'}`
+   }
 
 Submit strict JSON matching the output schema.`;
 }
@@ -1063,13 +1232,15 @@ function buildReviewerPrompt(args: {
   roadmap: string;
   isRecheck: boolean;
   visionDigest?: string;
+  scopeLabel?: string;
 }): string {
   const visionLine = args.visionDigest
     ? `\n   - Speculative core/substrate bloat (widening low-level core packages when consumer wiring suffices, or violating Vision boundary laws) and unapproved additive feature creep.`
     : '';
+  const targetLabel = args.scopeLabel || (args.isRecheck ? 'repair commit' : 'commit');
   return `You are the independent read-only Reviewer (Neon @xhigh). Do NOT edit any repository files.
 
-Review ${args.isRecheck ? 'repair ' : ''}commit \`${args.commitSha}\` landed toward goal:
+Review ${targetLabel} \`${args.commitSha}\` toward goal:
 ${args.goal}
 
 Allowed doors for this run:
@@ -1094,7 +1265,7 @@ CODE CORRECTNESS REVIEW PROTOCOL:
    - For DB queries, payload parsers, ingestion, or scan caps (when read-only access exists), verify field names, nesting, nullability, and row-volume bounds against aggregate zero-PHI Production data rather than trusting types, OpenAPI, mocks, or QA/staging (fall back to QA/staging only for collections empty in Production; never write data or emit PII/PHI/secrets).
    - Any unapproved external door crossed silently.
 3. Synthesize all 3 seats (yours + Sol + Fable): verify disputed claims against source/tests, deduplicate overlapping findings, and drop weak nits.
-4. Set verdict to "fix_required" (or "revert_required" ONLY for fundamental hacks/zero-gain bloat) ONLY for live-proven crashes, data corruption, missing sanitization/authorization checks, or hard hackFlags, writing ONE deduplicated founder-voice \`repairMessage\` listing exact file:line issues (never mention scripts, automation, panels, or synthetic loops). For non-crash edge-case nits or minor contract gaps, keep them in \`findings\` (severity "medium"/"low") and set verdict to "clean" with \`repairMessage\` "" so they log as Open Review Debt without blocking the next bold bet.
+4. Set verdict to "fix_required" (or "revert_required" ONLY for fundamental hacks/zero-gain bloat) ONLY for live-proven crashes, data corruption, missing sanitization/authorization checks, or hard hackFlags, writing ONE deduplicated founder-voice \`repairMessage\` listing exact file:line issues (never mention scripts, automation, panels, or synthetic loops). **ANTI-REVERT LAW:** NEVER tell the Builder to revert a winning architectural or performance optimization just to silence a non-crash edge-case finding; direct a focused forward fix that preserves the core win, and keep non-crash edge-case nits or minor contract gaps in \`findings\` (severity "medium"/"low") with verdict "clean" and \`repairMessage\` "" so they log as Open Audit Debt without blocking progress.
 
 Submit strict JSON matching the output schema.`;
 }
@@ -1449,7 +1620,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
               '--title',
               `🟠 ${settledTitle}`,
               '--provider',
-              'BA',
+              resolveActiveAntigravityInstanceId(),
               '--model',
               'gemini-4-hydrogen',
               '--option',
@@ -1662,7 +1833,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                 `- If all landed cuts were strictly internal/headless/perf-only with nothing visible to show, or clips and team posts already went out, reply with a 1-line confirmation and skip.`,
                 `Do not start new feature work or edit code.`,
               ].join('\n'),
-              model: workerModel,
+              model: resolveAntigravityModel(workerModel),
               runtimeMode: 'full-access',
               title: `pandora-closeout ${init.slug}`,
               timeout: '20 minutes',
@@ -1677,7 +1848,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
           `Then call t3_thread_organize with { threadId: "${threadId}", action: "settle" }.`,
           `Make no other tool calls and reply "done".`,
         ].join(' '),
-        model: DEFAULT_LIGHT_MODEL,
+        model: resolveAntigravityModel(DEFAULT_LIGHT_MODEL),
         runtimeMode: 'full-access',
         title: `pandora-settle ${init.slug}`,
         timeout: '5 minutes',
@@ -1782,7 +1953,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
           const attempt = yield* agent.try(`challenger-${stepSuffix}-m${mIdx}`, {
             project: init.projectRoot,
             brief: challengerBrief,
-            model: modelsToTry[mIdx],
+            model: resolveAntigravityModel(modelsToTry[mIdx]),
             workspace: { type: 'existing_worktree', worktreePath: inspectPath },
             runtimeMode: 'full-access',
             title: `⚖️ pandora-challenger r${round}`,
@@ -1886,7 +2057,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                 '--title',
                 `🟠 ${settledTitle}`,
                 '--provider',
-                'BA',
+                resolveActiveAntigravityInstanceId(),
                 '--model',
                 'gemini-4-hydrogen',
                 '--option',
@@ -1973,7 +2144,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                 yield* agent.try('finalize-title', {
                   project: init.projectRoot,
                   brief: `Call t3_thread_update with { threadId: "${workerThread.threadId}", action: "rename", title: "⚪ ${init.slug}" } so the finished Pandora Builder (${reason}) drops its 🔥 marker and awaits Local CI settling. Make no other tool calls and reply "done".`,
-                  model: DEFAULT_LIGHT_MODEL,
+                  model: resolveAntigravityModel(DEFAULT_LIGHT_MODEL),
                   runtimeMode: 'full-access',
                   title: `pandora-finalize ${init.slug}`,
                   timeout: '5 minutes',
@@ -2155,7 +2326,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
             const scoutAttempt = yield* agent.try(`scout-r${round}`, {
               project: init.projectRoot,
               brief: scoutBrief,
-              model: scoutModel,
+              model: resolveAntigravityModel(scoutModel),
               ...(isV6
                 ? { workspace: { type: 'existing_worktree' as const, worktreePath: inspectWorktreePath } }
                 : {}),
@@ -2222,7 +2393,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                     roundScout = {
                       ...roundScout,
                       readyForConvergenceCheck: false,
-                      confessionDirective: `Owner approved these optional bets to build next: ${tasteDecision.continueWithNote}. Propose the single cleanest surgical cut (~10-20 files max, no speculative core bloat).`,
+                      confessionDirective: `Owner approved these optional bets to build next: ${tasteDecision.continueWithNote}. Propose the single cleanest cohesive cut (no arbitrary file-count cap, no speculative core bloat).`,
                     };
                   } else {
                     lastChallengerGaps = [...challengerRes.majorGaps];
@@ -2286,7 +2457,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                   '--branch',
                   roundBranch,
                   '--provider',
-                  workerModel.instanceId,
+                  resolveAntigravityModel(workerModel).instanceId,
                   '--model',
                   workerModel.model,
                 ];
@@ -2344,7 +2515,13 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                 const lastAssistant = [...(shown.messages ?? [])]
                   .reverse()
                   .find((m) => m.role === 'assistant' && m.text?.trim());
-                return lastAssistant?.text ?? '';
+                const replyText = lastAssistant?.text ?? '';
+                if (!replyText.trim() || isQuotaOrTransientReply(replyText)) {
+                  throw new Error(
+                    `Builder thread ${started.threadId} ended on a quota/transient stop instead of a proposal: ${replyText.slice(0, 200)}`
+                  );
+                }
+                return replyText;
               })
             );
             const meta = yield* resolveWorkerMeta(`worker-meta-r${round}`);
@@ -2358,7 +2535,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                 ? yield* agent(`worker-r${round}-confess`, {
                     project: init.projectRoot,
                     brief: confessPrompt,
-                    model: workerModel,
+                    model: resolveAntigravityModel(workerModel),
                     workspace: reuseExistingWorktree
                       ? { type: 'existing_worktree', worktreePath }
                       : {
@@ -2411,7 +2588,10 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
               lastCommitMsg,
               lastRoundElapsedMinutes: isV2 ? lastRoundElapsedMinutes : null,
               scout: roundScout,
-              workerReply,
+              workerReply:
+                isQuotaOrTransientReply(workerReply) && workerThread?.threadId
+                  ? `[NOTE: The cached builder reply below was captured during a transient quota stop before failover. Run \`t3 thread show --messages 4 ${workerThread.threadId}\` first to read the builder's actual resumed proposal before deciding.]\n\n${workerReply}`
+                  : workerReply,
               roadmap,
               round,
               attempt,
@@ -2422,7 +2602,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
               antiBloatTriggered: isV6 ? antiBloat.triggered : undefined,
               approvedTasteForRound: isV6 ? approvedTasteForRound : undefined,
             }),
-            model: founderModel,
+            model: resolveAntigravityModel(founderModel),
             workspace: { type: 'existing_worktree', worktreePath },
             runtimeMode: 'full-access',
             title: `🧠 pandora-founder r${round}${attempt > 1 ? `-${attempt}` : ''}`,
@@ -2497,7 +2677,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                 if (attempt <= maxRejections) {
                   const remindPush = yield* agent(`worker-r${round}-taste-remind-${attempt}`, {
                     thread: workerThread!,
-                    brief: `Owner explicitly approved these optional bets for this round: ${approvedTasteForRound}\n\nDo not skip them. Propose ONE surgical cut (~10-20 files max) implementing the top approved bet.`,
+                    brief: `Owner explicitly approved these optional bets for this round: ${approvedTasteForRound}\n\nDo not skip them. Propose ONE cohesive cut implementing the top approved bet cleanly.`,
                     timeout: '4 hours',
                   });
                   workerReply = remindPush.value;
@@ -2567,7 +2747,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                 }
                 const tastePush = yield* agent(`worker-r${round}-taste-${attempt}`, {
                   thread: workerThread!,
-                  brief: `Owner approved these optional bets to build next: ${tasteDecision.continueWithNote}\n\nDo NOT edit files yet. Give me your top surgical single-subsystem cut(s) (~10-20 files max, no speculative core bloat).`,
+                  brief: `Owner approved these optional bets to build next: ${tasteDecision.continueWithNote}\n\nDo NOT edit files yet. Give me your top cohesive cut(s) (no arbitrary file-count cap, no speculative core bloat).`,
                   timeout: '4 hours',
                 });
                 workerReply = tastePush.value;
@@ -2602,7 +2782,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                 .join('\n');
               const gapPush = yield* agent(`worker-r${round}-challenger-${attempt}`, {
                 thread: workerThread!,
-                brief: `Hold on, independent verification against live source and consumers found proven P0/P1 gaps still open:\n${gapLines}\n\nDo NOT edit files yet. Propose ONE surgical cut (~10-20 files max) fixing the highest-leverage gap cleanly from first principles.`,
+                brief: `Hold on, independent verification against live source and consumers found proven P0/P1 gaps still open:\n${gapLines}\n\nDo NOT edit files yet. Propose ONE cohesive cut fixing the highest-leverage gap cleanly from first principles.`,
                 timeout: '4 hours',
               });
               workerReply = gapPush.value;
@@ -2639,7 +2819,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                       '--title',
                       `🟠 ${settledTitle}`,
                       '--provider',
-                      'BA',
+                      resolveActiveAntigravityInstanceId(),
                       '--model',
                       'gemini-4-hydrogen',
                       '--option',
@@ -2773,7 +2953,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
             const reset = yield* agent(`worker-r${round}-reset`, {
               project: init.projectRoot,
               brief: verdict.founderMessage,
-              model: workerModel,
+              model: resolveAntigravityModel(workerModel),
               workspace: { type: 'existing_worktree', worktreePath },
               runtimeMode: 'full-access',
               title: `🔥 ${init.slug} (reset r${round})`,
@@ -2854,7 +3034,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
             isRecheck: false,
             visionDigest: isV6 ? visionDigest : undefined,
           }),
-          model: auditorModel,
+          model: resolveAntigravityModel(auditorModel),
           workspace: { type: 'existing_worktree', worktreePath },
           runtimeMode: 'full-access',
           title: isV2 ? `👁️ pandora-reviewer r${round}` : `👁️ pandora-audit r${round}`,
@@ -2920,7 +3100,7 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
                   roadmap: roadmapForAudit,
                   isRecheck: true,
                 }),
-                model: auditorModel,
+                model: resolveAntigravityModel(auditorModel),
                 workspace: { type: 'existing_worktree', worktreePath },
                 runtimeMode: 'full-access',
                 title: `👁️ pandora-audit r${round}-recheck`,
@@ -3258,7 +3438,1835 @@ workflow(
   makePandoraBody(5)
 );
 
-export default workflow(
+async function resolveMilestoneDiffRange(
+  cwd: string,
+  baseSha: string,
+  headSha: string,
+  baseRef: string
+): Promise<string> {
+  if (baseSha && baseSha !== headSha) {
+    const ancestor = await execAsync('git', ['merge-base', '--is-ancestor', baseSha, headSha], {
+      cwd,
+    });
+    if (ancestor.exitCode === 0) {
+      return `${baseSha}..${headSha}`;
+    }
+  }
+  const mergeBase = baseRef ? await runGit(cwd, ['merge-base', baseRef, headSha]) : '';
+  if (mergeBase && mergeBase !== headSha) {
+    return `${mergeBase}..${headSha}`;
+  }
+  return 'HEAD~1..HEAD';
+}
+
+function makePandoraV7Body() {
+  return Effect.fn(function* (payload: typeof PayloadSchema.Type, run: { readonly id: string }) {
+    const slug = payload.slug ?? slugify(payload.goal);
+    yield* title(`🔥 Pandora: ${slug}`);
+    yield* tags(['pandora', slug]);
+
+    const init = yield* step(
+      'init',
+      { returns: InitSchema },
+      Effect.tryPromise(async () => {
+        const projectRoot =
+          (await runGit(payload.project, ['rev-parse', '--show-toplevel'])) ||
+          resolve(payload.project);
+        const policyScript = findPolicyScript(projectRoot);
+        const baseRef = payload.baseRef ?? (await resolveDefaultBaseRef(projectRoot));
+        const shortRun = run.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'run';
+        const branch = payload.branch ?? `pandora/${slug}-${shortRun}`;
+        const runDir = resolve(
+          payload.runDir ??
+            resolve(projectRoot, 'docs/plans/artifacts/pandora', `${slug}-${shortRun}`)
+        );
+        const inboxFile = resolve(
+          payload.inboxFile ?? resolve(projectRoot, 'docs/plans/artifacts/pandora-inbox.md')
+        );
+        mkdirSync(runDir, { recursive: true });
+        mkdirSync(dirname(inboxFile), { recursive: true });
+
+        const contextNotes =
+          payload.contextFile && existsSync(payload.contextFile)
+            ? readFileSync(payload.contextFile, 'utf-8').trim()
+            : '';
+
+        const policyRes = await execAsync('node', [
+          policyScript,
+          'resolve',
+          ...policyDoorArgs(payload),
+        ]);
+        if (policyRes.exitCode !== 0) {
+          throw new Error(
+            `policy.mjs resolve failed (exit ${policyRes.exitCode}): ${policyRes.stderr || policyRes.stdout}`
+          );
+        }
+        const parsedPolicy = JSON.parse(policyRes.stdout) as {
+          doors?: Record<string, string>;
+        };
+        const policyTable = Object.entries(parsedPolicy.doors ?? {})
+          .map(([k, v]) => `- ${k}: ${v}`)
+          .join('\n');
+
+        const scoreCmd = payload.scoreCmd ?? payload.measureCmd;
+        const initialScoreFile = payload.initialScoreFile ?? payload.initialMeasureFile;
+        const baselineMeasure =
+          initialScoreFile && existsSync(initialScoreFile)
+            ? truncateTail(readFileSync(initialScoreFile, 'utf-8').trim(), 12000)
+            : payload.attachPhase && payload.attachPhase !== 'fresh'
+              ? '(attaching to in-flight run; post-cut score will run next)'
+              : scoreCmd
+                ? '__DEFERRED_BASELINE_SCORE__'
+                : '(no score command configured)';
+
+        const peers = [...(payload.peers ?? [])].map((s) => s.trim()).filter(Boolean);
+        const consumers = [...(payload.consumers ?? [])].map((s) => s.trim()).filter(Boolean);
+        const outOfScope = [...(payload.outOfScope ?? [])].map((s) => s.trim()).filter(Boolean);
+
+        const modeInputPath = resolve(runDir, 'mode-input.json');
+        writeFileSync(
+          modeInputPath,
+          `${JSON.stringify(
+            {
+              mode: payload.mode ?? 'auto',
+              goal: payload.goal,
+              scoreCmd: scoreCmd ?? '',
+              peers,
+              consumers,
+            },
+            null,
+            2
+          )}\n`
+        );
+        const modeRes = await execAsync('node', [
+          policyScript,
+          'infer-mode',
+          '--input-file',
+          modeInputPath,
+        ]);
+        if (modeRes.exitCode !== 0) {
+          throw new Error(
+            `policy.mjs infer-mode failed (exit ${modeRes.exitCode}): ${modeRes.stderr || modeRes.stdout}`
+          );
+        }
+        const parsedMode = JSON.parse(modeRes.stdout) as {
+          mode: 'metric' | 'converge';
+          reason: string;
+        };
+
+        const visionArgs = [policyScript, 'vision-digest', '--project', projectRoot];
+        if (payload.visionFile) {
+          visionArgs.push('--vision-file', payload.visionFile);
+        }
+        const visionRes = await execAsync('node', visionArgs);
+        if (visionRes.exitCode !== 0) {
+          throw new Error(
+            `policy.mjs vision-digest failed (exit ${visionRes.exitCode}): ${visionRes.stderr || visionRes.stdout}`
+          );
+        }
+        const parsedVision = JSON.parse(visionRes.stdout) as {
+          source: string | null;
+          digest: string;
+        };
+
+        const maxNetProdLoc =
+          payload.maxNetProdLoc ?? (parsedMode.mode === 'converge' ? 1500 : 800);
+
+        if (!readRoadmap(runDir)) {
+          writeRoadmap(
+            runDir,
+            [
+              '# Pandora Roadmap',
+              '',
+              '## Goal',
+              payload.goal,
+              '',
+              '## Mode & Boundaries',
+              `- Mode: \`${parsedMode.mode}\` (${parsedMode.reason}) | Persistent branch -> Milestone 3-Model Review & Land`,
+              `- Peers: ${peers.length > 0 ? peers.join(', ') : '(Scout discovers)'}`,
+              `- Consumers: ${consumers.length > 0 ? consumers.join(', ') : '(Scout audits)'}`,
+              `- Out of scope / blocked: ${outOfScope.length > 0 ? outOfScope.join('; ') : '(none)'}`,
+              '',
+              '## Known Context & Dead Ends',
+              contextNotes || '(none)',
+              '',
+              '## Gap Ledger',
+              '- (populated by Scout r1)',
+              '',
+              '## Cumulative Net Prod LOC',
+              '- Total: +0',
+              '',
+              '## Landed Wins',
+              '(none yet)',
+              '',
+            ].join('\n')
+          );
+        }
+
+        return {
+          projectRoot,
+          slug,
+          baseRef,
+          branch,
+          runDir,
+          inboxFile,
+          policyScript,
+          policyTable,
+          contextNotes,
+          baselineMeasure,
+          resolvedMode: parsedMode.mode,
+          modeReason: parsedMode.reason,
+          visionSource: parsedVision.source,
+          visionDigest: parsedVision.digest,
+          peers,
+          consumers,
+          outOfScope,
+          maxNetProdLoc,
+        };
+      })
+    );
+
+    const scoreCmd = payload.scoreCmd ?? payload.measureCmd;
+    const fastScoreCmd = payload.fastScoreCmd ?? scoreCmd;
+    const localCheckCmd = payload.localCheckCmd ?? '';
+    const checkpointEvery = payload.checkpointEvery ?? 0;
+    const attachedBuilderThreadId = payload.builderThreadId ?? payload.workerThreadId;
+    const workerModel = payload.builderModel ?? payload.workerModel ?? DEFAULT_WORKER_MODEL;
+    const founderModel = payload.founderModel ?? DEFAULT_XHIGH_MODEL;
+    const scoutModel = payload.scoutModel ?? DEFAULT_XHIGH_MODEL;
+    const auditorModel = payload.reviewerModel ?? payload.auditorModel ?? DEFAULT_XHIGH_MODEL;
+    const challengerModel = payload.challengerModel ?? DEFAULT_CHALLENGER_MODEL;
+    const startRound = payload.startRound ?? 1;
+    let activeMode: 'metric' | 'converge' = init.resolvedMode ?? 'converge';
+    let activeGoal = payload.goal;
+    let activeContextNotes = init.contextNotes;
+    const visionDigest = init.visionDigest ?? '';
+    const peers = [...(init.peers ?? [])];
+    const consumers = [...(init.consumers ?? [])];
+    const outOfScope = [...(init.outOfScope ?? [])];
+    let maxNetProdLoc = init.maxNetProdLoc ?? (activeMode === 'converge' ? 1500 : 800);
+    let maxRounds = readMaxRoundsOverride(
+      init.runDir,
+      payload.maxRounds ?? (activeMode === 'converge' ? 6 : 8)
+    );
+    const maxRejections = payload.maxRejections ?? 2;
+    const attachPhase = payload.attachPhase ?? 'fresh';
+    const runAudit = payload.review ?? payload.audit ?? true;
+    const runScout = payload.scout ?? true;
+
+    if (attachPhase !== 'fresh' && !attachedBuilderThreadId) {
+      return yield* stop(
+        `Invalid Pandora payload: attachPhase "${attachPhase}" requires builderThreadId.`
+      );
+    }
+
+    if (!payload.preApproved) {
+      const proposalCard = yield* step(
+        'format-launch-proposal',
+        { returns: Schema.String },
+        Effect.tryPromise(async () => {
+          const proposalInputPath = resolve(init.runDir, 'proposal-input.json');
+          writeFileSync(
+            proposalInputPath,
+            `${JSON.stringify(
+              {
+                slug: init.slug,
+                goal: activeGoal,
+                resolvedMode: activeMode,
+                modeReason: init.modeReason ?? '',
+                preset: payload.preset ?? 'pre-launch',
+                policyTable: init.policyTable,
+                peers,
+                consumers,
+                scoreCmd: scoreCmd ?? '',
+                fastScoreCmd: fastScoreCmd ?? '',
+                outOfScope,
+                maxRounds,
+                maxNetProdLoc,
+                visionSource: init.visionSource ?? null,
+              },
+              null,
+              2
+            )}\n`
+          );
+          const res = await execAsync('node', [
+            init.policyScript,
+            'format-proposal',
+            '--input-file',
+            proposalInputPath,
+          ]);
+          if (res.exitCode !== 0) {
+            throw new Error(
+              `policy.mjs format-proposal failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+            );
+          }
+          const parsed = JSON.parse(res.stdout) as { proposal?: string };
+          return parsed.proposal ?? activeGoal;
+        })
+      );
+
+      const proposalNotify = yield* step(
+        'notify-launch-proposal',
+        { returns: DoorNotifySchema },
+        Effect.tryPromise(async () => {
+          const settledTitle = `proposal: ${init.slug}`;
+          const prompt = buildLaunchProposalConciergePrompt({
+            slug: init.slug,
+            proposalMarkdown: proposalCard,
+            runId: run.id,
+            settledTitle,
+          });
+          const res = await execAsync(
+            't3',
+            [
+              'thread',
+              'start',
+              '--title',
+              `🟠 ${settledTitle}`,
+              '--provider',
+              resolveActiveAntigravityInstanceId(),
+              '--model',
+              'gemini-4-hydrogen',
+              '--option',
+              'thought_level=low',
+              '--json',
+              init.projectRoot,
+              '-',
+            ],
+            { input: prompt }
+          );
+          if (res.exitCode !== 0) {
+            return {
+              threadId: null,
+              error: (res.stderr || res.stdout || `exit ${res.exitCode}`).slice(0, 400),
+            };
+          }
+          try {
+            const parsed = JSON.parse(res.stdout) as { threadId?: string; id?: string };
+            return { threadId: parsed.threadId ?? parsed.id ?? null, error: null };
+          } catch {
+            return { threadId: null, error: null };
+          }
+        })
+      );
+
+      const proposalAnswer = yield* ask('launch-proposal', {
+        kind: 'launch-proposal',
+        title: `Pandora launch proposal: ${init.slug} (${activeMode})`,
+        choices: [
+          { value: 'approve', description: 'Approve proposal and start Pandora Round 1' },
+          {
+            value: 'stop',
+            description: 'Cancel Pandora before Round 1 starts',
+            requireReason: true,
+          },
+        ],
+        data: {
+          slug: init.slug,
+          mode: activeMode,
+          proposal: proposalCard,
+          notifyError: proposalNotify.error,
+          notifyThreadId: proposalNotify.threadId,
+        },
+        timeout: '7 days',
+      });
+
+      if (Option.isNone(proposalAnswer) || proposalAnswer.value.choice === 'stop') {
+        return yield* stop(
+          `Launch proposal declined before Round 1: ${
+            Option.isSome(proposalAnswer)
+              ? (proposalAnswer.value.reason ?? 'owner cancelled')
+              : 'timed out'
+          }`
+        );
+      }
+
+      const ownerLaunchNote = proposalAnswer.value.reason?.trim();
+      if (ownerLaunchNote) {
+        const modeOverride = parseOwnerModeOverride(ownerLaunchNote);
+        if (modeOverride) {
+          activeMode = modeOverride;
+          if (payload.maxRounds === undefined) {
+            maxRounds = readMaxRoundsOverride(
+              init.runDir,
+              activeMode === 'converge' ? 6 : 8
+            );
+          }
+        }
+        const peersOverride = parseListOverride(ownerLaunchNote, 'peers');
+        if (peersOverride) peers.splice(0, peers.length, ...peersOverride);
+        const consumersOverride = parseListOverride(ownerLaunchNote, 'consumers');
+        if (consumersOverride) consumers.splice(0, consumers.length, ...consumersOverride);
+        const outOfScopeOverride = parseListOverride(
+          ownerLaunchNote,
+          'outOfScope|out-of-scope|scope-exclude'
+        );
+        if (outOfScopeOverride) outOfScope.splice(0, outOfScope.length, ...outOfScopeOverride);
+        activeGoal = `${activeGoal}\n\nOwner launch refinement (must follow): ${ownerLaunchNote}`;
+        activeContextNotes = activeContextNotes
+          ? `${activeContextNotes}\n\nOwner launch refinement: ${ownerLaunchNote}`
+          : `Owner launch refinement: ${ownerLaunchNote}`;
+        yield* step(
+          'record-launch-refinement',
+          { returns: Schema.Void },
+          Effect.sync(() => {
+            appendRoadmapLines(init.runDir, '## Owner Launch Refinement', [
+              `- Mode: \`${activeMode}\` | Peers: ${peers.join(', ') || '(default)'} | Consumers: ${consumers.join(', ') || '(default)'} | Note: ${ownerLaunchNote}`,
+            ]);
+          })
+        );
+      }
+    }
+
+    let workerThread: { readonly threadId: string } | undefined = attachedBuilderThreadId
+      ? { threadId: attachedBuilderThreadId }
+      : undefined;
+    let worktreePath = init.projectRoot;
+    let currentBranch = init.branch;
+    let branchBaseSha = payload.initialPrevHeadSha ?? '';
+    let prevHeadSha = payload.initialPrevHeadSha ?? '';
+    let lastFullScoredSha = '';
+    let lastDiffStat = '';
+    let lastCommitMsg = '';
+    let lastRoundElapsedMinutes: number | null = null;
+    let measureSummary = init.baselineMeasure;
+    const landedCuts: string[] = [];
+    let cumulativeNetProdLoc = 0;
+    let trackedCeilingFiles: Array<{ path: string; lines: number }> = [];
+    let roundsSinceLand = 0;
+    let roundsOnCurrentThread = 0;
+    let consecutiveStallRounds = 0;
+    let tasteRolloverBumps = 0;
+    let lastChallengerGaps: Array<typeof ChallengerGapSchema.Type> = [];
+    let approvedTasteForRound: string | null = null;
+    const productTasteDenied = /\bproductTaste:\s*deny\b/i.test(init.policyTable);
+    const pendingTasteItems: Array<typeof ScoutTasteItemSchema.Type> = [];
+    const askedTasteTitles = new Set<string>();
+    let metaResolved = false;
+
+    if (fastScoreCmd && measureSummary === '__DEFERRED_BASELINE_SCORE__') {
+      const baseline = yield* within(
+        'pandora-score',
+        { limit: 1 },
+        step(
+          'score-baseline',
+          { returns: MeasureSchema },
+          Effect.tryPromise(() => runShell(fastScoreCmd, init.projectRoot))
+        )
+      );
+      measureSummary = baseline.output;
+    }
+
+    const resolveWorkerMeta = (stepName: string) =>
+      step(
+        stepName,
+        { returns: WorkerMetaSchema },
+        Effect.tryPromise(async () => {
+          let wt: string | null = null;
+          let br = currentBranch;
+          if (workerThread) {
+            const res = await execAsync('t3', [
+              'thread',
+              'show',
+              '--json',
+              '--messages',
+              '1',
+              workerThread.threadId,
+            ]);
+            if (res.exitCode === 0) {
+              const shown = JSON.parse(res.stdout) as {
+                thread?: { worktreePath?: string; branch?: string };
+              };
+              wt = shown.thread?.worktreePath || null;
+              br = shown.thread?.branch || br;
+            }
+          }
+          if (!wt) {
+            wt = await resolveWorktreeByBranch(init.projectRoot, br);
+          }
+          const resolvedWt = wt || init.projectRoot;
+          const sha = await runGit(resolvedWt, ['rev-parse', 'HEAD']);
+          return { worktreePath: resolvedWt, branch: br, headSha: sha };
+        })
+      );
+
+    const settleBuilderThread = (
+      stepName: string,
+      threadId: string,
+      newTitle: string,
+      reason: string
+    ) =>
+      agent.try(stepName, {
+        project: init.projectRoot,
+        brief: [
+          `Call t3_thread_update with { threadId: "${threadId}", action: "rename", title: "${newTitle}" } so the finished Pandora Builder (${reason}) drops its 🔥 marker.`,
+          `Then call t3_thread_organize with { threadId: "${threadId}", action: "settle" }.`,
+          `Make no other tool calls and reply "done".`,
+        ].join(' '),
+        model: resolveAntigravityModel(DEFAULT_LIGHT_MODEL),
+        runtimeMode: 'full-access',
+        title: `pandora-settle ${init.slug}`,
+        timeout: '5 minutes',
+      });
+
+    const closeoutAndPrune = (reason: string) =>
+      Effect.gen(function* () {
+        if (landedCuts.length > 0 && workerThread) {
+          yield* agent.try('closeout-clip-and-notify', {
+            thread: workerThread,
+            brief: [
+              `Pandora run "${init.slug}" finished (${reason}) with ${landedCuts.length} landed cut(s).`,
+              `Before closing out, check whether the landed commits shipped user-facing or visible UI/editor behavior that has not yet been clipped and announced to the team (using the repo's clip + notify workflow if present).`,
+              `- If visible behavior shipped without clips or a team post: record concise clip(s), visually inspect every rendered still, and post a plain-English summary with the clip(s).`,
+              `- If all landed cuts were strictly internal/headless/perf-only or clips and team posts already went out, reply with a 1-line confirmation and skip.`,
+              `Do not start new feature work or edit code.`,
+            ].join('\n'),
+            timeout: '20 minutes',
+          });
+        }
+        if (workerThread) {
+          yield* settleBuilderThread(
+            'finalize-title',
+            workerThread.threadId,
+            `⚪ ${init.slug}`,
+            reason
+          );
+        }
+        if (worktreePath && worktreePath !== init.projectRoot) {
+          yield* step(
+            'prune-worktree-finalize',
+            { returns: Schema.Struct({ pruned: Schema.Boolean }) },
+            Effect.tryPromise(async () => {
+              if (!existsSync(worktreePath)) return { pruned: true };
+              const dirty = await runGit(worktreePath, ['status', '--porcelain']);
+              if (dirty) return { pruned: false };
+              const headSha = await runGit(worktreePath, ['rev-parse', 'HEAD']);
+              if (!headSha) return { pruned: false };
+              const safeToPrune =
+                init.baseRef.includes('/') &&
+                (await checkLanded({
+                  cwd: worktreePath,
+                  prevSha: '',
+                  headSha,
+                  baseRef: init.baseRef,
+                  requireRemoteLanding: true,
+                }));
+              if (!safeToPrune) return { pruned: false };
+              const rmRes = await execAsync('git', ['worktree', 'remove', worktreePath], {
+                cwd: init.projectRoot,
+              });
+              if (rmRes.exitCode !== 0) return { pruned: false };
+              if (currentBranch && currentBranch !== 'main' && currentBranch !== 'next') {
+                await execAsync('git', ['branch', '-d', currentBranch], {
+                  cwd: init.projectRoot,
+                });
+              }
+              return { pruned: true };
+            })
+          );
+        }
+      });
+
+    const runBlindChallenger = (stepSuffix: string, round: number, inspectPath: string) =>
+      Effect.gen(function* () {
+        const roadmapForChallenger = yield* step(
+          `read-roadmap-challenger-${stepSuffix}`,
+          { returns: Schema.String },
+          Effect.sync(() => readRoadmap(init.runDir))
+        );
+        const challengerBrief = buildBlindChallengerPrompt({
+          goal: activeGoal,
+          visionDigest,
+          peers,
+          consumers,
+          outOfScope,
+          roadmap: roadmapForChallenger,
+          cumulativeNetProdLoc,
+          maxNetProdLoc,
+          round,
+        });
+        const modelsToTry = [challengerModel, FALLBACK_CHALLENGER_MODEL, DEFAULT_XHIGH_MODEL];
+        let result: typeof ChallengerSchema.Type | null = null;
+        for (let mIdx = 0; mIdx < modelsToTry.length; mIdx += 1) {
+          const attempt = yield* agent.try(`challenger-${stepSuffix}-m${mIdx}`, {
+            project: init.projectRoot,
+            brief: challengerBrief,
+            model: resolveAntigravityModel(modelsToTry[mIdx]),
+            workspace: { type: 'existing_worktree', worktreePath: inspectPath },
+            runtimeMode: 'full-access',
+            title: `⚖️ pandora-challenger r${round}`,
+            returns: ChallengerSchema,
+            timeout: '30 minutes',
+          });
+          if (attempt.outcome === 'done') {
+            result = attempt.value;
+            break;
+          }
+        }
+        if (!result) {
+          return {
+            verdict: 'unavailable' as const,
+            summary:
+              'Blind challenger failed across all configured providers; refusing to declare unverified convergence.',
+            majorGaps: [] as Array<typeof ChallengerGapSchema.Type>,
+            remainingP2AndBlocked: [] as string[],
+          };
+        }
+        const normalizedVerdict =
+          result.verdict === 'converged' && result.majorGaps.length === 0
+            ? ('converged' as const)
+            : ('gaps_remain' as const);
+        const normalizedResult = { ...result, verdict: normalizedVerdict };
+        yield* step(
+          `save-challenger-${stepSuffix}`,
+          { returns: Schema.Void },
+          Effect.sync(() => {
+            writeFileSync(
+              resolve(init.runDir, `challenger-${stepSuffix}.json`),
+              `${JSON.stringify(normalizedResult, null, 2)}\n`
+            );
+            if (normalizedResult.verdict === 'gaps_remain') {
+              const gapBullets =
+                normalizedResult.majorGaps.length > 0
+                  ? normalizedResult.majorGaps.map(
+                      (g) =>
+                        `- [${g.severity} ${g.layer}] ${g.summary} (${g.evidence}) -> ${g.fixDirection}`
+                    )
+                  : [`- [r${round}] Gaps remain: ${normalizedResult.summary}`];
+              appendRoadmapLines(init.runDir, `## Challenger Proven Gaps (r${round})`, gapBullets);
+            } else {
+              appendRoadmapLines(init.runDir, '## Convergence Verification', [
+                `- [r${round}] Converged: ${normalizedResult.summary}`,
+              ]);
+            }
+          })
+        );
+        return normalizedResult;
+      });
+
+    const handleTasteBatchOnConverge = (
+      round: number,
+      suffix: string,
+      challengerSummary: string
+    ) =>
+      Effect.gen(function* () {
+        if (productTasteDenied) return { continueWithNote: null as string | null };
+        const unasked = pendingTasteItems.filter(
+          (item) => !askedTasteTitles.has(item.title.toLowerCase())
+        );
+        if (unasked.length === 0) return { continueWithNote: null as string | null };
+        for (const item of unasked) askedTasteTitles.add(item.title.toLowerCase());
+        const waitName = `taste-batch-r${round}-${suffix}`;
+        yield* step(
+          `notify-${waitName}`,
+          { returns: DoorNotifySchema },
+          Effect.tryPromise(async () => {
+            const settledTitle = `taste: ${init.slug}`;
+            const prompt = buildTasteBatchConciergePrompt({
+              slug: init.slug,
+              round,
+              items: unasked,
+              challengerSummary,
+              runId: run.id,
+              waitName,
+              settledTitle,
+            });
+            const res = await execAsync(
+              't3',
+              [
+                'thread',
+                'start',
+                '--title',
+                `🟠 ${settledTitle}`,
+                '--provider',
+                resolveActiveAntigravityInstanceId(),
+                '--model',
+                'gemini-4-hydrogen',
+                '--option',
+                'thought_level=low',
+                '--json',
+                init.projectRoot,
+                '-',
+              ],
+              { input: prompt }
+            );
+            if (res.exitCode !== 0) {
+              return { threadId: null, error: (res.stderr || res.stdout).slice(0, 400) };
+            }
+            try {
+              const parsed = JSON.parse(res.stdout) as { threadId?: string; id?: string };
+              return { threadId: parsed.threadId ?? parsed.id ?? null, error: null };
+            } catch {
+              return { threadId: null, error: null };
+            }
+          })
+        );
+
+        const tasteAnswer = yield* ask(waitName, {
+          kind: 'taste-batch',
+          title: `Pandora converged on P0/P1 (${init.slug}): review ${unasked.length} optional taste bet(s)`,
+          choices: [
+            { value: 'done', description: 'Finish converged and drop optional taste bets' },
+            {
+              value: 'continue',
+              description: 'Approve specific taste bets for the next round',
+              requireReason: true,
+            },
+          ],
+          data: { slug: init.slug, items: unasked, summary: challengerSummary },
+          timeout: '7 days',
+        });
+
+        if (
+          Option.isSome(tasteAnswer) &&
+          tasteAnswer.value.choice === 'continue' &&
+          tasteAnswer.value.reason?.trim()
+        ) {
+          const approvedNote = tasteAnswer.value.reason.trim();
+          activeContextNotes = activeContextNotes
+            ? `${activeContextNotes}\n\nOwner approved taste bets (r${round}): ${approvedNote}`
+            : `Owner approved taste bets (r${round}): ${approvedNote}`;
+          yield* step(
+            `record-${waitName}`,
+            { returns: Schema.Void },
+            Effect.sync(() => {
+              appendRoadmapLines(init.runDir, '## Owner Approved Taste Bets', [
+                `- [r${round}] ${approvedNote}`,
+              ]);
+            })
+          );
+          return { continueWithNote: approvedNote };
+        }
+        return { continueWithNote: null as string | null };
+      });
+
+    // Cohesive Milestone / Exit Quality Gate: runs ONCE per wave or at exit (full score -> 3-model review ->
+    // Blind Challenger for converge -> single clean land to baseRef). Eliminates per-round ceremony and mid-surgery reverts.
+    const runMilestoneQualityGate = (args: {
+      tag: string;
+      round: number;
+      isExitAttempt: boolean;
+      forceLandOnGaps: boolean;
+    }) =>
+      Effect.gen(function* () {
+        const inspectPath = worktreePath || init.projectRoot;
+        const gateInfo = yield* step(
+          `milestone-check-${args.tag}`,
+          {
+            returns: Schema.Struct({
+              headSha: Schema.String,
+              hasUnlanded: Schema.Boolean,
+              patchPath: Schema.String,
+              diffStat: Schema.String,
+            }),
+          },
+          Effect.tryPromise(async () => {
+            const headSha = await runGit(inspectPath, ['rev-parse', 'HEAD']);
+            if (!headSha) {
+              return { headSha: '', hasUnlanded: false, patchPath: '', diffStat: '' };
+            }
+            const alreadyLanded = await checkLanded({
+              cwd: inspectPath,
+              prevSha: '',
+              headSha,
+              baseRef: init.baseRef,
+              requireRemoteLanding: init.baseRef.includes('/'),
+            });
+            if (alreadyLanded || (branchBaseSha && headSha === branchBaseSha)) {
+              return { headSha, hasUnlanded: false, patchPath: '', diffStat: '' };
+            }
+            const range = await resolveMilestoneDiffRange(
+              inspectPath,
+              branchBaseSha,
+              headSha,
+              init.baseRef
+            );
+            const patchPath = resolve(init.runDir, `milestone-${args.tag}.patch`);
+            const patch = await runGit(inspectPath, ['diff', range]);
+            const diffStat = await runGit(inspectPath, ['diff', '--stat', range]);
+            writeFileSync(patchPath, patch);
+            return { headSha, hasUnlanded: Boolean(patch.trim()), patchPath, diffStat };
+          })
+        );
+
+        let currentHead = gateInfo.headSha;
+        let milestoneAuditVerdict = 'clean';
+
+        if (
+          scoreCmd &&
+          gateInfo.hasUnlanded &&
+          (fastScoreCmd !== scoreCmd || lastFullScoredSha !== currentHead)
+        ) {
+          const fullScore = yield* within(
+            'pandora-score',
+            { limit: 1 },
+            step(
+              `score-full-${args.tag}`,
+              { returns: MeasureSchema },
+              Effect.tryPromise(() => runShell(scoreCmd, inspectPath))
+            )
+          );
+          measureSummary = fullScore.output;
+          lastFullScoredSha = currentHead;
+          yield* step(
+            `save-full-score-${args.tag}`,
+            { returns: Schema.Void },
+            Effect.sync(() => {
+              writeFileSync(
+                resolve(init.runDir, `score-milestone-${args.tag}.log`),
+                `${measureSummary}\n`
+              );
+            })
+          );
+        }
+
+        if (runAudit && gateInfo.hasUnlanded && workerThread) {
+          const roadmapForAudit = yield* step(
+            `milestone-audit-roadmap-${args.tag}`,
+            { returns: Schema.String },
+            Effect.sync(() => readRoadmap(init.runDir))
+          );
+          const auditRes = yield* agent(`audit-milestone-${args.tag}`, {
+            project: init.projectRoot,
+            brief: buildReviewerPrompt({
+              goal: activeGoal,
+              commitSha: currentHead,
+              patchPath: gateInfo.patchPath,
+              policyTable: init.policyTable,
+              roadmap: roadmapForAudit,
+              isRecheck: false,
+              visionDigest,
+              scopeLabel: 'cumulative milestone diff',
+            }),
+            model: resolveAntigravityModel(auditorModel),
+            workspace: { type: 'existing_worktree', worktreePath: inspectPath },
+            runtimeMode: 'full-access',
+            title: `👁️ pandora-reviewer milestone ${args.tag}`,
+            returns: AuditSchema,
+            quiet: '30 minutes',
+            timeout: '2 hours',
+          });
+          milestoneAuditVerdict = auditRes.value.verdict;
+
+          if (auditRes.value.verdict !== 'clean') {
+            const repairBrief = [
+              auditRes.value.repairMessage || auditRes.value.summary,
+              '',
+              'ANTI-REVERT LAW: Fix these proven crashes, correctness bugs, or security defects FORWARD on this branch and commit locally. Do NOT revert the core architectural/performance wins to silence a non-crash finding.',
+              localCheckCmd
+                ? `Run local checks (\`${localCheckCmd}\`) before committing locally (do not push yet).`
+                : 'Run fast local affected tests before committing locally (do not push yet).',
+            ].join('\n');
+            yield* agent(`worker-milestone-${args.tag}-repair`, {
+              thread: workerThread,
+              brief: repairBrief,
+              timeout: '4 hours',
+            });
+            milestoneAuditVerdict = 'fixed';
+            const postRepairSha = yield* step(
+              `post-repair-sha-${args.tag}`,
+              { returns: Schema.String },
+              Effect.tryPromise(() => runGit(inspectPath, ['rev-parse', 'HEAD']))
+            );
+            if (postRepairSha && postRepairSha !== currentHead) {
+              currentHead = postRepairSha;
+              if (scoreCmd) {
+                const reScore = yield* within(
+                  'pandora-score',
+                  { limit: 1 },
+                  step(
+                    `score-post-repair-${args.tag}`,
+                    { returns: MeasureSchema },
+                    Effect.tryPromise(() => runShell(scoreCmd, inspectPath))
+                  )
+                );
+                measureSummary = reScore.output;
+                lastFullScoredSha = currentHead;
+              }
+            }
+          } else if (auditRes.value.findings.length > 0) {
+            yield* step(
+              `milestone-debt-${args.tag}`,
+              { returns: Schema.Void },
+              Effect.sync(() => {
+                appendAuditDebt(init.runDir, args.round, auditRes.value.findings);
+              })
+            );
+          }
+        }
+
+        let continueWithTaste: string | null = null;
+        if (args.isExitAttempt && activeMode === 'converge') {
+          const challengerRes = yield* runBlindChallenger(args.tag, args.round, inspectPath);
+          if (challengerRes.verdict === 'unavailable') {
+            return {
+              outcome: 'challenger_unavailable' as const,
+              approvedTaste: null as string | null,
+            };
+          }
+          if (challengerRes.verdict === 'gaps_remain' && !args.forceLandOnGaps) {
+            lastChallengerGaps = [...challengerRes.majorGaps];
+            return { outcome: 'gaps_remain' as const, approvedTaste: null as string | null };
+          }
+          if (challengerRes.verdict === 'converged') {
+            const tasteDecision = yield* handleTasteBatchOnConverge(
+              args.round,
+              args.tag,
+              challengerRes.summary
+            );
+            if (tasteDecision.continueWithNote) {
+              continueWithTaste = tasteDecision.continueWithNote;
+            }
+          }
+        }
+
+        if (gateInfo.hasUnlanded && workerThread && !continueWithTaste) {
+          const landBrief = [
+            `Milestone \`${args.tag}\` passed full review and verification on branch \`${currentBranch}\`.`,
+            `Rebase onto latest \`${init.baseRef}\` if needed and land cleanly now: ${payload.landHint || V5_PRE_LAND_GATE}`,
+            `Preserve every architectural and performance win on this branch; do NOT drop or revert cuts during landing.`,
+            `Work directly so your turn ends only after checks pass and the commit(s) are landed on \`${init.baseRef}\`.`,
+          ].join('\n');
+          yield* agent(`worker-land-${args.tag}`, {
+            thread: workerThread,
+            brief: landBrief,
+            timeout: '4 hours',
+          });
+
+          const landCheck = yield* step(
+            `verify-land-${args.tag}`,
+            {
+              returns: Schema.Struct({
+                headSha: Schema.String,
+                landed: Schema.Boolean,
+                commitMsg: Schema.String,
+              }),
+            },
+            Effect.tryPromise(async () => {
+              const headSha = await runGit(inspectPath, ['rev-parse', 'HEAD']);
+              const landed = await checkLanded({
+                cwd: inspectPath,
+                prevSha: '',
+                headSha,
+                baseRef: init.baseRef,
+                requireRemoteLanding: init.baseRef.includes('/'),
+              });
+              const commitMsg = headSha
+                ? await runGit(inspectPath, ['log', '-1', '--format=%s'])
+                : '';
+              return { headSha, landed, commitMsg };
+            })
+          );
+
+          if (landCheck.landed) {
+            branchBaseSha = landCheck.headSha;
+            prevHeadSha = landCheck.headSha;
+            roundsSinceLand = 0;
+            const milestoneCard = yield* step(
+              `cut-inbox-milestone-${args.tag}`,
+              { returns: Schema.String },
+              Effect.tryPromise(async () => {
+                const logArgs = [
+                  init.policyScript,
+                  'log-cut',
+                  '--inbox',
+                  init.inboxFile,
+                  '--run-name',
+                  init.slug,
+                  '--round',
+                  String(args.round),
+                  '--title',
+                  `Milestone ${args.tag} landed`,
+                  '--commit',
+                  landCheck.headSha.slice(0, 10),
+                  '--doors',
+                  'internalOnly',
+                  '--summary',
+                  (landCheck.commitMsg || gateInfo.diffStat || `Milestone ${args.tag}`).slice(0, 180),
+                  '--audit',
+                  milestoneAuditVerdict,
+                ];
+                if (scoreCmd && measureSummary) {
+                  const scorePath = resolve(init.runDir, `score-milestone-${args.tag}.log`);
+                  writeFileSync(scorePath, `${measureSummary}\n`);
+                  logArgs.push('--score-file', scorePath);
+                }
+                const res = await execAsync('node', logArgs);
+                if (res.exitCode !== 0) return `Milestone ${args.tag} landed (${landCheck.headSha.slice(0, 10)})`;
+                const parsed = JSON.parse(res.stdout) as { card?: string };
+                return (parsed.card ?? res.stdout).trim();
+              })
+            );
+            landedCuts.push(milestoneCard);
+
+            if (!args.isExitAttempt) {
+              // Roll fresh Builder thread on the SAME persistent worktree after a clean milestone land
+              yield* settleBuilderThread(
+                `settle-milestone-${args.tag}`,
+                workerThread.threadId,
+                `⚪ ${init.slug} ${args.tag}`,
+                `milestone ${args.tag} landed`
+              );
+              workerThread = undefined;
+              roundsOnCurrentThread = 0;
+            }
+          }
+        }
+
+        if (continueWithTaste) {
+          return { outcome: 'continue_with_taste' as const, approvedTaste: continueWithTaste };
+        }
+        return {
+          outcome: args.isExitAttempt ? ('done' as const) : ('checkpoint_landed' as const),
+          approvedTaste: null as string | null,
+        };
+      });
+
+    for (let round = startRound; round <= maxRounds; round += 1) {
+      const antiBloat = buildAntiBloatBanner({
+        cumulativeNetProdLoc,
+        maxNetProdLoc,
+        nearCeilingFiles: trackedCeilingFiles,
+      });
+      const inspectWorktreePath = worktreePath || init.projectRoot;
+      const roundStart = yield* step(
+        `round-start-r${round}`,
+        { returns: RoundStartSchema },
+        Effect.sync(() => ({ startedAtMs: Date.now() }))
+      );
+      const isAttachWaitExec =
+        round === startRound && attachPhase === 'wait_exec' && Boolean(workerThread);
+      const isAttachWaitConfess =
+        round === startRound && attachPhase === 'wait_confess' && Boolean(workerThread);
+
+      if (round > startRound && payload.goalCheckCmd) {
+        const check = yield* step(
+          `goal-check-r${round}`,
+          { returns: MeasureSchema },
+          Effect.tryPromise(() => runShell(payload.goalCheckCmd!, inspectWorktreePath))
+        );
+        if (check.exitCode === 0) {
+          const gate = yield* runMilestoneQualityGate({
+            tag: `goal-r${round}`,
+            round,
+            isExitAttempt: true,
+            forceLandOnGaps: false,
+          });
+          if (gate.outcome === 'challenger_unavailable') {
+            yield* closeoutAndPrune('challenger_unavailable');
+            return { status: 'challenger_unavailable', rounds: round - 1, landedCuts };
+          }
+          if (gate.outcome === 'done') {
+            yield* closeoutAndPrune('goal_achieved');
+            return { status: 'goal_achieved', rounds: round - 1, landedCuts };
+          }
+          if (gate.outcome === 'continue_with_taste' && gate.approvedTaste) {
+            approvedTasteForRound = gate.approvedTaste;
+          }
+        }
+      }
+
+      if ((isAttachWaitExec || isAttachWaitConfess) && !metaResolved) {
+        const meta = yield* resolveWorkerMeta(`worker-meta-r${round}`);
+        worktreePath = meta.worktreePath;
+        currentBranch = meta.branch;
+        if (!prevHeadSha) prevHeadSha = meta.headSha;
+        if (!branchBaseSha) branchBaseSha = meta.headSha;
+        metaResolved = true;
+      }
+
+      let approvedVerdict: typeof VerdictSchema.Type | null = null;
+      let roundScout: typeof ScoutSchema.Type | null = null;
+
+      if (isAttachWaitExec) {
+        yield* step(
+          `wait-inflight-exec-r${round}`,
+          { returns: Schema.Void },
+          Effect.tryPromise(async () => {
+            const res = await execAsync('node', [
+              init.policyScript,
+              'wait-thread',
+              '--threads',
+              workerThread!.threadId,
+            ]);
+            if (res.exitCode !== 0) {
+              throw new Error(
+                `wait-thread failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+              );
+            }
+          })
+        );
+      } else {
+        let workerReply = '';
+        if (isAttachWaitConfess) {
+          workerReply = yield* step(
+            `wait-inflight-confess-r${round}`,
+            { returns: Schema.String },
+            Effect.tryPromise(async () => {
+              const waitRes = await execAsync('node', [
+                init.policyScript,
+                'wait-thread',
+                '--threads',
+                workerThread!.threadId,
+              ]);
+              if (waitRes.exitCode !== 0) {
+                throw new Error(
+                  `wait-thread failed (exit ${waitRes.exitCode}): ${waitRes.stderr || waitRes.stdout}`
+                );
+              }
+              const showRes = await execAsync('t3', [
+                'thread',
+                'show',
+                '--json',
+                '--messages',
+                '8',
+                workerThread!.threadId,
+              ]);
+              const shown = JSON.parse(showRes.stdout) as {
+                messages?: Array<{ role?: string; text?: string }>;
+              };
+              const lastAssistant = [...(shown.messages ?? [])]
+                .reverse()
+                .find((m) => m.role === 'assistant' && m.text?.trim());
+              return lastAssistant?.text ?? '';
+            })
+          );
+        } else {
+          if (runScout) {
+            const roadmapForScout = yield* step(
+              `read-roadmap-scout-r${round}`,
+              { returns: Schema.String },
+              Effect.sync(() => readRoadmap(init.runDir))
+            );
+            const scoutBrief =
+              activeMode === 'converge'
+                ? buildConvergeScoutPrompt({
+                    goal: activeGoal,
+                    visionDigest,
+                    peers,
+                    consumers,
+                    outOfScope,
+                    measureSummary,
+                    roadmap: roadmapForScout,
+                    lastDiffStat,
+                    lastCommitMsg,
+                    researchHints: payload.researchHints ?? '',
+                    antiBloatBanner: antiBloat.banner,
+                    challengerGaps: lastChallengerGaps,
+                    round,
+                    consecutiveStallRounds,
+                  })
+                : buildScoutPrompt({
+                    goal: activeGoal,
+                    measureSummary,
+                    roadmap: roadmapForScout,
+                    lastDiffStat,
+                    lastCommitMsg,
+                    researchHints: payload.researchHints ?? '',
+                    round,
+                    visionDigest,
+                    antiBloatBanner: antiBloat.banner,
+                    consecutiveStallRounds,
+                  });
+            const scoutAttempt = yield* agent.try(`scout-r${round}`, {
+              project: init.projectRoot,
+              brief: scoutBrief,
+              model: resolveAntigravityModel(scoutModel),
+              workspace: { type: 'existing_worktree', worktreePath: inspectWorktreePath },
+              runtimeMode: 'full-access',
+              title: `🔭 pandora-scout r${round}`,
+              returns: ScoutSchema,
+              timeout: '25 minutes',
+            });
+            if (scoutAttempt.outcome === 'done') {
+              roundScout = scoutAttempt.value;
+              yield* step(
+                `save-scout-r${round}`,
+                { returns: Schema.Void },
+                Effect.sync(() => {
+                  writeFileSync(
+                    resolve(init.runDir, `scout-r${round}.json`),
+                    `${JSON.stringify(roundScout, null, 2)}\n`
+                  );
+                  appendScoutPriors(
+                    init.runDir,
+                    round,
+                    roundScout!.targetsMined,
+                    roundScout!.smokingGun
+                  );
+                })
+              );
+
+              if (activeMode === 'converge') {
+                for (const item of roundScout.askTasteItems ?? []) {
+                  const key = item.title.toLowerCase();
+                  if (
+                    !askedTasteTitles.has(key) &&
+                    !pendingTasteItems.some((existing) => existing.title.toLowerCase() === key)
+                  ) {
+                    pendingTasteItems.push(item);
+                  }
+                }
+                if (roundScout.readyForConvergenceCheck && !approvedTasteForRound) {
+                  const gate = yield* runMilestoneQualityGate({
+                    tag: `pre-r${round}`,
+                    round,
+                    isExitAttempt: true,
+                    forceLandOnGaps: false,
+                  });
+                  if (gate.outcome === 'challenger_unavailable') {
+                    yield* closeoutAndPrune('challenger_unavailable');
+                    return { status: 'challenger_unavailable', rounds: round - 1, landedCuts };
+                  }
+                  if (gate.outcome === 'done') {
+                    yield* closeoutAndPrune('goal_met');
+                    return { status: 'goal_met', rounds: round - 1, landedCuts };
+                  }
+                  if (gate.outcome === 'continue_with_taste' && gate.approvedTaste) {
+                    approvedTasteForRound = gate.approvedTaste;
+                    roundScout = {
+                      ...roundScout,
+                      readyForConvergenceCheck: false,
+                      confessionDirective: `Owner approved these optional bets to build next: ${gate.approvedTaste}. Propose the single cleanest cohesive cut.`,
+                    };
+                  }
+                }
+              }
+            }
+          }
+
+          // Roll fresh Builder thread on the SAME persistent worktree every 4 rounds so context stays crisp
+          if (workerThread && roundsOnCurrentThread >= 4) {
+            yield* settleBuilderThread(
+              `settle-context-roll-r${round}`,
+              workerThread.threadId,
+              `⚪ ${init.slug} r${round - 1}`,
+              'context rollover on persistent branch'
+            );
+            workerThread = undefined;
+            roundsOnCurrentThread = 0;
+          }
+
+          const roadmapForConfess =
+            workerThread === undefined
+              ? yield* step(
+                  `read-roadmap-confess-r${round}`,
+                  { returns: Schema.String },
+                  Effect.sync(() => readRoadmap(init.runDir))
+                )
+              : '';
+
+          const confessPrompt = buildConfessionPrompt({
+            goal: activeGoal,
+            measureSummary,
+            round,
+            priorHeadDiff: lastDiffStat,
+            contextNotes: activeContextNotes,
+            roadmap: roadmapForConfess,
+            freshRound: workerThread === undefined,
+            scout: roundScout,
+            v2: true,
+            mode: activeMode,
+            visionDigest,
+            antiBloatBanner: antiBloat.banner,
+            antiBloatTriggered: antiBloat.triggered,
+            challengerGaps: lastChallengerGaps,
+            persistentBranch: true,
+          });
+
+          if (workerThread === undefined && worktreePath === init.projectRoot) {
+            // Create the ONE persistent worktree and branch for this entire Pandora run
+            const started = yield* step(
+              `start-builder-r${round}`,
+              { returns: Schema.Struct({ threadId: Schema.String, branch: Schema.String }) },
+              Effect.tryPromise(async () => {
+                if (init.baseRef.includes('/')) {
+                  const slash = init.baseRef.indexOf('/');
+                  await execAsync(
+                    'git',
+                    [
+                      'fetch',
+                      init.baseRef.slice(0, slash),
+                      init.baseRef.slice(slash + 1),
+                      '--quiet',
+                    ],
+                    { cwd: init.projectRoot }
+                  );
+                }
+                const startArgs = [
+                  'thread',
+                  'start',
+                  '--title',
+                  `🔥 ${init.slug} r${round}`,
+                  '--worktree',
+                  init.baseRef,
+                  '--branch',
+                  currentBranch,
+                  '--provider',
+                  resolveAntigravityModel(workerModel).instanceId,
+                  '--model',
+                  workerModel.model,
+                ];
+                for (const opt of workerModel.options ?? []) {
+                  startArgs.push('--option', `${opt.id}=${String(opt.value)}`);
+                }
+                startArgs.push('--json', init.projectRoot, '-');
+                const res = await execAsync('t3', startArgs, { input: confessPrompt });
+                if (res.exitCode !== 0) {
+                  throw new Error(
+                    `t3 thread start failed for r${round} (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+                  );
+                }
+                const parsed = JSON.parse(res.stdout) as { threadId?: string; id?: string };
+                const tid = parsed.threadId ?? parsed.id;
+                if (!tid) throw new Error(`t3 thread start returned no threadId: ${res.stdout}`);
+                return { threadId: tid, branch: currentBranch };
+              })
+            );
+            workerThread = { threadId: started.threadId };
+            currentBranch = started.branch;
+            workerReply = yield* step(
+              `wait-confess-r${round}`,
+              { returns: Schema.String },
+              Effect.tryPromise(async () => {
+                const waitRes = await execAsync('node', [
+                  init.policyScript,
+                  'wait-thread',
+                  '--threads',
+                  started.threadId,
+                ]);
+                if (waitRes.exitCode !== 0) {
+                  throw new Error(
+                    `wait-thread failed (exit ${waitRes.exitCode}): ${waitRes.stderr || waitRes.stdout}`
+                  );
+                }
+                const showRes = await execAsync('t3', [
+                  'thread',
+                  'show',
+                  '--json',
+                  '--messages',
+                  '8',
+                  started.threadId,
+                ]);
+                const shown = JSON.parse(showRes.stdout) as {
+                  messages?: Array<{ role?: string; text?: string }>;
+                };
+                const lastAssistant = [...(shown.messages ?? [])]
+                  .reverse()
+                  .find((m) => m.role === 'assistant' && m.text?.trim());
+                const replyText = lastAssistant?.text ?? '';
+                if (!replyText.trim() || isQuotaOrTransientReply(replyText)) {
+                  throw new Error(
+                    `Builder thread ${started.threadId} ended on a quota/transient stop: ${replyText.slice(0, 200)}`
+                  );
+                }
+                return replyText;
+              })
+            );
+            const meta = yield* resolveWorkerMeta(`worker-meta-r${round}`);
+            worktreePath = meta.worktreePath;
+            currentBranch = meta.branch;
+            branchBaseSha = meta.headSha;
+            prevHeadSha = meta.headSha;
+            metaResolved = true;
+          } else if (workerThread === undefined) {
+            // Roll fresh Builder thread on the SAME existing persistent worktree
+            const confess = yield* agent(`worker-r${round}-confess`, {
+              project: init.projectRoot,
+              brief: confessPrompt,
+              model: resolveAntigravityModel(workerModel),
+              workspace: { type: 'existing_worktree', worktreePath },
+              runtimeMode: 'full-access',
+              title: `🔥 ${init.slug} r${round}`,
+              timeout: '4 hours',
+            });
+            workerThread = confess.thread;
+            workerReply = confess.value;
+          } else {
+            // Continue on the SAME persistent Builder thread and worktree
+            const confess = yield* agent(`worker-r${round}-confess`, {
+              thread: workerThread,
+              brief: confessPrompt,
+              timeout: '4 hours',
+            });
+            workerReply = confess.value;
+          }
+        }
+
+        for (let attempt = 1; attempt <= maxRejections + 1; attempt += 1) {
+          const roadmap = yield* step(
+            `read-roadmap-r${round}-a${attempt}`,
+            { returns: Schema.String },
+            Effect.sync(() => readRoadmap(init.runDir))
+          );
+
+          const founder = yield* agent(`founder-r${round}-a${attempt}`, {
+            project: init.projectRoot,
+            brief: buildFounderPrompt({
+              goal: activeGoal,
+              policyTable: init.policyTable,
+              measureSummary,
+              lastDiffStat,
+              lastCommitMsg,
+              lastRoundElapsedMinutes,
+              scout: roundScout,
+              workerReply:
+                isQuotaOrTransientReply(workerReply) && workerThread?.threadId
+                  ? `[NOTE: Cached reply captured during a transient stop. Run \`t3 thread show --messages 4 ${workerThread.threadId}\` first to read the resumed proposal.]\n\n${workerReply}`
+                  : workerReply,
+              roadmap,
+              round,
+              attempt,
+              landHint: payload.landHint ?? V5_PRE_LAND_GATE,
+              mode: activeMode,
+              visionDigest,
+              antiBloatBanner: antiBloat.banner,
+              antiBloatTriggered: antiBloat.triggered,
+              approvedTasteForRound,
+              persistentBranch: true,
+              consecutiveStallRounds,
+            }),
+            model: resolveAntigravityModel(founderModel),
+            workspace: { type: 'existing_worktree', worktreePath },
+            runtimeMode: 'full-access',
+            title: `🧠 pandora-founder r${round}${attempt > 1 ? `-${attempt}` : ''}`,
+            returns: VerdictSchema,
+            timeout: '30 minutes',
+          });
+
+          const verdict = founder.value;
+
+          yield* step(
+            `save-roadmap-r${round}-a${attempt}`,
+            { returns: Schema.Void },
+            Effect.sync(() => {
+              writeRoadmap(init.runDir, verdict.roadmapMarkdown);
+            })
+          );
+
+          const enforced = yield* step(
+            `enforce-r${round}-a${attempt}`,
+            { returns: EnforceResultSchema },
+            Effect.tryPromise(async () => {
+              const verdictPath = resolve(init.runDir, `verdict-r${round}-a${attempt}.json`);
+              writeFileSync(verdictPath, `${JSON.stringify(verdict, null, 2)}\n`);
+              const enforceArgs = [
+                init.policyScript,
+                'enforce',
+                '--verdict-file',
+                verdictPath,
+                ...policyDoorArgs(payload),
+              ];
+              if (approvedTasteForRound) {
+                enforceArgs.push('--approve-door', 'productTaste');
+              }
+              const res = await execAsync('node', enforceArgs);
+              if (res.exitCode !== 0 && res.exitCode !== 2) {
+                throw new Error(
+                  `policy.mjs enforce failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`
+                );
+              }
+              const parsed = JSON.parse((res.stdout || '{}').trim()) as {
+                verdict?: { action?: string; humanDecisionSummary?: string | null };
+                needsHumanAsk?: string[];
+                blockedByDeny?: string[];
+              };
+              return {
+                action: parsed.verdict?.action ?? verdict.action,
+                askDoors: parsed.needsHumanAsk ?? [],
+                denyDoors: parsed.blockedByDeny ?? [],
+                reason: parsed.verdict?.humanDecisionSummary ?? null,
+              };
+            })
+          );
+
+          if (enforced.denyDoors.length > 0) {
+            yield* closeoutAndPrune('denied_door');
+            return yield* stop(
+              `Denied door(s) crossed in r${round}: ${enforced.denyDoors.join(', ')}`
+            );
+          }
+
+          if (enforced.action === 'goal_met') {
+            if (approvedTasteForRound && attempt <= maxRejections) {
+              const remindPush = yield* agent(`worker-r${round}-taste-remind-${attempt}`, {
+                thread: workerThread!,
+                brief: `Owner explicitly approved these optional bets: ${approvedTasteForRound}\n\nDo not skip them. Propose ONE cohesive cut implementing the top approved bet cleanly.`,
+                timeout: '4 hours',
+              });
+              workerReply = remindPush.value;
+              continue;
+            }
+            const gate = yield* runMilestoneQualityGate({
+              tag: `exit-r${round}-a${attempt}`,
+              round,
+              isExitAttempt: true,
+              forceLandOnGaps: false,
+            });
+            if (gate.outcome === 'challenger_unavailable') {
+              yield* closeoutAndPrune('challenger_unavailable');
+              return { status: 'challenger_unavailable', rounds: round - 1, landedCuts };
+            }
+            if (gate.outcome === 'done') {
+              yield* closeoutAndPrune('goal_met');
+              return { status: 'goal_met', rounds: round - 1, landedCuts };
+            }
+            if (gate.outcome === 'continue_with_taste' && gate.approvedTaste) {
+              approvedTasteForRound = gate.approvedTaste;
+              if (round === maxRounds && tasteRolloverBumps < 1) {
+                maxRounds += 1;
+                tasteRolloverBumps += 1;
+              }
+              const tastePush = yield* agent(`worker-r${round}-taste-${attempt}`, {
+                thread: workerThread!,
+                brief: `Owner approved these optional bets to build next: ${gate.approvedTaste}\n\nDo NOT edit files yet. Give me your top cohesive cut(s).`,
+                timeout: '4 hours',
+              });
+              workerReply = tastePush.value;
+              continue;
+            }
+            if (gate.outcome === 'gaps_remain' && attempt <= maxRejections) {
+              const gapLines = lastChallengerGaps
+                .map(
+                  (g, i) =>
+                    `${i + 1}. [${g.severity} ${g.layer}] ${g.summary} (${g.evidence}) -> ${g.fixDirection}`
+                )
+                .join('\n');
+              const gapPush = yield* agent(`worker-r${round}-challenger-${attempt}`, {
+                thread: workerThread!,
+                brief: `Hold on, independent verification found proven P0/P1 gaps still open:\n${gapLines}\n\nDo NOT edit files yet. Propose ONE cohesive cut fixing the highest-leverage gap cleanly from first principles.`,
+                timeout: '4 hours',
+              });
+              workerReply = gapPush.value;
+              continue;
+            }
+            approvedVerdict = null;
+            break;
+          }
+
+          // Code-level 2-round stall pivot escalation so Pandora never spins endlessly on a plateau
+          const isStallPivot =
+            enforced.action === 'escalate_human' ||
+            (enforced.action === 'execute' &&
+              consecutiveStallRounds >= 2 &&
+              Boolean(roundScout?.plateauAlert));
+
+          if (isStallPivot) {
+            const isStallOnly = enforced.action !== 'escalate_human' || enforced.askDoors.length === 0;
+            const waitName = isStallOnly
+              ? `stall-pivot-r${round}-a${attempt}`
+              : `door-r${round}-a${attempt}`;
+            const cutLabel = (verdict.chosenCutTitle ?? init.slug).slice(0, 48);
+            const settledTitle = isStallOnly ? `pivot: ${init.slug}` : `${init.slug}: ${cutLabel}`;
+            const askKind = isStallOnly ? 'stall-pivot' : 'one-way-door';
+            const askDoorsList =
+              enforced.askDoors.length > 0 ? enforced.askDoors : ['stall-pivot'];
+            const pivotSummary =
+              verdict.humanDecisionSummary ??
+              (isStallOnly
+                ? `${consecutiveStallRounds} consecutive rounds stalled (${roundScout?.plateauReason || 'plateau detected'}). Proposed next cut: ${verdict.chosenCutTitle || '(unnamed)'}.\n\n${verdict.founderMessage}`
+                : verdict.founderMessage);
+
+            yield* step(
+              `notify-${waitName}`,
+              { returns: DoorNotifySchema },
+              Effect.tryPromise(async () => {
+                const prompt = buildDoorConciergePrompt({
+                  slug: init.slug,
+                  round,
+                  cutTitle: verdict.chosenCutTitle ?? init.slug,
+                  askDoors: askDoorsList,
+                  summary: pivotSummary,
+                  runId: run.id,
+                  waitName,
+                  settledTitle,
+                });
+                const res = await execAsync(
+                  't3',
+                  [
+                    'thread',
+                    'start',
+                    '--title',
+                    `🟠 ${settledTitle}`,
+                    '--provider',
+                    resolveActiveAntigravityInstanceId(),
+                    '--model',
+                    'gemini-4-hydrogen',
+                    '--option',
+                    'thought_level=low',
+                    '--json',
+                    init.projectRoot,
+                    '-',
+                  ],
+                  { input: prompt }
+                );
+                if (res.exitCode !== 0) {
+                  return { threadId: null, error: (res.stderr || res.stdout).slice(0, 400) };
+                }
+                try {
+                  const parsed = JSON.parse(res.stdout) as { threadId?: string; id?: string };
+                  return { threadId: parsed.threadId ?? parsed.id ?? null, error: null };
+                } catch {
+                  return { threadId: null, error: null };
+                }
+              })
+            );
+
+            const answer = yield* ask(waitName, {
+              kind: askKind,
+              title: `Pandora r${round}: ${verdict.chosenCutTitle ?? init.slug} (${askDoorsList.join(', ')})`,
+              choices: [
+                { value: 'approve', description: 'Approve and execute this cut/pivot' },
+                {
+                  value: 'dig_deeper',
+                  description: 'Reject this cut and push Builder for a different bet',
+                  requireReason: true,
+                },
+                { value: 'stop', description: 'Stop this Pandora run', requireReason: true },
+              ],
+              data: { cut: verdict.chosenCutTitle, askDoors: askDoorsList, summary: pivotSummary },
+              timeout: '7 days',
+            });
+
+            if (Option.isNone(answer) || answer.value.choice === 'stop') {
+              yield* closeoutAndPrune('owner_stopped');
+              return yield* stop(
+                `Owner stopped at r${round}: ${Option.isSome(answer) ? (answer.value.reason ?? 'stopped') : 'timed out'}`
+              );
+            }
+
+            if (answer.value.choice === 'approve') {
+              consecutiveStallRounds = 0;
+              const ownerNote = answer.value.reason?.trim();
+              approvedVerdict = {
+                ...verdict,
+                action: 'execute',
+                founderMessage: ownerNote
+                  ? `${verdict.founderMessage}\n\nOwner refinement (must follow): ${ownerNote}`
+                  : verdict.founderMessage,
+              };
+              break;
+            }
+
+            consecutiveStallRounds = 0;
+            const push = yield* agent(`worker-r${round}-pushback-owner-${attempt}`, {
+              thread: workerThread!,
+              brief:
+                answer.value.reason ||
+                'Skip that cut. Give me a bolder whole-layer architectural cut inside our boundaries.',
+              timeout: '4 hours',
+            });
+            workerReply = push.value;
+            continue;
+          }
+
+          if (enforced.action === 'reject_dig_deeper') {
+            if (attempt > maxRejections) {
+              consecutiveStallRounds += 1;
+              approvedVerdict = null;
+              break;
+            }
+            const push = yield* agent(`worker-r${round}-pushback-${attempt}`, {
+              thread: workerThread!,
+              brief: verdict.founderMessage,
+              timeout: '4 hours',
+            });
+            workerReply = push.value;
+            continue;
+          }
+
+          if (enforced.action === 'reset_worker') {
+            if (workerThread) {
+              yield* settleBuilderThread(
+                `settle-reset-r${round}`,
+                workerThread.threadId,
+                `⚪ ${init.slug} r${round}`,
+                'worker_reset'
+              );
+            }
+            const reset = yield* agent(`worker-r${round}-reset`, {
+              project: init.projectRoot,
+              brief: verdict.founderMessage,
+              model: resolveAntigravityModel(workerModel),
+              workspace: { type: 'existing_worktree', worktreePath },
+              runtimeMode: 'full-access',
+              title: `🔥 ${init.slug} (reset r${round})`,
+              timeout: '4 hours',
+            });
+            workerThread = reset.thread;
+            roundsOnCurrentThread = 0;
+            approvedVerdict = null;
+            break;
+          }
+
+          approvedVerdict = verdict;
+          break;
+        }
+
+        if (!approvedVerdict) continue;
+
+        const innerVerifyLine = localCheckCmd
+          ? `Run fast local checks (\`${localCheckCmd}\`) and commit cleanly to this persistent branch (\`${currentBranch}\`). Do NOT push or land to \`${init.baseRef}\` yet.`
+          : `Run fast targeted unit/invariant tests for the touched subsystem and commit cleanly to this persistent branch (\`${currentBranch}\`). Do NOT push or land to \`${init.baseRef}\` yet; full 3-model review and landing run once at milestone/exit.`;
+
+        const execBrief = [
+          approvedVerdict.founderMessage,
+          '',
+          innerVerifyLine,
+          'ANTI-REVERT LAW: Fix real correctness bugs forward on this branch. NEVER revert the core architectural or performance win to dodge an edge-case test failure; drop a cut only if it fails to move the target metric or close the gap.',
+          'Work directly with synchronous/native tools so your turn ends only after local checks pass and the commit is on this branch.',
+        ].join('\n');
+
+        yield* agent(`worker-r${round}-exec`, {
+          thread: workerThread!,
+          brief: execBrief,
+          timeout: '4 hours',
+        });
+      }
+
+      roundsOnCurrentThread += 1;
+
+      const diff = yield* step(
+        `diff-r${round}`,
+        { returns: DiffSchema },
+        Effect.tryPromise(async () => {
+          const headSha = await runGit(worktreePath, ['rev-parse', 'HEAD']);
+          const committed = Boolean(headSha && headSha !== prevHeadSha);
+          const commitMsg = headSha ? await runGit(worktreePath, ['log', '-1', '--format=%s']) : '';
+          const diffRange = await resolveDiffRange(worktreePath, prevHeadSha, headSha);
+          const diffStat = committed ? await runGit(worktreePath, ['diff', '--stat', diffRange]) : '';
+          const patchPath = resolve(init.runDir, `round-${round}.patch`);
+          const patch = committed ? await runGit(worktreePath, ['diff', diffRange]) : '';
+          writeFileSync(patchPath, patch);
+          return { headSha, commitMsg, diffStat, patchPath, landed: committed };
+        })
+      );
+
+      if (fastScoreCmd && diff.landed) {
+        const measured = yield* within(
+          'pandora-score',
+          { limit: 1 },
+          step(
+            `score-r${round}`,
+            { returns: MeasureSchema },
+            Effect.tryPromise(() => runShell(fastScoreCmd, worktreePath))
+          )
+        );
+        measureSummary = measured.output;
+        if (fastScoreCmd === scoreCmd) {
+          lastFullScoredSha = diff.headSha;
+        }
+        yield* step(
+          `save-inner-score-r${round}`,
+          { returns: Schema.Void },
+          Effect.sync(() => {
+            writeFileSync(resolve(init.runDir, `score-r${round}.log`), `${measureSummary}\n`);
+          })
+        );
+      }
+
+      if (diff.landed) {
+        roundsSinceLand += 1;
+        const roundLocDelta = yield* step(
+          `loc-delta-r${round}`,
+          { returns: LocDeltaSchema },
+          Effect.tryPromise(async () => {
+            const range = await resolveDiffRange(worktreePath, prevHeadSha, diff.headSha);
+            const showRes = await execAsync(
+              'git',
+              ['diff', '--numstat', '-z', range],
+              { cwd: worktreePath }
+            );
+            const numstatPath = resolve(init.runDir, `round-${round}.numstat`);
+            writeFileSync(numstatPath, showRes.stdout || '');
+            const res = await execAsync('node', [
+              init.policyScript,
+              'loc-delta',
+              '--numstat-file',
+              numstatPath,
+              '--cwd',
+              worktreePath,
+            ]);
+            if (res.exitCode !== 0) {
+              throw new Error(`policy.mjs loc-delta failed: ${res.stderr || res.stdout}`);
+            }
+            return JSON.parse(res.stdout) as typeof LocDeltaSchema.Type;
+          })
+        );
+        cumulativeNetProdLoc += roundLocDelta.net;
+        const byPath = new Map(trackedCeilingFiles.map((f) => [f.path, f]));
+        for (const d of roundLocDelta.fileDeltas ?? []) {
+          if (!d.exists || d.lines < 900 || d.net < 0) byPath.delete(d.path);
+          else if (d.net > 0 && d.lines >= 900) byPath.set(d.path, { path: d.path, lines: d.lines });
+        }
+        trackedCeilingFiles = [...byPath.values()];
+        approvedTasteForRound = null;
+        if (lastChallengerGaps.length <= 1) lastChallengerGaps = [];
+
+        if (roundScout?.plateauAlert) {
+          consecutiveStallRounds += 1;
+        } else {
+          consecutiveStallRounds = 0;
+        }
+
+        yield* step(
+          `save-loc-r${round}`,
+          { returns: Schema.Void },
+          Effect.sync(() => {
+            const rSign = roundLocDelta.net >= 0 ? '+' : '';
+            const cSign = cumulativeNetProdLoc >= 0 ? '+' : '';
+            appendRoadmapLines(init.runDir, '## Cumulative Net Prod LOC', [
+              `- [r${round} branch] ${rSign}${roundLocDelta.net} prod LOC (+${roundLocDelta.added}/-${roundLocDelta.deleted} across ${roundLocDelta.prodFiles} files) | Total: ${cSign}${cumulativeNetProdLoc}`,
+            ]);
+          })
+        );
+
+        const summary = yield* step(
+          `round-summary-r${round}`,
+          { returns: RoundSummarySchema },
+          Effect.tryPromise(async () => ({
+            fullDiffStat: diff.diffStat,
+            elapsedMinutes: Math.max(1, Math.round((Date.now() - roundStart.startedAtMs) / 60000)),
+          }))
+        );
+        lastDiffStat = summary.fullDiffStat;
+        lastRoundElapsedMinutes = summary.elapsedMinutes;
+        prevHeadSha = diff.headSha;
+        lastCommitMsg = diff.commitMsg;
+
+        maxRounds = readMaxRoundsOverride(init.runDir, maxRounds);
+        const shouldCheckpointLand =
+          Boolean(approvedVerdict?.checkpointLand) ||
+          (checkpointEvery > 0 && roundsSinceLand >= checkpointEvery);
+
+        if (shouldCheckpointLand && round < maxRounds) {
+          yield* runMilestoneQualityGate({
+            tag: `m-r${round}`,
+            round,
+            isExitAttempt: false,
+            forceLandOnGaps: false,
+          });
+        }
+      } else {
+        consecutiveStallRounds += 1;
+      }
+
+      maxRounds = readMaxRoundsOverride(init.runDir, maxRounds);
+    }
+
+    // Final Exit Quality Gate: review + verify + land any remaining clean commits on the persistent branch
+    yield* runMilestoneQualityGate({
+      tag: `final-r${maxRounds}`,
+      round: maxRounds,
+      isExitAttempt: true,
+      forceLandOnGaps: true,
+    });
+    yield* closeoutAndPrune('max_rounds_reached');
+    return { status: 'max_rounds_reached', rounds: maxRounds, landedCuts };
+  });
+}
+
+workflow(
   'pandora',
   {
     version: 6,
@@ -3270,4 +5278,19 @@ export default workflow(
     },
   },
   makePandoraBody(6)
+);
+
+export default workflow(
+  'pandora',
+  {
+    version: 7,
+    payload: PayloadSchema,
+    asks: {
+      'one-way-door': 'Pandora one-way door',
+      'launch-proposal': 'Pandora launch proposal',
+      'taste-batch': 'Pandora batched taste & scope calls',
+      'stall-pivot': 'Pandora sustained-plateau pivot',
+    },
+  },
+  makePandoraV7Body()
 );
