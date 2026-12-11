@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -259,6 +259,17 @@ describe('pandora policy and T3 workflow', () => {
       assert.equal(isTerminalThreadStatus('preparing'), false);
       assert.equal(isTerminalThreadStatus('completed'), true);
       assert.equal(isTerminalThreadStatus('failed'), true);
+
+      // Invoking policy.mjs through a symlink (e.g. ~/.agents/skills/pandora/scripts/policy.mjs) must still execute CLI.
+      const symlinkPath = join(dir, 'policy-link.mjs');
+      symlinkSync(POLICY_SCRIPT, symlinkPath);
+      const symlinkRes = spawnSync(
+        process.execPath,
+        [symlinkPath, 'resolve', '--preset', 'pre-launch'],
+        { encoding: 'utf-8' }
+      );
+      assert.equal(symlinkRes.status, 0, symlinkRes.stderr);
+      assert.equal(JSON.parse(symlinkRes.stdout).doors.publicApiBreak, 'allow');
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }
