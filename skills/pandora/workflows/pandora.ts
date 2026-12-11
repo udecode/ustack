@@ -610,7 +610,7 @@ ${truncateTail(args.lastDiffStat || '(none yet)', 1500)}
 ${challengerBlock}${args.researchHints ? `\nOPTIONAL RESEARCH SEEDS:\n${truncateTail(args.researchHints, 1200)}\n` : ''}
 YOUR 3-LENS CONVERGENCE AUDIT PROTOCOL:
 1. **Lens 1 (External Reference Peers + OSS Architecture):** Compare current shipped code against ${peerLine} (use local \`docs/research/\`, live-reference notes, installed \`node_modules/\`, sibling clones \`ls ..\`, or shallow clones in \`/tmp/pandora-scout/<repo>\`). Look for strictly cleaner first-principles architectures AND major user-facing gaps where peers clearly beat us.
-2. **Lens 2 (Downstream Consumer Adoption & Real Bugs):** Walk actual call sites in ${consumerLine}. Check for unwired flows, broken edge cases, duplicate app glue, and dead abstractions. Never treat an engine as complete while consumers still carry parallel workarounds or miss core flows.
+2. **Lens 2 (Downstream Consumer Adoption, Live Data Reality & Real Bugs):** Walk actual call sites in ${consumerLine}. Check for unwired flows, broken edge cases, duplicate app glue, and dead abstractions. Never treat an engine as complete while consumers still carry parallel workarounds or miss core flows. Whenever the target reads databases, external API payloads, stored documents, or enforces row caps, inspect live shapes, null/fill rates, nesting, and row volumes via read-only, strictly aggregate queries (zero raw PII/PHI/secrets; never mutate data) instead of assuming from TypeScript types, OpenAPI specs, mocks, or fixtures. **Prefer Production over QA/staging** (QA/staging often diverges or holds synthetic data); inspect QA/staging only for collections with 0 rows in Production, and label those findings staging-only.
 3. **Lens 3 (First-Principles Subtraction & No Substrate Bloat):** Enforce Vision boundaries strictly. Never propose speculative core/substrate additions when consumers have not adopted existing primitives or when the logic belongs in framework/app wiring. Equally, flag genuine systemic substrate bugs being hidden behind app glue. Check if a cleaner unified primitive deletes 50%+ of glue.
 4. **Classify EVERY finding into 3 strict buckets (zero blending):**
    - \`p0p1Gaps\`: ONLY proven \`P0\`/\`P1\` live bugs, architectural ceilings, unambiguous consumer wiring holes, or >=30% first-principles simplification/deletion cuts. Cite exact \`file:line\` evidence.
@@ -663,7 +663,7 @@ ${truncateTail(args.roadmap || '(none)', 3500)}
 \`\`\`
 
 VERIFICATION STANDARD:
-1. Inspect live source code across core packages AND ${consumerLine} right now. Never guess from prose or roadmap claims.
+1. Inspect live source code across core packages AND ${consumerLine} right now. Never guess from prose or roadmap claims. When the change touches DB loaders, schemas, external payload parsers, or row caps and read-only DB access is available, also verify aggregate zero-PHI field names, null/fill rates, and volumes directly, preferring Production over QA/staging (use QA/staging only for collections empty in Production, labeled staging-only; never mutate data or emit PII/PHI/secrets). Never return \`converged\` while a parser key or row cap is assumed only from types, OpenAPI, mocks, or QA fixtures.
 2. Flag a gap in \`majorGaps\` ONLY if you prove it from real files/tests as one of:
    - **P0/P1 live bug or data/state corruption** in core or consumers.
    - **Major architectural ceiling** where a peer (${peerLine}) or first-principles redesign clearly beats our design without adding bloat.
@@ -786,6 +786,7 @@ YOUR 4-STEP DYNAMIC RESEARCH PROTOCOL:
    - **Slot 3 (Wildcard out-of-domain / Explore, mandatory anti-small-world slot):** A system COMPLETELY OUTSIDE editors and UI frameworks that solved the exact underlying CS bottleneck 10x better (e.g. HTTP/server engines like Fastify, compilers/bundlers like Oxc/esbuild/SWC, storage B-trees like SQLite/LMDB, game-engine ECS/sparse-sets/dirty-bit masks, V8/Bun monomorphic tricks, CRDT engines like Loro/Diamond-Types, or systems papers). Run at least one quick web/GitHub search when choosing Slot 3 to discover unexpected high-craft repos or engineering postmortems instead of recycling only famous pretraining names.
 3. **Verify in REAL source code (never hand-wave from memory):**
    - Inspect already-cloned sibling repos beside this repo (\`ls ..\`), installed \`node_modules/\`, local \`docs/research/\`, OR shallow-clone public OSS repos into \`/tmp/pandora-scout/<repo>\` (\`git clone --depth 1 <url> /tmp/pandora-scout/<repo>\` if not already there, read-only outside the repo) or fetch raw docs/source.
+   - When optimizing data, query, or ingestion paths and read-only DB/telemetry access is available, verify aggregate zero-PHI row counts, key fill rates, and skew (preferring Production over QA/staging; use QA/staging only where Production has 0 rows, never mutating data or printing PII/PHI/secrets) instead of trusting synthetic inputs alone.
    - Do not stop at surface README tricks; read the inner hot loop where >50% of work happens.
    - Format every \`targetsMined\` entry as \`repo :: subsystem (file:line)\` so later rounds know which exact subsystem was mined without banning the rest of that repo.
 4. **Synthesize a FUSION + write \`confessionDirective\`:**
@@ -1001,7 +1002,7 @@ HARD ANTI-HACK LAW (ALWAYS DENY):
       : ''
   }
 
-LIVE ROADMAP (maintain and return updated <=${isV6Prompt ? '50' : '45'}-line version in roadmapMarkdown, preserving "## External Priors Mined"${isConverge ? ', "## Gap Ledger", and "## Cumulative Net Prod LOC"' : ' so future rounds mine NEW repos/domains'}):
+LIVE ROADMAP (maintain and return updated <=${isV6Prompt ? '50' : '45'}-line version in roadmapMarkdown, preserving "## External Priors Mined", any "## Owner Hard Invariants" section verbatim${isConverge ? ', "## Gap Ledger", and "## Cumulative Net Prod LOC"' : ' so future rounds mine NEW repos/domains'}):
 \`\`\`markdown
 ${truncateTail(args.roadmap || '(first round)', 4000)}
 \`\`\`
@@ -1090,6 +1091,7 @@ CODE CORRECTNESS REVIEW PROTOCOL:
    - Private runtime internals (such as React internals), missing sanitization or authorization checks, or weakened benchmarks/tests.
    - GC/memory leaks, stale caches, Proxy invariant bugs, broken focus/a11y, or semantic regressions.
    - Workaround stacking / bloat where an internal layer should have been deleted instead.${visionLine}
+   - For DB queries, payload parsers, ingestion, or scan caps (when read-only access exists), verify field names, nesting, nullability, and row-volume bounds against aggregate zero-PHI Production data rather than trusting types, OpenAPI, mocks, or QA/staging (fall back to QA/staging only for collections empty in Production; never write data or emit PII/PHI/secrets).
    - Any unapproved external door crossed silently.
 3. Synthesize all 3 seats (yours + Sol + Fable): verify disputed claims against source/tests, deduplicate overlapping findings, and drop weak nits.
 4. Set verdict to "fix_required" (or "revert_required" ONLY for fundamental hacks/zero-gain bloat) ONLY for live-proven crashes, data corruption, missing sanitization/authorization checks, or hard hackFlags, writing ONE deduplicated founder-voice \`repairMessage\` listing exact file:line issues (never mention scripts, automation, panels, or synthetic loops). For non-crash edge-case nits or minor contract gaps, keep them in \`findings\` (severity "medium"/"low") and set verdict to "clean" with \`repairMessage\` "" so they log as Open Review Debt without blocking the next bold bet.
