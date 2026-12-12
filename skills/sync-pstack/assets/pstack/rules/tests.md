@@ -1,7 +1,7 @@
 <!-- # Shared rule file. sync-pstack renders it into each project's .agents/pstack/rules/; the grammar is in the skill's SKILL.md. -->
 # Tests
 
-- **Tests.** No post-hoc unit tests. Every test fails for a named user defect and passes only when fixed; skip if types, lint, existing tests, or runtime proof already catch it. Stop at the first rung:
+- **Tests.** No post-hoc unit tests. Every test must fail for a named user defect and pass only when fixed; skip if types, lint, existing tests, or runtime proof catch it. Stop at the first rung:
   1. Architecture, types, or lint (`pstack:correct`).
   2. E2E (`verify`), public boundary, or golden round-trip.
   3. Zero-baseline property/differential invariant (independent model, failing calibration, reach check; `oracle-gaps.mjs` on core/relapsing scopes).
