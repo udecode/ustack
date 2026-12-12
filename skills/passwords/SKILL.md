@@ -8,7 +8,9 @@ description: Set up unattended 1Password access on a Mac or sign in to websites 
 Use this method during already authorized tasks, within the owner's unattended
 login permissions. Access does not authorize payments, purchases, account creation,
 legal consent, credential changes, deletion, or broader vault grants. Keep each
-task's separate approval requirements.
+task's separate approval requirements. Never run `op item edit` on an existing
+Login item that may contain a passkey (`op` CLI strips WebAuthn passkeys); create
+a separate item (e.g. TOTP-only) or edit in the 1Password app instead.
 
 Keep passwords, tokens, TOTP seeds, current codes, recovery values, and secret
 links in memory. Capture subprocess output and errors without printing them.
