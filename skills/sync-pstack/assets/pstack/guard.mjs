@@ -19,6 +19,7 @@ const GIT_VAL = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', 
 const PUSH_VAL = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 const PREFIXES = new Set(['sudo', 'env', 'command', 'builtin', 'exec', 'nohup', 'time', 'timeout', '!', 'if', 'then', 'elif', 'else', 'do']);
 const RUN_APPROVAL = /actions\/runs\/.*?\/(?:approve|pending_deployments)\b/u;
+const PGREP_KILL = /\bpgrep\b[^;\n]*(?:\|\s*(?:xargs(?:\s+-\S+)*\s+)?kill\b)|\bkill\b[^;\n]*(?:\$\(|`)[^)`\n]*\bpgrep\b/u;
 const MOVES = new Set(['checkout', 'switch', 'reset', 'merge', 'rebase']);
 const SHALLOW_FETCH = /^--(?:depth|shallow-since|shallow-exclude)(?:=|$)/u;
 
@@ -220,6 +221,13 @@ function opensPr(words, branch, dir) {
   return base === null || base.replace(/^refs\/heads\//u, '') === branch;
 }
 
+function patternKillDenial(words) {
+  const bin = words[0]?.split('/').at(-1);
+  if (bin !== 'pkill' && bin !== 'killall') return null;
+  if (words.includes('--help') || words.includes('-h')) return null;
+  return `agents never kill processes by name or pattern (${bin}): parallel worktrees and your own agent argv carry matching paths. Kill only a PID captured at spawn, or inspect a listening port's PID and cwd first.`;
+}
+
 function shallowFetchDenial(words, cwd) {
   const call = parseGit(words, cwd);
   if (call?.sub !== 'fetch' || otherRepo(call.dir)) return null;
@@ -306,6 +314,7 @@ for (const raw of splitCommands(command)) {
     if (existsSync(next)) dir = next;
     continue;
   }
+  lost ??= patternKillDenial(words);
   lost ??= shallowFetchDenial(words, dir);
   lost ??= companionDenial(words, dir, config.companion);
   const push = checkPush(words, dir);
@@ -323,5 +332,6 @@ if (direct) reasons.push(`agents push ${config.branch} only through \`node .agen
 if (lost) reasons.push(lost);
 if (pr) reasons.push(`agents open a PR into ${config.branch} only through \`node .agents/pstack/land.mjs\`. Use --base for a stacked PR.`);
 if (RUN_APPROVAL.test(command.replace(/['"\\]/gu, ''))) reasons.push(`agents never approve a workflow run. Tell the user which runs wait for approval:\n  ${command}`);
+if (!lost && PGREP_KILL.test(command.replace(/'[^']*'/gu, ''))) reasons.push(`agents never kill processes via pgrep|kill: parallel worktrees and your own agent argv carry matching paths. Kill only a PID captured at spawn, or inspect a listening port's PID and cwd first.`);
 if (reasons.length > 0) deny(reasons.join('\n'));
 allow();

@@ -815,25 +815,17 @@ if (mode === 'push') {
   };
   const pushPublic = async () => {
     while (landing.own) {
-      if (pair && (await companionMoved())) {
-        await retry(`${pair.dir}'s origin/${branch}`);
-        continue;
-      }
+      if (pair && (await companionMoved())) { await retry(`${pair.dir}'s origin/${branch}`); continue; }
       const run = git('push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
       if (run.status === 0) break;
       const declined = declinedWithoutReason(run.stderr);
-      if (MOVED.test(run.stderr)) {
-        await retry(`origin/${branch}`);
-      } else if (declined && waitOut(declines, `GitHub declined the push to ${branch} with an empty GH006; pushing again`)) {
-        declines += 1;
-      } else if (declined) {
-        fail(`GitHub declined the push to ${branch} with an empty GH006 ${declines === 0 ? 'once' : `${declines + 1} times`}, over the ${Math.round(elapsed() / 60_000)} minutes land.mjs has run. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
-      } else if (TRANSIENT.test(run.stderr)) {
+      if (MOVED.test(run.stderr)) await retry(`origin/${branch}`);
+      else if (declined && waitOut(declines, `GitHub declined the push to ${branch} with an empty GH006; pushing again`)) declines += 1;
+      else if (declined) fail(`GitHub declined the push to ${branch} with an empty GH006 ${declines === 0 ? 'once' : `${declines + 1} times`}, over the ${Math.round(elapsed() / 60_000)} minutes land.mjs has run. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
+      else if (TRANSIENT.test(run.stderr)) {
         if (waitOutOutage(`git push origin HEAD:${branch}`)) continue;
         fail(`git push origin HEAD:${branch} still failed on the connection or with a server error. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
-      } else {
-        fail(`git push origin HEAD:${branch} failed: ${run.stderr.trim()}`);
-      }
+      } else fail(`git push origin HEAD:${branch} failed: ${run.stderr.trim()}`);
     }
     if (!landing.own) return false;
     console.log(`Landed ${must('rev-parse', '--short', 'HEAD')} on origin/${branch}: ${message.subject}`);
@@ -844,9 +836,7 @@ if (mode === 'push') {
   const pushesPublic = await pushPublic();
   if (landing.theirs) logLanding(null, await pushCompanion(lead, pushesPublic, pushPublic));
   const scanScript = join(dirname(common), '.agents', 'skills', 'cleanup', 'scripts', 'scan.mjs');
-  if (existsSync(scanScript)) {
-    try { spawn(process.execPath, [scanScript, '--drain', '--repo', dirname(common)], { cwd: dirname(common), detached: true, stdio: 'ignore' }).unref(); } catch {}
-  }
+  if (existsSync(scanScript)) try { spawn(process.execPath, [scanScript, '--drain', '--repo', dirname(common)], { cwd: dirname(common), detached: true, stdio: 'ignore' }).unref(); } catch {}
   for (const command of Array.isArray(postLand) ? postLand : []) {
     if (typeof command !== 'string' || !command.trim()) continue;
     try { spawn('sh', ['-c', command], { cwd: process.cwd(), detached: true, stdio: 'ignore' }).unref(); } catch {}

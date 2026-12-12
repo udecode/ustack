@@ -41,6 +41,10 @@ test('guard blocks force-push/delete on main/next, direct push to next, gh pr cr
     ['git fetch --depth 5 origin next', /\.git\/shallow/u],
     ['git fetch --shallow-since=2026-01-01 origin next', /\.git\/shallow/u],
     ['git fetch --shallow-exclude=main origin next', /\.git\/shallow/u],
+    ['pkill -f "next dev"', /kill processes by name or pattern/u],
+    ['killall node', /kill processes by name or pattern/u],
+    ['pgrep -f vite | xargs kill -9', /pgrep\|kill/u],
+    ['kill -9 $(pgrep -f playwright)', /pgrep\|kill/u],
   ];
   for (const [command, reason] of denied) {
     const decision = guard(command);
@@ -63,6 +67,9 @@ test('guard blocks force-push/delete on main/next, direct push to next, gh pr cr
     'gh pr review 7 --approve',
     'git fetch origin next',
     'git fetch --unshallow origin next',
+    'kill -TERM 12345',
+    'pkill --help',
+    "echo 'never run pkill -f or pgrep | xargs kill'",
   ];
   for (const command of passed) assert.equal(guard(command), null, command);
 
