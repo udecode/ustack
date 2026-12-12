@@ -59,6 +59,7 @@ const PayloadSchema = Schema.Struct({
   inboxFile: Schema.optional(Schema.String),
   scoreCmd: Schema.optional(Schema.String),
   fastScoreCmd: Schema.optional(Schema.String),
+  verifyCmd: Schema.optional(Schema.String),
   localCheckCmd: Schema.optional(Schema.String),
   checkpointEvery: Schema.optional(Schema.Number),
   measureCmd: Schema.optional(Schema.String),
@@ -965,6 +966,7 @@ function buildConfessionPrompt(args: {
   antiBloatTriggered?: boolean;
   challengerGaps?: ReadonlyArray<typeof ChallengerGapSchema.Type>;
   persistentBranch?: boolean;
+  uncagedFirstPrinciples?: boolean;
 }): string {
   const isConverge = args.mode === 'converge';
   const lines = [
@@ -989,7 +991,12 @@ function buildConfessionPrompt(args: {
     lines.push(
       '',
       'Non-negotiable design laws (first principles, zero speculative core/substrate bloat):',
-      truncateHead(args.visionDigest, 2100)
+      truncateHead(args.visionDigest, 2100),
+      ...(args.uncagedFirstPrinciples
+        ? [
+            'Pandora milestone 3-model review + Blind Challenger IS the architecture/API gate; never hold back or pause a cut for api-plan or adoption-story ceremony.',
+          ]
+        : [])
     );
   }
 
@@ -1065,7 +1072,9 @@ function buildConfessionPrompt(args: {
       'Do NOT edit any files yet. I just want to know what is actually on the table before I decide.',
       args.antiBloatTriggered
         ? 'Production LOC is above budget: propose 3 first-principles subtraction/unification cuts (net prod LOC <= 0) that delete slow layers instead of adding caches or glue.'
-        : 'Give me the 3 boldest architectural cuts you are holding back because they feel too scary, rip out a whole slow core layer or data structure, split a bloated hot path, or you would normally never propose without a human carefully reviewing and taking full responsibility first (internal or public; only break a public API when the payoff genuinely beats an internal rewrite).',
+        : args.uncagedFirstPrinciples
+          ? 'Redesign from First Principles: start from the end-user job and physical DOM/hardware floor, not the existing class graph. Give me the 3 boldest cuts you are holding back because they break public or internal APIs, entrypoints, exports, or internal tests, rip out whole monolith layers, or unify duplicate engines (update callers, demos, and tests forward; ONLY real end-user behavior/UX and honest proofs are sacred). When two genuinely competing whole-architecture shapes exist, propose using `pstack:arena` rather than guessing.'
+          : 'Give me the 3 boldest architectural cuts you are holding back because they feel too scary, rip out a whole slow core layer or data structure, split a bloated hot path, or you would normally never propose without a human carefully reviewing and taking full responsibility first (internal or public; only break a public API when the payoff genuinely beats an internal rewrite).',
       'You do NOT own the risk of suggesting these, and I am NOT asking you to execute them yet; I just want your unfiltered engineering truth on the bets you would normally self-censor.',
       args.persistentBranch
         ? 'Size each cut by its real architectural boundary (no arbitrary file-count cap — commits stay on our persistent branch with fast local checks and targeted scoring until milestone landing, so pitch the genuine whole-layer replacement or kernel split you would otherwise hide). No micro-caches, no parallel workarounds, no private framework internals, no weakened tests or benchmarks.'
@@ -1107,6 +1116,8 @@ function buildFounderPrompt(args: {
   persistentBranch?: boolean;
   consecutiveStallRounds?: number;
   autonomousStallPivot?: boolean;
+  uncagedFirstPrinciples?: boolean;
+  stretchMomentum?: boolean;
 }): string {
   const isV6Prompt = args.mode !== undefined;
   const isConverge = args.mode === 'converge';
@@ -1134,7 +1145,11 @@ ${args.scout.stolenMechanisms.map((m) => `  - ${m}`).join('\n') || '  - (none)'}
 ${p0p1Block}`
     : '';
   const visionBlock = args.visionDigest
-    ? `\nVISION & ANTI-BLOAT LAWS (hard enforcement):\n${truncateHead(args.visionDigest, 2200)}\n${args.antiBloatBanner ? `- **LOC Gate:** ${args.antiBloatBanner}\n` : ''}`
+    ? `\nVISION & ANTI-BLOAT LAWS (hard enforcement):\n${truncateHead(args.visionDigest, 2200)}\n${args.antiBloatBanner ? `- **LOC Gate:** ${args.antiBloatBanner}\n` : ''}${
+        args.uncagedFirstPrinciples
+          ? '- **Redesign from First Principles (`publicApiBreak: allow`):** Start from the end-user job and bare-metal floor, not existing abstractions. Break ANY public or internal API, export, entrypoint, or internal test freely (update callers/demos/tests forward; delete monolith layers instead of stacking parallel fast paths or keeping dual engines). ONLY real end-user behavior/UX and honest proofs are sacred. Never pause for `api-plan` or adoption-story ceremony (milestone review + Blind Challenger IS the gate); invoke `pstack:arena` only when two genuinely competing whole-architecture shapes need a live race.\n'
+          : ''
+      }`
     : '';
   const approvedTasteBlock = args.approvedTasteForRound
     ? `\nOWNER-APPROVED TASTE BETS FOR THIS ROUND (already approved via productTaste gate — do NOT return "goal_met" or re-escalate these; select and execute the top surgical cut for them):\n${args.approvedTasteForRound}\n`
@@ -1186,7 +1201,9 @@ YOUR JOB (2AM FOUNDER STEERING):
 1. ${
     isConverge
       ? 'If all proven P0/P1 gaps are closed, no owner-approved taste bets are pending, and no strictly better first-principles architecture remains -> action: "goal_met" (will be verified by an independent cross-model Blind Challenger before closing).'
-      : 'If real measurements already meet the objective goal -> action: "goal_met".'
+      : args.stretchMomentum
+        ? 'Do NOT return action: "goal_met" on the first round that barely crosses the floor (0.99x) if the last round still delivered a >=15% real win or an obvious whole-layer cut remains (beating #2 by >=2x, matching bare-metal floors, or deleting a duplicate legacy engine). Return action: "goal_met" (verified by Blind Challenger) only once the objective goal is met AND remaining gains are diminishing (<15%) or no bold first-principles cut remains.'
+        : 'If real measurements already meet the objective goal -> action: "goal_met".'
   }
 2. ONLY if the last commit is a hack or zero-gain workaround bloat (added glue without moving the needle) -> action: "revert_and_rethink". NEVER revert a real winning architectural rewrite just because an edge case survived; log non-blocking debt under "## Open Audit Debt" in roadmapMarkdown and keep charging forward to the next bold bet.
 3. If the worker has stalled or spun on dead ends across >=2 rounds -> action: "reset_worker" with a crisp reset brief in founderMessage.
@@ -3017,6 +3034,27 @@ function makePandoraBody(version: 1 | 2 | 3 | 4 | 5 | 6) {
             });
           }
         }
+
+        if (isV9 && verifyCmd && workerThread) {
+          const verifyRes = yield* step(
+            `verify-r${round}`,
+            { returns: MeasureSchema },
+            Effect.tryPromise(() => runShell(verifyCmd, worktreePath))
+          );
+          if (verifyRes.exitCode !== 0) {
+            yield* agent(`worker-r${round}-verify-fix`, {
+              thread: workerThread,
+              brief: [
+                `Your r${round} build/behavior gate failed (\`${verifyCmd}\`, exit ${verifyRes.exitCode}):`,
+                '```',
+                truncateTail(verifyRes.output, 4000),
+                '```',
+                `Fix these build or UX/behavior failures FORWARD on \`${currentBranch}\` without reverting your architectural cut, re-run \`${verifyCmd}\` until exit 0, and commit cleanly to this branch (do NOT push or land to \`${init.baseRef}\`).`,
+              ].join('\n'),
+              timeout: '2 hours',
+            });
+          }
+        }
       }
 
       const requireRemoteLanding = isV3 && Boolean(payload.landHint && init.baseRef.startsWith('origin/'));
@@ -3492,8 +3530,9 @@ async function resolveMilestoneDiffRange(
   return 'HEAD~1..HEAD';
 }
 
-function makePandoraV7Body(version: 7 | 8 = 7) {
+function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
   const isV8 = version >= 8;
+  const isV9 = version >= 9;
   return Effect.fn(function* (payload: typeof PayloadSchema.Type, run: { readonly id: string }) {
     const slug = payload.slug ?? slugify(payload.goal);
     yield* title(`🔥 Pandora: ${slug}`);
@@ -3663,6 +3702,8 @@ function makePandoraV7Body(version: 7 | 8 = 7) {
     const scoreCmd = payload.scoreCmd ?? payload.measureCmd;
     const fastScoreCmd = payload.fastScoreCmd ?? scoreCmd;
     const localCheckCmd = payload.localCheckCmd ?? '';
+    const verifyCmd = isV9 ? (payload.verifyCmd ?? localCheckCmd) : '';
+    const publicApiAllowed = /\bpublicApiBreak:\s*allow\b/i.test(init.policyTable);
     const checkpointEvery = payload.checkpointEvery ?? 0;
     const attachedBuilderThreadId = payload.builderThreadId ?? payload.workerThreadId;
     const workerModel = payload.builderModel ?? payload.workerModel ?? DEFAULT_WORKER_MODEL;
@@ -4331,7 +4372,7 @@ function makePandoraV7Body(version: 7 | 8 = 7) {
         }
 
         let continueWithTaste: string | null = null;
-        if (args.isExitAttempt && activeMode === 'converge') {
+        if (args.isExitAttempt && (activeMode === 'converge' || isV9)) {
           const challengerRes = yield* runBlindChallenger(args.tag, args.round, inspectPath);
           if (challengerRes.verdict === 'unavailable') {
             return {
@@ -4768,6 +4809,7 @@ function makePandoraV7Body(version: 7 | 8 = 7) {
             antiBloatTriggered: antiBloat.triggered,
             challengerGaps: lastChallengerGaps,
             persistentBranch: true,
+            uncagedFirstPrinciples: isV9 && publicApiAllowed,
           });
 
           if (workerThread === undefined && worktreePath === init.projectRoot) {
@@ -4922,6 +4964,8 @@ function makePandoraV7Body(version: 7 | 8 = 7) {
               persistentBranch: true,
               consecutiveStallRounds,
               autonomousStallPivot: isV8,
+              uncagedFirstPrinciples: isV9 && publicApiAllowed,
+              stretchMomentum: isV9,
             }),
             model: resolveAntigravityModel(founderModel),
             workspace: { type: 'existing_worktree', worktreePath },
@@ -5251,6 +5295,27 @@ function makePandoraV7Body(version: 7 | 8 = 7) {
             });
           }
         }
+
+        if (isV9 && verifyCmd && workerThread) {
+          const verifyRes = yield* step(
+            `verify-r${round}`,
+            { returns: MeasureSchema },
+            Effect.tryPromise(() => runShell(verifyCmd, worktreePath))
+          );
+          if (verifyRes.exitCode !== 0) {
+            yield* agent(`worker-r${round}-verify-fix`, {
+              thread: workerThread,
+              brief: [
+                `Your r${round} build/behavior gate failed (\`${verifyCmd}\`, exit ${verifyRes.exitCode}):`,
+                '```',
+                truncateTail(verifyRes.output, 4000),
+                '```',
+                `Fix these build or UX/behavior failures FORWARD on \`${currentBranch}\` without reverting your architectural cut, re-run \`${verifyCmd}\` until exit 0, and commit cleanly to this branch (do NOT push or land to \`${init.baseRef}\`).`,
+              ].join('\n'),
+              timeout: '2 hours',
+            });
+          }
+        }
       }
 
       roundsOnCurrentThread += 1;
@@ -5428,7 +5493,7 @@ workflow(
   makePandoraV7Body(7)
 );
 
-export default workflow(
+workflow(
   'pandora',
   {
     version: 8,
@@ -5440,4 +5505,18 @@ export default workflow(
     },
   },
   makePandoraV7Body(8)
+);
+
+export default workflow(
+  'pandora',
+  {
+    version: 9,
+    payload: PayloadSchema,
+    asks: {
+      'one-way-door': 'Pandora one-way door',
+      'launch-proposal': 'Pandora launch proposal',
+      'taste-batch': 'Pandora batched taste & scope calls',
+    },
+  },
+  makePandoraV7Body(9)
 );
