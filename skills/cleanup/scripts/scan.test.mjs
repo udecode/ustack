@@ -330,7 +330,7 @@ test('--landed verifies checkout parity, concurrent patches, staged/duplicate/ca
   assert.equal(landedOf(p.orphan), 'safe');
 });
 
-test('run folders strip after 1 day and expire after 7 unless cited; ignored .tmp expires safely while keeping unpushed/stashed/broken clones', () => {
+test('run folders strip after 1 day and expire after 3 unless cited; loose files, stale ledgers, CEO refs, and budget eviction behave safely; ignored .tmp expires safely while keeping unpushed/stashed/broken clones', () => {
   const f = pstackFixture();
   const runs = join(f.main, 'docs', 'plans', 'artifacts');
   const mkRun = (name, days) => {
@@ -341,17 +341,72 @@ test('run folders strip after 1 day and expire after 7 unless cited; ignored .tm
     ageTree(join(runs, name), days);
     return join(runs, name);
   };
-  const [old, cited, active, stale, quiet, fresh] = [mkRun('old', 10), mkRun('cited', 10), mkRun('active', 10), mkRun('stale', 10), mkRun('quiet', 3), mkRun('fresh', 0)];
+  const [old, cited, active, stale, quiet, fresh] = [mkRun('old', 4), mkRun('cited', 4), mkRun('active', 4), mkRun('stale', 4), mkRun('quiet', 2), mkRun('fresh', 0)];
+  mkdirSync(join(old, 'readonly-dir'), { recursive: true });
+  writeFileSync(join(old, 'readonly-dir', 'locked.txt'), 'x\n');
+  ageTree(join(old, 'readonly-dir'), 4);
+  chmodSync(join(old, 'readonly-dir'), 0o555);
+  const ceoCited = mkRun('ceo-cited', 4);
+  const archivedCited = mkRun('archived-cited', 4);
+  const looseOld = join(runs, 'stale-export.html');
+  const looseFresh = join(runs, 'fresh-export.html');
+  const archivedTsv = join(runs, 'suggested-tasks-archive-2026-11-27.decisions.tsv');
+  writeFileSync(looseOld, '<html>old</html>\n');
+  writeFileSync(looseFresh, '<html>new</html>\n');
+  writeFileSync(archivedTsv, 'chip\tt1\tproof: docs/plans/artifacts/archived-cited/proof.log\t\toffered\n');
+  age(looseOld, 4);
+  age(archivedTsv, 10);
   writeFileSync(join(runs, 'suggested-tasks.decisions.tsv'), 'chip\tt1\tproof: docs/plans/artifacts/cited/proof.log\t\toffered\n');
   writeFileSync(join(f.main, 'docs', 'plans', 'active.decisions.tsv'), 'build\tx\ty\tproof: docs/plans/artifacts/active/proof.log\tpartial\n');
   writeFileSync(join(f.main, 'docs', 'plans', 'stale.decisions.tsv'), 'build\tx\ty\tproof: docs/plans/artifacts/stale/proof.log\tpartial\n');
   age(join(f.main, 'docs', 'plans', 'stale.decisions.tsv'), 10);
+  writeFileSync(
+    join(f.main, '.git', 'ceo-queue.json'),
+    JSON.stringify({
+      cards: [{ id: 'open-card', proof: 'docs/plans/artifacts/ceo-cited/proof.log', status: 'ready' }],
+      inbox: [{ id: 'done-bet', proof: 'docs/plans/artifacts/old/proof.log', status: 'resolved' }],
+    })
+  );
 
   const runMap = () => Object.fromEntries(scan({ repo: f.main, sessions: f.sessions, sizes: false }).items.filter((i) => i.kind === 'run').map((i) => [i.path, `${i.verdict} ${i.action ?? ''}`.trim()]));
-  assert.deepEqual(runMap(), { [old]: 'safe expire', [stale]: 'safe expire', [cited]: 'safe strip', [active]: 'safe strip', [quiet]: 'safe strip', [fresh]: 'keep' });
+  assert.deepEqual(runMap(), {
+    [old]: 'safe expire',
+    [stale]: 'safe expire',
+    [archivedCited]: 'safe expire',
+    [looseOld]: 'safe expire',
+    [archivedTsv]: 'safe expire',
+    [cited]: 'safe strip',
+    [active]: 'safe strip',
+    [ceoCited]: 'safe strip',
+    [quiet]: 'safe strip',
+    [fresh]: 'keep',
+  });
   deleteSafe({ repo: f.main, sessions: f.sessions });
-  assert.ok(!existsSync(old) && existsSync(join(fresh, 'export', 'node_modules')) && existsSync(join(runs, 'suggested-tasks.decisions.tsv')));
-  for (const k of [cited, active, quiet]) assert.ok(existsSync(join(k, 'proof.log')) && !existsSync(join(k, 'export', 'node_modules')) && !existsSync(join(k, 'export', '.next')));
+  assert.ok(!existsSync(old) && !existsSync(archivedCited) && !existsSync(looseOld) && !existsSync(archivedTsv));
+  assert.ok(existsSync(join(fresh, 'export', 'node_modules')) && existsSync(join(runs, 'suggested-tasks.decisions.tsv')) && existsSync(looseFresh));
+  for (const k of [cited, active, ceoCited, quiet]) assert.ok(existsSync(join(k, 'proof.log')) && !existsSync(join(k, 'export', 'node_modules')) && !existsSync(join(k, 'export', '.next')));
+
+  // Budget-based LRU eviction expires oldest quiet >=24h uncited folders while preserving <24h and cited runs.
+  const fb = pstackFixture();
+  const bRuns = join(fb.main, 'docs', 'plans', 'artifacts');
+  const mkBlob = (name, days, size) => {
+    const dir = join(bRuns, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'blob.bin'), 'x'.repeat(size));
+    ageTree(dir, days);
+    return dir;
+  };
+  const bOlder = mkBlob('older-quiet', 2, 700);
+  const bNewer = mkBlob('newer-quiet', 1.2, 700);
+  const bFresh = mkBlob('fresh-big', 0.2, 700);
+  const bMap = Object.fromEntries(
+    scan({ artifactBudgetBytes: 1200, artifactBudgetTargetBytes: 1000, repo: fb.main, sessions: fb.sessions, sizes: false })
+      .items.filter((i) => i.kind === 'run')
+      .map((i) => [i.path, `${i.verdict} ${i.action ?? ''}`.trim()])
+  );
+  assert.deepEqual(bMap, { [bOlder]: 'safe expire', [bNewer]: 'safe expire' });
+  deleteSafe({ artifactBudgetBytes: 1200, artifactBudgetTargetBytes: 1000, repo: fb.main, sessions: fb.sessions });
+  assert.ok(!existsSync(bOlder) && !existsSync(bNewer) && existsSync(bFresh));
 
   // .tmp scratch copies
   const t = fixture();
@@ -959,7 +1014,8 @@ test('dated run containers (local-ci/YYYY-MM-DD) expire old uncited days while p
   const oldPerfRed = mkDay('2026-11-23', 10);
   const oldStateHeld = mkDay('2026-11-21', 10);
   const oldProcessHeld = mkDay('2026-11-22', 10);
-  const quietWithinWeek = mkDay('2026-12-05', 3);
+  const quietWithinWindow = mkDay('2026-12-06', 1.5);
+  const expiredAfterTwoDays = mkDay('2026-12-05', 3);
   const freshLogOnly = mkDay('2026-12-07', 0);
   const freshWithBuild = mkDay('2026-12-08', 0, { withBuild: true });
 
@@ -1006,6 +1062,7 @@ test('dated run containers (local-ci/YYYY-MM-DD) expire old uncited days while p
       );
 
     assert.deepEqual(runMap(), {
+      [expiredAfterTwoDays]: 'safe expire',
       [freshWithBuild]: 'keep',
       [normalOld]: 'safe expire',
       [oldClearedRed]: 'safe expire',
@@ -1032,8 +1089,9 @@ test('dated run containers (local-ci/YYYY-MM-DD) expire old uncited days while p
     deleteSafe({ repo: f.main, sessions: f.sessions });
     assert.ok(!existsSync(oldUncited), 'old uncited local-ci day removed');
     assert.ok(!existsSync(oldClearedRed), 'old local-ci day with cleared red removed');
+    assert.ok(!existsSync(expiredAfterTwoDays), 'local-ci day older than 2 days removed');
     assert.ok(!existsSync(normalOld), 'normal old non-dated run folder removed');
-    for (const kept of [oldCited, oldActiveRed, oldDeployRed, oldPerfRed, oldStateHeld, oldProcessHeld, quietWithinWeek, freshLogOnly, freshWithBuild, looseFile]) {
+    for (const kept of [oldCited, oldActiveRed, oldDeployRed, oldPerfRed, oldStateHeld, oldProcessHeld, quietWithinWindow, freshLogOnly, freshWithBuild, looseFile]) {
       assert.ok(existsSync(kept), `expected ${kept} to be preserved`);
     }
   } finally {

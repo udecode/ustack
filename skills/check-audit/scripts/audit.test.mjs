@@ -199,3 +199,63 @@ test('auditRepo flags heavy or unscoped land: true steps and ignores fast affect
     rmSync(root, { force: true, recursive: true });
   }
 });
+
+test('auditRepo resolves extensionless relative imports and root configs without substring collisions', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'check-audit-imports-'));
+  try {
+    write(
+      root,
+      'package.json',
+      JSON.stringify({
+        scripts: {
+          run: 'bun scripts/entry.ts',
+          allowlist: 'bun scripts/enforce-allowlist.ts',
+        },
+      })
+    );
+    write(
+      root,
+      'vitest.config.ts',
+      "export default { test: { setupFiles: ['./scripts/vitest-setup.ts'] } };\n"
+    );
+    write(
+      root,
+      'scripts/entry.ts',
+      [
+        "import {",
+        "  helperValue,",
+        "} from './shared-helper';",
+        "const { runSub } = await import('./sub/worker');",
+        "export { helperValue, runSub };",
+      ].join('\n')
+    );
+    write(root, 'scripts/enforce-allowlist.ts', 'console.log("allowlist");\n');
+    write(root, 'scripts/shared-helper.ts', 'export const helperValue = 1;\n');
+    write(
+      root,
+      'scripts/sub/worker.ts',
+      "import { helperValue } from '../shared-helper';\nexport const runSub = () => helperValue;\n"
+    );
+    write(root, 'scripts/vitest-setup.ts', 'globalThis.ok = true;\n');
+    write(root, 'scripts/sub/list.ts', 'console.log("dead nested list");\n');
+    write(root, 'scripts/dead-only-tested.ts', 'export const x = 1;\n');
+    write(
+      root,
+      'scripts/dead-only-tested.tooling.test.ts',
+      "import { x } from './dead-only-tested';\nconsole.log(x);\n"
+    );
+    write(root, 'scripts/fixtures/mock-env.mjs', 'export const mock = true;\n');
+
+    const result = auditRepo(root);
+    const orphanPaths = result.scripts.orphans.map((o) => o.path);
+
+    assert.equal(orphanPaths.includes('scripts/shared-helper.ts'), false);
+    assert.equal(orphanPaths.includes('scripts/sub/worker.ts'), false);
+    assert.equal(orphanPaths.includes('scripts/vitest-setup.ts'), false);
+    assert.equal(orphanPaths.includes('scripts/fixtures/mock-env.mjs'), false);
+    assert.equal(orphanPaths.includes('scripts/sub/list.ts'), true);
+    assert.equal(orphanPaths.includes('scripts/dead-only-tested.ts'), true);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});

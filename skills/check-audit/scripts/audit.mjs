@@ -144,30 +144,54 @@ function walkFiles(dir, { maxDepth = 4, depth = 0, out = [] } = {}) {
   return out;
 }
 
+const RELATIVE_IMPORT_RE =
+  /(?:\bfrom\s+|\bimport\s+|\bimport\s*\(\s*|\brequire\s*\(\s*)['"](\.\.?\/[^'"]+)['"]/gu;
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+const isSiblingScriptTest = (file, stem) => {
+  const base = path.posix.basename(file);
+  return (
+    base.startsWith(`${stem}.`) && /\.(?:test|spec)\.[^.]+$/u.test(base)
+  );
+};
+
 function readCorpusText(root) {
-  const roots = [
-    'package.json',
-    'AGENTS.md',
-    '.agents',
-    '.claude',
-    '.codex',
-    '.github',
-    'tooling',
-    'scripts',
-  ];
+  const dirs = ['.agents', '.claude', '.codex', '.github', 'tooling', 'scripts'];
   const chunks = [];
+  const seen = new Set();
   const addFile = (file) => {
     if (!/\.(?:[cm]?[jt]sx?|json|ya?ml|md|mdc|sh)$/u.test(file)) return;
+    const rel = path.relative(root, file).split(path.sep).join('/');
+    if (seen.has(rel)) return;
+    seen.add(rel);
     try {
       chunks.push({
-        file: path.relative(root, file).split(path.sep).join('/'),
+        file: rel,
         text: readFileSync(file, 'utf-8'),
       });
     } catch {
       // skip unreadable files
     }
   };
-  for (const rel of roots) {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isFile()) {
+      addFile(path.join(root, entry.name));
+    } else if (
+      entry.isDirectory() &&
+      entry.name !== 'node_modules' &&
+      entry.name !== '.git' &&
+      entry.name !== '.git-private' &&
+      entry.name !== '.next' &&
+      entry.name !== 'dist' &&
+      entry.name !== 'packages' &&
+      entry.name !== 'apps'
+    ) {
+      const pkg = path.join(root, entry.name, 'package.json');
+      if (existsSync(pkg)) addFile(pkg);
+    }
+  }
+  for (const rel of dirs) {
     const full = path.join(root, rel);
     if (!existsSync(full)) continue;
     const stat = statSync(full);
@@ -200,17 +224,42 @@ function readCorpusText(root) {
   return chunks;
 }
 
+function collectRelativeImportTargets(corpus) {
+  const targetsByFile = new Map();
+  for (const { file, text } of corpus) {
+    if (!/\.(?:[cm]?[jt]sx?)$/u.test(file)) continue;
+    const dir = path.posix.dirname(file);
+    const targets = new Set();
+    for (const match of text.matchAll(RELATIVE_IMPORT_RE)) {
+      targets.add(path.posix.normalize(path.posix.join(dir, match[1])));
+    }
+    if (targets.size > 0) targetsByFile.set(file, targets);
+  }
+  return targetsByFile;
+}
+
 function scanScripts(root) {
   const dirs = ['tooling/scripts', 'scripts'].filter((rel) =>
     existsSync(path.join(root, rel))
   );
   const scripts = [];
-  for (const relDir of dirs) {
-    const fullDir = path.join(root, relDir);
-    for (const entry of readdirSync(fullDir, { withFileTypes: true })) {
+  const walkDir = (dirAbs, relPrefix) => {
+    for (const entry of readdirSync(dirAbs, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (
+          entry.name === 'node_modules' ||
+          entry.name === '__fixtures__' ||
+          entry.name === 'fixtures' ||
+          entry.name.startsWith('.')
+        ) {
+          continue;
+        }
+        walkDir(path.join(dirAbs, entry.name), `${relPrefix}/${entry.name}`);
+        continue;
+      }
       if (!entry.isFile()) continue;
-      if (!/\.(?:[cm]?js|ts|sh)$/u.test(entry.name)) continue;
-      const rel = `${relDir}/${entry.name}`;
+      if (!/\.(?:[cm]?js|ts|mts|sh)$/u.test(entry.name) || /\.d\.[cm]?ts$/u.test(entry.name)) continue;
+      const rel = `${relPrefix}/${entry.name}`;
       const full = path.join(root, rel);
       const lines = lineCount(full);
       const isTest = /\.(?:test|spec)\.[^.]+$/u.test(entry.name);
@@ -220,21 +269,38 @@ function scanScripts(root) {
       );
       scripts.push({ isTest, lines, name: entry.name, path: rel, retiredSignals });
     }
+  };
+  for (const relDir of dirs) {
+    walkDir(path.join(root, relDir), relDir);
   }
 
   const corpus = readCorpusText(root);
+  const importTargets = collectRelativeImportTargets(corpus);
   const nonTests = scripts.filter((s) => !s.isTest);
   const orphans = [];
   for (const script of nonTests) {
     const stem = script.name.replace(/\.[^.]+$/u, '');
-    const referenced = corpus.some(
-      ({ file, text }) =>
-        file !== script.path &&
-        !file.endsWith(`${stem}.test.mjs`) &&
-        !file.endsWith(`${stem}.test.ts`) &&
-        !file.endsWith(`${stem}.spec.ts`) &&
-        text.includes(script.name)
+    const pathNoExt = script.path.replace(/\.[^.]+$/u, '');
+    const scriptDir = path.posix.dirname(script.path);
+    const subPath = script.path.replace(/^(?:tooling\/scripts|scripts)\//u, '');
+    const matchTarget = subPath.includes('/') ? subPath : script.name;
+    const nameRe = new RegExp(
+      `(?<![A-Za-z0-9_.-])${escapeRegExp(matchTarget)}(?![A-Za-z0-9_.-])`,
+      'u'
     );
+    const referenced = corpus.some(({ file, text }) => {
+      if (file === script.path || isSiblingScriptTest(file, stem)) return false;
+      const targets = importTargets.get(file);
+      if (
+        targets &&
+        (targets.has(script.path) ||
+          targets.has(pathNoExt) ||
+          (stem === 'index' && targets.has(scriptDir)))
+      ) {
+        return true;
+      }
+      return nameRe.test(text);
+    });
     if (!referenced) {
       orphans.push({ lines: script.lines, path: script.path });
     }

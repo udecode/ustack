@@ -103,6 +103,10 @@ import { databaseItems, dropDatabase } from './databases.mjs';
 
 const HOUR = 3_600_000;
 const WEEK = 7 * 24;
+const RUN_RETENTION_HOURS = 3 * 24;
+const LOCAL_CI_RETENTION_HOURS = 2 * 24;
+const ARTIFACT_BUDGET_BYTES = 400 * 1024 * 1024;
+const ARTIFACT_BUDGET_TARGET_BYTES = 300 * 1024 * 1024;
 const BUILD_OUTPUT = /^\.next(-plite)?$/u;
 const BUILD_PARTS = ['dev', 'cache'];
 const PORT_CACHE = /^\.next(-plite)?-\d+$/u;
@@ -324,6 +328,9 @@ function cleanupVerdict(facts) {
     if (!facts.isLocalCi && !facts.session && facts.hasRemoteBase && facts.hoursQuiet >= 0.5 && facts.hoursWritten >= 0.5) {
       return ['safe', 'no active session or process and worktree is clean and landed'];
     }
+  }
+  if (facts.isLocalCi) {
+    return ['keep', 'persistent local-ci daemon worktree'];
   }
   if (!facts.inT3 && facts.session?.archived) {
     return ['safe', 'every session that used it is archived'];
@@ -817,7 +824,9 @@ function usageFacts(main, entry, context) {
   const session = sessionFor(path, context.sessions) ?? (t3.archived ? { archived: true, state: null, title: 'archived T3 thread' } : null);
   return {
     inT3,
-    isLocalCi: basename(path) === 'local-ci',
+    isLocalCi: ['local-ci', 'local-ci-deploy', 'local-ci-ops'].includes(
+      basename(path)
+    ),
     locked: 'locked' in entry ? entry.locked : null,
     missing,
     t3,
@@ -1243,27 +1252,95 @@ function localCiProtected(main) {
   return { all: false, days, paths };
 }
 
-// The run folders sit in the main checkout so they outlive the worktrees that
-// write them. The suggested-task ledger beside them names the ones an open
-// task still reads, and a decision log changed this week names the ones a new
-// row may still cite as proof. Containers holding YYYY-MM-DD subfolders are
+function trackedArtifactRoots(main, root) {
+  const tracked = new Set();
+  const addFrom = (gitPrefix) => {
+    try {
+      const out = git(main, [...gitPrefix, 'ls-files', '-z', '--', root]);
+      for (const file of out.split('\0')) {
+        if (!file) continue;
+        const rel = relative(root, file);
+        if (!rel || rel.startsWith('..')) continue;
+        const top = rel.split(/[\\/]/u)[0];
+        if (top) tracked.add(top);
+      }
+    } catch {}
+  };
+  addFrom([]);
+  const companionDir = companionGitDirOf(main);
+  if (companionDir) addFrom([`--git-dir=${companionDir}`, `--work-tree=${main}`]);
+  return tracked;
+}
+
+function activeCeoCited(main) {
+  let commonDir = null;
+  try {
+    commonDir = git(main, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  } catch {
+    commonDir = null;
+  }
+  const queuePaths = [
+    ...(commonDir ? [join(commonDir, 'ceo-queue.json')] : []),
+    join(main, 'docs', 'plans', 'topics', 'agent-ceo-queue.json'),
+  ];
+  const terminal = new Set(['done', 'dropped', 'resolved', 'dismissed', 'superseded']);
+  const chunks = [];
+  for (const queuePath of queuePaths) {
+    if (!existsSync(queuePath)) continue;
+    try {
+      const data = JSON.parse(readFileSync(queuePath, 'utf8'));
+      const active = [
+        ...(Array.isArray(data?.cards) ? data.cards : []),
+        ...(Array.isArray(data?.inbox) ? data.inbox : []),
+      ].filter((item) => item && !terminal.has(item.status));
+      if (active.length > 0) chunks.push(JSON.stringify(active));
+    } catch {}
+  }
+  return chunks.join('\n');
+}
+
+const isActiveLedgerFile = (entry, fullPath, now) =>
+  entry.isFile() &&
+  entry.name.endsWith('.tsv') &&
+  !/archive/iu.test(entry.name) &&
+  now - (statOrNull(fullPath)?.mtimeMs ?? 0) < WEEK * HOUR;
+
+// The run folders and loose run files sit in the main checkout so they outlive
+// the worktrees that write them. Active ledgers modified within a week, recent
+// decision logs, open CEO queue items, and active local-ci state pin the runs
+// they cite. Containers holding YYYY-MM-DD subfolders (such as local-ci/) are
 // judged per day so rolling log directories expire old days without touching
 // loose sibling files or active local-ci evidence.
 function runFolders(main, now) {
   const root = runRoot(main);
   const roots = [root, ignoresTmp(main) ? '.tmp' : null].filter((each) => each && existsSync(join(main, each)));
+  const tracked = root ? trackedArtifactRoots(main, root) : new Set();
+  const activeLedgers = [];
   const folders = roots.flatMap((each) =>
-    readdirSync(join(main, each), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .flatMap((entry) => expandRunDir(join(main, each, entry.name), each === root))
+    readdirSync(join(main, each), { withFileTypes: true }).flatMap((entry) => {
+      if (entry.isSymbolicLink() || entry.name === '.git' || entry.name === 'node_modules') return [];
+      const fullPath = join(main, each, entry.name);
+      if (each === root && tracked.has(entry.name)) return [];
+      if (entry.isDirectory()) return expandRunDir(fullPath, each === root);
+      if (each !== root || !entry.isFile()) return [];
+      if (isActiveLedgerFile(entry, fullPath, now)) {
+        activeLedgers.push(fullPath);
+        return [];
+      }
+      return [fullPath];
+    })
   );
   if (!roots.includes(root)) return { main, root, folders, cited: '', localCi: null };
-  const dir = join(main, root);
-  const ledgers = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.tsv')).map((entry) => join(dir, entry.name));
   const plans = join(main, dirname(root));
   const logs = readdirSync(plans).filter((name) => name.endsWith('.decisions.tsv')).map((name) => join(plans, name)).filter((path) => now - (statOrNull(path)?.mtimeMs ?? 0) < WEEK * HOUR);
-  const cited = [...ledgers, ...logs].map((path) => readFileSync(path, 'utf8')).join('\n');
+  const cited = [...activeLedgers, ...logs].map((path) => readFileSync(path, 'utf8')).concat(activeCeoCited(main)).join('\n');
   return { main, root, folders, cited, localCi: localCiProtected(main) };
+}
+
+function isLocalCiDay(path, run) {
+  if (!run.root) return false;
+  const rel = relative(run.main, path);
+  return dirname(rel) === join(run.root, 'local-ci') && DATED_RUN.test(basename(path));
 }
 
 function isCitedRun(path, run) {
@@ -1278,9 +1355,12 @@ function isCitedRun(path, run) {
 
 // Files only, because removing an install changes its parent folder's mtime.
 function runWalk(path) {
+  const stat = statOrNull(path);
+  if (!stat) return { builds: [], newest: 0, repos: [] };
+  if (stat.isFile()) return { builds: [], newest: stat.mtimeMs, repos: [] };
   const builds = [];
   const repos = [];
-  let newest = statOrNull(path)?.mtimeMs ?? 0;
+  let newest = 0;
   const visit = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const child = join(dir, entry.name);
@@ -1291,7 +1371,22 @@ function runWalk(path) {
     }
   };
   visit(path);
-  return { builds, newest, repos };
+  return { builds, newest: newest || stat.mtimeMs, repos };
+}
+
+function walkLogicalBytes(path) {
+  const stat = statOrNull(path);
+  if (!stat || stat.isSymbolicLink()) return 0;
+  if (stat.isFile()) return stat.size;
+  if (!stat.isDirectory()) return 0;
+  let total = 0;
+  try {
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || entry.name === '.git' || entry.name === 'node_modules') continue;
+      total += walkLogicalBytes(join(path, entry.name));
+    }
+  } catch {}
+  return total;
 }
 
 function holdReason(repo) {
@@ -1302,9 +1397,10 @@ function holdReason(repo) {
   }
 }
 
-function runFacts(path, context, run) {
+function runFacts(path, context, run, { budgetEvict = false } = {}) {
   const { builds, newest, repos } = runWalk(path);
   return {
+    budgetEvict,
     builds,
     cited: isCitedRun(path, run),
     hoursQuiet: (context.now - newest) / HOUR,
@@ -1312,20 +1408,30 @@ function runFacts(path, context, run) {
     processes: context.cwds === null ? null : context.cwds.filter((cwd) => within(cwd, path)).length,
     held: repos.map(holdReason).filter(Boolean),
     repos,
+    retentionHours: isLocalCiDay(path, run) ? LOCAL_CI_RETENTION_HOURS : RUN_RETENTION_HOURS,
   };
 }
 
 export function classifyRun(facts) {
-  const expires = facts.hoursQuiet >= WEEK && !facts.cited;
+  const retentionHours = facts.retentionHours ?? RUN_RETENTION_HOURS;
+  const ageExpired = facts.hoursQuiet >= retentionHours && !facts.cited;
+  const budgetExpired = facts.budgetEvict === true && facts.hoursQuiet >= 24 && !facts.cited;
+  const expires = ageExpired || budgetExpired;
   if (!expires && facts.builds.length === 0) return null;
   if (facts.nested) return ['keep', `a worktree lives inside it: ${facts.nested}`];
   if (facts.processes === null) return ['keep', 'lsof could not list the processes working in it'];
   if (facts.processes > 0) return ['keep', `${facts.processes} running processes work in it`];
   if (facts.hoursQuiet < 24) return ['keep', 'something wrote it in the last day'];
   const hold = facts.held[0];
-  if (expires && !hold) return ['safe', 'nothing wrote it for a week, and neither the ledger nor a decision log changed this week names it', 'expire'];
+  if (expires && !hold) {
+    const days = Math.round(retentionHours / 24);
+    const reason = ageExpired
+      ? `nothing wrote it for ${days} days, and no active ledger, decision log, or open CEO item names it`
+      : 'artifacts exceed retention budget; quiet for over a day and uncited';
+    return ['safe', reason, 'expire'];
+  }
   if (facts.builds.length > 0) return ['safe', hold ? `its installs and builds go; it stays, because ${hold}` : 'its installs and builds go; its logs stay', 'strip'];
-  return ['ask', `nothing wrote it for a week, but ${hold}`];
+  return ['ask', `nothing wrote it for ${Math.round(retentionHours / 24)} days, but ${hold}`];
 }
 
 const runBytes = (path, action, builds) => (action === 'strip' ? builds.reduce((sum, build) => sum + (sizeOf(build) ?? 0), 0) : sizeOf(path));
@@ -1444,7 +1550,15 @@ function contextFor(repo, main, sessions, now, { t3Threads: cachedT3, worktrees:
   return { codex: codexCwds(now), cwds: processCwds(worktrees), here: [real(repo), real(process.cwd())], now, projects, sessions, t3Threads, worktrees };
 }
 
-export function scan({ repo, sessions = [], sizes = true, now = Date.now(), worktreesOnly = false }) {
+export function scan({
+  repo,
+  sessions = [],
+  sizes = true,
+  now = Date.now(),
+  worktreesOnly = false,
+  artifactBudgetBytes = ARTIFACT_BUDGET_BYTES,
+  artifactBudgetTargetBytes = Math.min(ARTIFACT_BUDGET_TARGET_BYTES, artifactBudgetBytes),
+}) {
   const main = checkoutOf(repo);
   const context = contextFor(repo, main, sessions, now);
   const items = [];
@@ -1462,12 +1576,54 @@ export function scan({ repo, sessions = [], sizes = true, now = Date.now(), work
   }
   if (worktreesOnly) return { main, items };
   const run = runFolders(main, now);
-  for (const path of run.folders) {
+  const runEvaluations = run.folders.map((path) => {
     const facts = runFacts(path, context, run);
     const verdict = classifyRun(facts);
+    return { facts, path, verdict };
+  });
+  if (run.root && artifactBudgetBytes > 0) {
+    const artifactRootDir = join(main, run.root);
+    const totalArtifactBytes = existsSync(artifactRootDir) ? walkLogicalBytes(artifactRootDir) : 0;
+    let projectedBytes = totalArtifactBytes;
+    const candidates = [];
+    for (const entry of runEvaluations) {
+      if (!within(entry.path, artifactRootDir)) continue;
+      if (entry.verdict?.[0] === 'safe' && entry.verdict?.[2] === 'expire') {
+        projectedBytes -= walkLogicalBytes(entry.path);
+        continue;
+      }
+      if (
+        !entry.facts.cited &&
+        !entry.facts.nested &&
+        entry.facts.processes === 0 &&
+        entry.facts.held.length === 0 &&
+        entry.facts.hoursQuiet >= 24
+      ) {
+        candidates.push({ bytes: walkLogicalBytes(entry.path), entry });
+      }
+    }
+    if (projectedBytes > artifactBudgetBytes) {
+      candidates.sort((a, b) => b.entry.facts.hoursQuiet - a.entry.facts.hoursQuiet || b.bytes - a.bytes);
+      for (const candidate of candidates) {
+        if (projectedBytes <= artifactBudgetTargetBytes) break;
+        candidate.entry.facts = { ...candidate.entry.facts, budgetEvict: true };
+        candidate.entry.verdict = classifyRun(candidate.entry.facts);
+        projectedBytes -= candidate.bytes;
+      }
+    }
+  }
+  for (const { facts, path, verdict } of runEvaluations) {
     if (!verdict) continue;
     const [kept, reason, action] = verdict;
-    items.push({ kind: 'run', path, verdict: kept, reason, action, bytes: sizes ? runBytes(path, action, facts.builds) : null });
+    items.push({
+      kind: 'run',
+      path,
+      verdict: kept,
+      reason,
+      action,
+      ...(facts.budgetEvict ? { budgetEvict: true } : {}),
+      bytes: sizes ? runBytes(path, action, facts.builds) : null,
+    });
   }
   const goes = items.filter((item) => item.kind === 'worktree' && item.verdict === 'safe').map((item) => item.path);
   const roots = [main, ...context.worktrees.filter((entry) => existsSync(entry.path) && !goes.includes(entry.path)).map((entry) => entry.path)];
@@ -1555,6 +1711,11 @@ function fastRm(target) {
   if (process.platform !== 'win32' && existsSync('/bin/rm')) {
     const res = spawnSync('/bin/rm', ['-rf', '--', target], { stdio: 'ignore' });
     if (res.status === 0 && !existsSync(target)) return;
+    if (existsSync('/bin/chmod')) {
+      spawnSync('/bin/chmod', ['-R', 'u+w', '--', target], { stdio: 'ignore' });
+      const retry = spawnSync('/bin/rm', ['-rf', '--', target], { stdio: 'ignore' });
+      if (retry.status === 0 && !existsSync(target)) return;
+    }
   }
   rmSync(target, { force: true, recursive: true });
 }
@@ -1582,14 +1743,35 @@ function rejudgeWorktree(repo, main, sessions, path, cached, { cleanLandedOnly =
   return usageNow(main, entry, context) ?? verdict;
 }
 
-export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = false, cleanLandedOnly = false }) {
-  const { main, items } = scan({ repo, sessions, sizes: false, now, worktreesOnly: cleanLandedOnly });
+export function deleteSafe({
+  repo,
+  sessions = [],
+  now = Date.now(),
+  sizes = false,
+  cleanLandedOnly = false,
+  artifactBudgetBytes = ARTIFACT_BUDGET_BYTES,
+  artifactBudgetTargetBytes = Math.min(ARTIFACT_BUDGET_TARGET_BYTES, artifactBudgetBytes),
+}) {
+  const { main, items } = scan({
+    repo,
+    sessions,
+    sizes: false,
+    now,
+    worktreesOnly: cleanLandedOnly,
+    artifactBudgetBytes,
+    artifactBudgetTargetBytes,
+  });
   const expired = dropStaleSaves(main, now);
   const removed = [];
   const run = cleanLandedOnly ? null : runFolders(main, Date.now());
   const worktrees = listWorktrees(main);
   const t3Root = t3WorktreesRoot();
   const cachedT3 = worktrees.some((entry) => within(entry.path, t3Root)) ? loadT3Threads(main) : null;
+  let cachedRunContext = null;
+  const runContext = () => {
+    cachedRunContext ??= { cwds: processCwds(worktrees), now: Date.now(), worktrees };
+    return cachedRunContext;
+  };
   let removedWorktrees = 0;
   for (const item of items.filter((each) => each.verdict === 'safe' && (!cleanLandedOnly || (each.kind === 'worktree' && each.cleanLanded)))) {
     if (item.kind === 'run') {
@@ -1598,7 +1780,7 @@ export function deleteSafe({ repo, sessions = [], now = Date.now(), sizes = fals
       let reason;
       let action;
       try {
-        facts = runFacts(item.path, contextFor(repo, main, sessions, Date.now(), { t3Threads: cachedT3, worktrees }), run);
+        facts = runFacts(item.path, runContext(), run, { budgetEvict: Boolean(item.budgetEvict) });
         [verdict, reason, action] = classifyRun(facts) ?? ['keep', 'nothing left to remove'];
       } catch (error) {
         const vanished = error?.code === 'ENOENT' || !existsSync(item.path);
