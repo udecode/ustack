@@ -4,7 +4,7 @@
 // step timings, and sibling ustack scanner summaries in one JSON payload.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +29,9 @@ const STREAM_CHUNK_BYTES = 512 * 1024;
 const MAX_STREAM_LINE_BYTES = 32 * 1024 * 1024;
 const CMD_TIMEOUT_MS = 20_000;
 
+// Fallback-only prefix matcher when T3 statev2.sqlite is unavailable.
 const AUTO_PROMPT_RE =
-  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|research|review|design|test|general) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |You are the (?:independent read-only Reviewer|Synthetic Founder gate|Round \d+ Audit Lead)\b|You are a thin Pandora decision relay\b|We are running a Pandora'?s Box loop\b|Here are the latest numbers after the last commit\b|(?:Pull|Take|Go with|Run|Do)\s+Cut\b|Go with\s+#\d+\b|Fix\s+(?:these|the|three|four|five|six)\b|Before (?:moving (?:to|on)|this closes)\b|(?:Good|Solid) architectural direction\b|Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Note:\s+Stop on this thread\b|Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
+  /^(?:Run `(?:verdict|triage|hygiene)\b|Run (?:focused )?hygiene\b|Assign unowned census|Act as the (?:implementation|research|review|design|test|general) sub-agent|Local CI found |Read \/|SLOT_FREE\b|FRICTION \[|Fresh-context rollover|You are a read-only|You are an ephemeral |Process queued or code-drifted|Judge zbot friction|Manual beta:|Delegated task |Note:\s+Stop on this thread\b|Operator watchdog:|Continue where you left off\.\s+Your last turn was cut short|\[T3 Code:|<t3_code_instructions>|<SYSTEM_MESSAGE>|<task-notification>|Context handoff \()/iu;
 const TRIVIAL_REPLY_RE =
   /^(?:go|ok|y|yes|no|n|sure|continue|proceed|done|thanks|thx|ok go|go all|yes go|looks good|lgtm|(?:ok\s+)?[/$]?retro(?:\s+\S+)?)[.!?]*$/iu;
 const CORRECTION_RE =
@@ -39,8 +40,14 @@ const ASSISTANT_HANDOFF_RE =
   /📦\s*\[|https:\/\/diffshub\.com\/[^\s)]+\/commit\/[0-9a-f]+|\(\[?[0-9a-f]{7,40}\]?\(<https:\/\/github\.com\/[^\s>]+\/commit\/[0-9a-f]+>\)\)/u;
 const HARNESS_PREFIX_ONLY_RE = /^\/(?:plan|default|fast)\s*$/iu;
 
-const runCmd = (cmd, args, { cwd, timeout = CMD_TIMEOUT_MS } = {}) => {
-  const res = spawnSync(cmd, args, { cwd, encoding: 'utf-8', maxBuffer: 16 << 20, timeout });
+const runCmd = (cmd, args, { cwd, env, timeout = CMD_TIMEOUT_MS } = {}) => {
+  const res = spawnSync(cmd, args, {
+    cwd,
+    encoding: 'utf-8',
+    ...(env ? { env } : {}),
+    maxBuffer: 16 << 20,
+    timeout,
+  });
   return { error: res.error?.code || res.error?.message || null, ok: res.status === 0 && !res.error, stderr: (res.stderr ?? '').trim(), stdout: (res.stdout ?? '').trim(), timedOut: res.error?.code === 'ETIMEDOUT' };
 };
 
@@ -78,13 +85,18 @@ export function cleanUserText(raw) {
   return text;
 }
 
+export function classifyHumanPrompt(text) {
+  if (!text) return 'empty';
+  if (TRIVIAL_REPLY_RE.test(text)) return 'approval';
+  if (CORRECTION_RE.test(text)) return 'correction';
+  return 'request';
+}
+
 export function classifyPrompt(text) {
   if (!text) return 'empty';
   if (AUTO_PROMPT_RE.test(text)) return 'automated';
   if (ASSISTANT_HANDOFF_RE.test(text)) return 'automated';
-  if (TRIVIAL_REPLY_RE.test(text)) return 'approval';
-  if (CORRECTION_RE.test(text)) return 'correction';
-  return 'request';
+  return classifyHumanPrompt(text);
 }
 
 function loadFullUserContents(sourceFile, neededSteps) {
@@ -369,8 +381,9 @@ const listRecentTranscripts = (home, sinceMs) => {
   return files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 };
 
+// Fallback-only head matcher when T3 statev2.sqlite is unavailable.
 const SUBAGENT_TRANSCRIPT_HEAD_RE =
-  /Act as the (?:implementation|research|review|design|test|general) sub-agent for this task\.|You are an ephemeral (?:aswap|operator|pinned-\w+) |You are the (?:independent read-only Reviewer|Synthetic Founder gate|Round \d+ Audit Lead)\b|You are a thin Pandora decision relay\b|We are running a Pandora'?s Box loop\b|Here are the latest numbers after the last commit\b|Read (?:and (?:follow|execute) )?`?\/[^\s`]+\/(?:docs\/plans\/artifacts|pstack\/skills\/poteto-mode|providers\/antigravity)\//u;
+  /Act as the (?:implementation|research|review|design|test|general) sub-agent for this task\.|You are an ephemeral (?:aswap|operator|pinned-\w+) |Read (?:and (?:follow|execute) )?`?\/[^\s`]+\/(?:docs\/plans\/artifacts|pstack\/skills\/poteto-mode|providers\/antigravity)\//u;
 
 const OWNER_REPEAT_THEMES = [
   {
@@ -469,17 +482,199 @@ function readHeadUtf8(file, buf) {
   }
 }
 
-export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = {}) {
+const sqlLiteral = (value) => `'${String(value).replace(/'/gu, "''")}'`;
+
+function resolveT3SqlitePath({ home = homedir(), t3DbPath } = {}) {
+  if (t3DbPath !== undefined) return t3DbPath;
+  if (process.env.RETRO_T3_DB) return process.env.RETRO_T3_DB;
+  const t3Home =
+    home === homedir() && process.env.T3CODE_HOME
+      ? process.env.T3CODE_HOME
+      : path.join(home, '.t3');
+  return path.join(t3Home, 'userdata', 'statev2.sqlite');
+}
+
+function queryT3SqliteJson(dbPath, sql) {
+  const res = spawnSync('sqlite3', ['-readonly', '-json', dbPath, sql], {
+    encoding: 'utf-8',
+    maxBuffer: 64 << 20,
+    timeout: 15_000,
+  });
+  if (res.status !== 0 || res.error) return null;
+  const raw = (res.stdout ?? '').trim();
+  if (!raw) return [];
+  return parseJsonSafe(raw, null);
+}
+
+const isHumanT3MessageRow = (row) =>
+  row?.createdBy === 'user' &&
+  (row.creationSource === 'web' || row.creationSource === 'mobile') &&
+  !row.notifKind &&
+  !row.hasDelegated;
+
+function dedupePromptEntries(entries) {
+  const sorted = [...entries].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
+  const deduped = [];
+  const lastSeenByKey = new Map();
+  for (const entry of sorted) {
+    const key = `${entry.kind}\0${(entry.text ?? '').toLowerCase().trim()}`;
+    const ts = entry.at ? Date.parse(entry.at) : Number.NaN;
+    const prevTs = lastSeenByKey.get(key);
+    if (Number.isFinite(ts) && Number.isFinite(prevTs) && Math.abs(prevTs - ts) <= 60_000) {
+      continue;
+    }
+    if (Number.isFinite(ts)) lastSeenByKey.set(key, ts);
+    deduped.push(entry);
+  }
+  return deduped;
+}
+
+export function loadT3SqlitePrompts(targetRoot, { dbPath, sinceMs } = {}) {
+  if (!dbPath || !existsSync(dbPath)) return null;
+  const resolved = path.resolve(targetRoot);
+  let realResolved = resolved;
+  try {
+    realResolved = realpathSync(resolved);
+  } catch {
+    // Keep resolved path when targetRoot cannot be realpathed.
+  }
+  const rootCandidates = [...new Set([resolved, realResolved].map((p) => p.replace(/\/+$/u, '')))];
+  const rootIn = rootCandidates.map(sqlLiteral).join(', ');
+  const projects = queryT3SqliteJson(
+    dbPath,
+    `SELECT project_id AS projectId
+     FROM projection_projects
+     WHERE deleted_at IS NULL
+       AND rtrim(workspace_root, '/') IN (${rootIn});`
+  );
+  if (!Array.isArray(projects) || projects.length === 0) return null;
+
+  const projectIn = projects
+    .map((p) => p?.projectId)
+    .filter((id) => typeof id === 'string' && id.length > 0)
+    .map(sqlLiteral)
+    .join(', ');
+  if (!projectIn) return null;
+
+  const sinceIso = Number.isFinite(sinceMs)
+    ? new Date(sinceMs).toISOString()
+    : '1970-01-01T00:00:00.000Z';
+  const rows = queryT3SqliteJson(
+    dbPath,
+    `SELECT
+       m.message_id AS messageId,
+       m.thread_id AS threadId,
+       m.created_at AS createdAt,
+       t.default_provider AS provider,
+       json_extract(m.payload_json, '$.createdBy') AS createdBy,
+       json_extract(m.payload_json, '$.creationSource') AS creationSource,
+       json_extract(m.payload_json, '$.notification.source.kind') AS notifKind,
+       CASE WHEN json_extract(m.payload_json, '$.delegatedCompletion') IS NOT NULL THEN 1 ELSE 0 END AS hasDelegated,
+       substr(COALESCE(json_extract(m.payload_json, '$.text'), ''), 1, 600) AS text
+     FROM orchestration_v2_projection_threads t
+     JOIN orchestration_v2_projection_messages m ON m.thread_id = t.thread_id
+     WHERE t.project_id IN (${projectIn})
+       AND t.updated_at >= ${sqlLiteral(sinceIso)}
+       AND m.role = 'user'
+       AND m.created_at >= ${sqlLiteral(sinceIso)}
+       AND json_valid(m.payload_json)
+     ORDER BY m.created_at DESC;`
+  );
+  if (!Array.isArray(rows)) return null;
+
+  const human = [];
+  const automated = [];
+  const seenMessageIds = new Set();
+  const threadIds = new Set();
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    if (row.messageId) {
+      if (seenMessageIds.has(row.messageId)) continue;
+      seenMessageIds.add(row.messageId);
+    }
+    if (row.threadId) threadIds.add(row.threadId);
+    const cleaned = cleanUserText(typeof row.text === 'string' ? row.text : '');
+    if (!cleaned) continue;
+    const at = typeof row.createdAt === 'string' ? row.createdAt : null;
+    const thread = row.threadId ? `t3:${row.threadId}` : 't3';
+    if (isHumanT3MessageRow(row)) {
+      const kind = classifyHumanPrompt(cleaned);
+      if (kind === 'empty') continue;
+      human.push({
+        at,
+        creationSource: row.creationSource,
+        kind,
+        messageId: row.messageId ?? null,
+        runtime: row.provider ?? 't3',
+        source: row.creationSource,
+        text: cleaned.slice(0, 260),
+        thread,
+      });
+    } else {
+      automated.push({
+        at,
+        createdBy: row.createdBy ?? null,
+        creationSource: row.creationSource ?? null,
+        kind: 'automated',
+        messageId: row.messageId ?? null,
+        runtime: row.provider ?? 't3',
+        source: row.threadId ?? row.provider ?? 't3',
+        text: cleaned.slice(0, 260),
+        thread,
+      });
+    }
+  }
+
+  const deduped = dedupePromptEntries(human);
+  const counts = { approval: 0, correction: 0, request: 0 };
+  for (const entry of deduped) counts[entry.kind] = (counts[entry.kind] ?? 0) + 1;
+  return {
+    automated: summarizeAutomatedPrompts(automated),
+    counts,
+    matchedThreads: threadIds.size,
+    recentCorrections: deduped.filter((e) => e.kind === 'correction').slice(0, MAX_PROMPTS),
+    recentRequests: deduped.filter((e) => e.kind === 'request').slice(0, 20),
+    repeatThemes: summarizeOwnerRepeatThemes(deduped),
+    source: 't3-sqlite',
+    totalAutomatedMessages: automated.length,
+    totalHumanMessages: deduped.length,
+  };
+}
+
+export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs, t3DbPath } = {}) {
   const repoName = path.basename(targetRoot);
   const esc = repoName.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   const matcher = new RegExp(`(?:[/-]${esc})(?:[/\\\\"'\\s,.:;)]|$)`, 'u');
   const transcripts = listRecentTranscripts(home, sinceMs);
+  const sqliteResult = loadT3SqlitePrompts(targetRoot, {
+    dbPath: resolveT3SqlitePath({ home, t3DbPath }),
+    sinceMs,
+  });
+  const usageFiles = [];
+  const headBuf = Buffer.allocUnsafe(12_000);
+
+  if (sqliteResult) {
+    for (const { file, runtime, size } of transcripts) {
+      if (!matcher.test(file)) {
+        const head = readHeadUtf8(file, headBuf);
+        if (head === null || !matcher.test(head)) continue;
+      }
+      usageFiles.push({ file, runtime, size });
+    }
+    return {
+      ...sqliteResult,
+      matchedFiles: [],
+      matchedTranscripts: sqliteResult.matchedThreads,
+      totalMatchedTranscripts: usageFiles.length,
+      usageFiles,
+    };
+  }
+
   const all = [];
   const automated = [];
   const matched = [];
-  const usageFiles = [];
   const assistantPrefixes = new Set();
-  const headBuf = Buffer.allocUnsafe(12_000);
 
   let humanScanned = 0;
   let autoScanned = 0;
@@ -532,19 +727,7 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
     }
   }
 
-  all.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
-  const deduped = [];
-  const lastSeenByKey = new Map();
-  for (const entry of all) {
-    const key = `${entry.kind}\0${(entry.text ?? '').toLowerCase().trim()}`;
-    const ts = entry.at ? Date.parse(entry.at) : Number.NaN;
-    const prevTs = lastSeenByKey.get(key);
-    if (Number.isFinite(ts) && Number.isFinite(prevTs) && Math.abs(prevTs - ts) <= 60_000) {
-      continue;
-    }
-    if (Number.isFinite(ts)) lastSeenByKey.set(key, ts);
-    deduped.push(entry);
-  }
+  const deduped = dedupePromptEntries(all);
   const counts = { approval: 0, correction: 0, request: 0 };
   for (const entry of deduped) counts[entry.kind] = (counts[entry.kind] ?? 0) + 1;
   return {
@@ -555,6 +738,7 @@ export function collectOwnerPrompts(targetRoot, { home = homedir(), sinceMs } = 
     recentCorrections: deduped.filter((e) => e.kind === 'correction').slice(0, MAX_PROMPTS),
     recentRequests: deduped.filter((e) => e.kind === 'request').slice(0, 20),
     repeatThemes: summarizeOwnerRepeatThemes(deduped),
+    source: 'transcripts-fallback',
     totalMatchedTranscripts: usageFiles.length,
     usageFiles,
   };
@@ -1181,10 +1365,6 @@ function readTailInfo(file, maxBytes = 4 * 1024 * 1024) {
   };
 }
 
-function readTailUtf8(file, maxBytes = 4 * 1024 * 1024) {
-  return readTailInfo(file, maxBytes).text;
-}
-
 export function collectCheckTimings(
   commonDir,
   sinceMs,
@@ -1324,20 +1504,238 @@ export function summarizePerfGateHealth(events, sinceMs, activeReds = []) {
   };
 }
 
-function readLocalCiEventRows(commonDir) {
+const LOCAL_CI_EVENT_FIELDS = [
+  'at',
+  'attribution',
+  'attributionUpdate',
+  'commit',
+  'culprit',
+  'dry',
+  'event',
+  'head',
+  'kind',
+  'known',
+  'offNext',
+  'privateTip',
+  'range',
+  'redSince',
+  'refs',
+  'sha',
+  'step',
+  'tip',
+  'ts',
+  'type',
+  'wake',
+];
+
+const LOCAL_CI_FULL_GREEN_REF = 'refs/pstack/local-ci-green';
+const LOCAL_CI_PACKAGES_GREEN_REF = 'refs/pstack/local-ci-green-packages';
+const LOCAL_CI_WWW_GREEN_REF = 'refs/pstack/local-ci-green-www';
+
+function scanFileLines(file, onLine, { chunkBuf, maxLineBytes = MAX_STREAM_LINE_BYTES } = {}) {
+  const buf = chunkBuf ?? Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+  let fd;
+  let truncated = false;
+  try {
+    fd = openSync(file, 'r');
+    let carry = Buffer.alloc(0);
+    let skippingLongLine = false;
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      let slice = buf.subarray(0, n);
+      if (skippingLongLine) {
+        const firstNl = slice.indexOf(10);
+        if (firstNl === -1) continue;
+        skippingLongLine = false;
+        slice = slice.subarray(firstNl + 1);
+        if (slice.length === 0) continue;
+      }
+      const data = carry.length > 0 ? Buffer.concat([carry, slice]) : slice;
+      const lastNl = data.lastIndexOf(10);
+      if (lastNl === -1) {
+        if (data.length > maxLineBytes) {
+          truncated = true;
+          skippingLongLine = true;
+          carry = Buffer.alloc(0);
+        } else {
+          carry = Buffer.from(data);
+        }
+        continue;
+      }
+      let start = 0;
+      while (start <= lastNl) {
+        const nextNl = data.indexOf(10, start);
+        if (nextNl === -1 || nextNl > lastNl) break;
+        const lineLen = nextNl - start;
+        if (lineLen > maxLineBytes) {
+          truncated = true;
+        } else if (lineLen > 0) {
+          onLine(data.subarray(start, nextNl).toString('utf-8'));
+        }
+        start = nextNl + 1;
+      }
+      carry = lastNl + 1 < data.length ? Buffer.from(data.subarray(lastNl + 1)) : Buffer.alloc(0);
+    }
+    if (!skippingLongLine && carry.length > 0) {
+      if (carry.length > maxLineBytes) truncated = true;
+      else onLine(carry.toString('utf-8'));
+    }
+  } catch {
+    return { readFailed: true, truncated: true };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  return { readFailed: false, truncated };
+}
+
+export function readLocalCiEventStream(commonDir, { maxLineBytes = MAX_STREAM_LINE_BYTES } = {}) {
   const file = path.join(commonDir, 'plate-local-ci/events.jsonl');
   if (!existsSync(file)) return null;
+  let sizeBytes = 0;
+  try {
+    sizeBytes = statSync(file).size;
+  } catch {
+    return null;
+  }
   const rows = [];
-  for (const line of readTailUtf8(file).split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed && typeof parsed === 'object') rows.push(parsed);
-    } catch {
-      // Ignore malformed lines.
+  let oldestMs = Number.POSITIVE_INFINITY;
+  let newestMs = Number.NEGATIVE_INFINITY;
+  const { readFailed, truncated } = scanFileLines(
+    file,
+    (line) => {
+      if (!line.trim()) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object') return;
+      const compact = {};
+      for (const key of LOCAL_CI_EVENT_FIELDS) {
+        if (parsed[key] !== undefined) compact[key] = parsed[key];
+      }
+      const ts = Date.parse(compact.at ?? compact.ts ?? '');
+      if (Number.isFinite(ts)) {
+        if (ts < oldestMs) oldestMs = ts;
+        if (ts > newestMs) newestMs = ts;
+      }
+      rows.push(compact);
+    },
+    { maxLineBytes }
+  );
+  return {
+    coveredFrom: Number.isFinite(oldestMs) ? new Date(oldestMs).toISOString() : null,
+    coveredTo: Number.isFinite(newestMs) ? new Date(newestMs).toISOString() : null,
+    rows,
+    sizeBytes,
+    truncated: Boolean(truncated || readFailed),
+  };
+}
+
+const isLegacyAttributionFollowup = (row, prevPending) => {
+  if (!prevPending || row.kind !== 'red') return false;
+  if (!row.attribution || row.attribution === 'pending') return false;
+  if (
+    row.redSince &&
+    (row.redSince === prevPending.at || row.redSince === prevPending.redSince)
+  ) {
+    return true;
+  }
+  const prevTs = Date.parse(prevPending.at ?? prevPending.ts ?? '');
+  const curTs = Date.parse(row.at ?? row.ts ?? '');
+  return (
+    Number.isFinite(prevTs) &&
+    Number.isFinite(curTs) &&
+    curTs >= prevTs &&
+    curTs - prevTs <= 30 * 60_000
+  );
+};
+
+export function foldLocalCiAttributionUpdates(rows) {
+  const folded = [];
+  const openRedByKey = new Map();
+  const pendingRedByKey = new Map();
+  const foldedUpdateTimestamps = [];
+
+  const clearStep = (step) => {
+    if (!step) return;
+    for (const [k, idx] of [...openRedByKey]) {
+      if (folded[idx]?.step === step) openRedByKey.delete(k);
+    }
+    for (const [k, idx] of [...pendingRedByKey]) {
+      if (folded[idx]?.step === step) pendingRedByKey.delete(k);
+    }
+  };
+
+  for (const row of rows ?? []) {
+    if (!row || typeof row !== 'object') continue;
+    const kind = row.kind ?? row.event ?? row.type ?? 'unknown';
+    if (kind === 'green') {
+      for (const [k, idx] of [...openRedByKey]) {
+        const s = folded[idx]?.step;
+        if (!isDeployStep(s) && !isPerfStep(s)) openRedByKey.delete(k);
+      }
+      for (const [k, idx] of [...pendingRedByKey]) {
+        const s = folded[idx]?.step;
+        if (!isDeployStep(s) && !isPerfStep(s)) pendingRedByKey.delete(k);
+      }
+      folded.push(row);
+      continue;
+    }
+    if (kind === 'passed' || kind === 'flake') {
+      clearStep(row.step);
+      folded.push(row);
+      continue;
+    }
+    if (kind !== 'red') {
+      folded.push(row);
+      continue;
+    }
+
+    const tip = row.tip ?? row.sha ?? row.head ?? row.commit ?? '';
+    const step = row.step ?? '';
+    const key = `${row.dry ? 'dry' : 'real'}|${row.offNext ? 'off' : 'next'}|${tip}|${step}`;
+    const existingIdx = row.attributionUpdate
+      ? openRedByKey.get(key)
+      : pendingRedByKey.has(key) && isLegacyAttributionFollowup(row, folded[pendingRedByKey.get(key)])
+        ? pendingRedByKey.get(key)
+        : undefined;
+
+    if (existingIdx !== undefined || row.attributionUpdate) {
+      foldedUpdateTimestamps.push(Date.parse(row.at ?? row.ts ?? ''));
+      if (existingIdx !== undefined) {
+        const orig = folded[existingIdx];
+        folded[existingIdx] = {
+          ...orig,
+          ...(row.attribution ? { attribution: row.attribution } : {}),
+          ...(row.culprit !== undefined ? { culprit: row.culprit } : {}),
+          ...(row.range !== undefined ? { range: row.range } : {}),
+          at: orig.at ?? row.at,
+          redSince: orig.redSince ?? row.redSince,
+        };
+        if (row.attribution && row.attribution !== 'pending') {
+          pendingRedByKey.delete(key);
+        }
+      }
+      continue;
+    }
+
+    const nextIdx = folded.length;
+    folded.push(row);
+    if (tip && step) {
+      openRedByKey.set(key, nextIdx);
+      if (row.attribution === 'pending') pendingRedByKey.set(key, nextIdx);
+      else pendingRedByKey.delete(key);
     }
   }
-  return rows;
+
+  return {
+    foldedCount: foldedUpdateTimestamps.length,
+    foldedUpdateTimestamps,
+    rows: folded,
+  };
 }
 
 export function computeOnNextRedWindow(events, sinceMs, nowMs = Date.now()) {
@@ -1405,8 +1803,37 @@ export function collectLocalCiEvents(
   preloadedRows = null,
   lastRetroMs = null
 ) {
-  const rows = preloadedRows ?? readLocalCiEventRows(commonDir);
-  if (!rows) return null;
+  let stream;
+  if (Array.isArray(preloadedRows)) {
+    let oldestMs = Number.POSITIVE_INFINITY;
+    let newestMs = Number.NEGATIVE_INFINITY;
+    for (const r of preloadedRows) {
+      const ts = Date.parse(r?.at ?? r?.ts ?? '');
+      if (Number.isFinite(ts)) {
+        if (ts < oldestMs) oldestMs = ts;
+        if (ts > newestMs) newestMs = ts;
+      }
+    }
+    stream = {
+      coveredFrom: Number.isFinite(oldestMs) ? new Date(oldestMs).toISOString() : null,
+      coveredTo: Number.isFinite(newestMs) ? new Date(newestMs).toISOString() : null,
+      rows: preloadedRows,
+      sizeBytes: null,
+      truncated: false,
+    };
+  } else if (preloadedRows && Array.isArray(preloadedRows.rows)) {
+    stream = preloadedRows;
+  } else {
+    stream = readLocalCiEventStream(commonDir);
+  }
+  if (!stream) return null;
+
+  const { foldedUpdateTimestamps, rows } = foldLocalCiAttributionUpdates(stream.rows);
+  const countFoldedIn = (startMs, endMs = nowMs) =>
+    foldedUpdateTimestamps.filter(
+      (ts) => Number.isFinite(ts) && ts >= startMs && ts <= endMs
+    ).length;
+
   const counts = {};
   const redTips = new Set();
   let redStart = null;
@@ -1455,6 +1882,7 @@ export function collectLocalCiEvents(
     sinceLastRetro = {
       counts: recentCounts,
       distinctRedTips: recentRedTips.size,
+      foldedAttributionUpdates: countFoldedIn(lastRetroMs, nowMs),
       since: new Date(lastRetroMs).toISOString(),
       ...computeOnNextRedWindow(rows, lastRetroMs, nowMs),
     };
@@ -1462,11 +1890,13 @@ export function collectLocalCiEvents(
   const longWindowDays = Math.max(30, Math.round((nowMs - sinceMs) / 86_400_000));
   const longSinceMs = nowMs - longWindowDays * 86_400_000;
   const redStepsLong = new Map();
+  let totalReds30d = 0;
   for (const r of rows) {
     const ts = Date.parse(r.at ?? r.ts ?? '');
     if (!Number.isFinite(ts) || ts < longSinceMs || ts > nowMs) continue;
     const kind = r.kind ?? r.event ?? r.type ?? 'unknown';
     if (kind !== 'red') continue;
+    totalReds30d += 1;
     const step = r.step ?? 'unknown';
     const cur = redStepsLong.get(step) ?? { reds: 0, step, tips: new Set() };
     cur.reds += 1;
@@ -1480,15 +1910,23 @@ export function collectLocalCiEvents(
     .map(({ reds, step, tips }) => ({ distinctTips: tips.size, reds, step }));
   return {
     counts,
+    coveredFrom: stream.coveredFrom ?? null,
+    coveredTo: stream.coveredTo ?? null,
     distinctRedTips: redTips.size,
+    foldedAttributionUpdates: countFoldedIn(sinceMs, nowMs),
     longWindow30d: {
+      coveredFrom: stream.coveredFrom ?? null,
       days: longWindowDays,
+      foldedAttributionUpdates: countFoldedIn(longSinceMs, nowMs),
       topRedSteps: topRedSteps30d,
+      totalReds: totalReds30d,
     },
     maxRedStretchMin,
     ongoingRedMinutes,
     redMinutes,
     redStretchesOver30m,
+    sizeBytes: stream.sizeBytes ?? null,
+    truncated: Boolean(stream.truncated),
     ...(sinceLastRetro ? { sinceLastRetro } : {}),
     ...onNext,
   };
@@ -1566,6 +2004,77 @@ export function findStalledClaims(threads, claims, nowMs = Date.now(), threshold
   return stalled.sort((a, b) => b.silentMinutes - a.silentMinutes);
 }
 
+function inspectGreenCommit(mainRoot, tipRef, sha) {
+  if (!sha || typeof sha !== 'string') return null;
+  let behindCommits = null;
+  let ageHours = null;
+  const behindRes = runCmd(
+    'git',
+    ['--no-optional-locks', 'rev-list', '--count', `${sha}..${tipRef}`],
+    { cwd: mainRoot }
+  );
+  if (behindRes.ok && /^\d+$/u.test(behindRes.stdout)) {
+    behindCommits = Number(behindRes.stdout);
+  }
+  const tsRes = runCmd(
+    'git',
+    ['--no-optional-locks', 'show', '-s', '--format=%ct', sha],
+    { cwd: mainRoot }
+  );
+  if (tsRes.ok && /^\d+$/u.test(tsRes.stdout)) {
+    ageHours = Math.round(((Date.now() - Number(tsRes.stdout) * 1000) / 3_600_000) * 10) / 10;
+  }
+  return {
+    ageHours,
+    behindCommits,
+    fullSha: sha,
+    sha: sha.slice(0, 10),
+  };
+}
+
+const stripFullSha = (info) =>
+  info
+    ? { ageHours: info.ageHours, behindCommits: info.behindCommits, sha: info.sha }
+    : null;
+
+function readRemoteGreenRefs(mainRoot) {
+  const hasOrigin = runCmd(
+    'git',
+    ['--no-optional-locks', 'remote', 'get-url', 'origin'],
+    { cwd: mainRoot, timeout: 5_000 }
+  ).ok;
+  if (!hasOrigin) return { error: null, hasOrigin: false, refs: {} };
+  const res = runCmd(
+    'git',
+    [
+      '--no-optional-locks',
+      'ls-remote',
+      'origin',
+      LOCAL_CI_FULL_GREEN_REF,
+      LOCAL_CI_PACKAGES_GREEN_REF,
+      LOCAL_CI_WWW_GREEN_REF,
+    ],
+    {
+      cwd: mainRoot,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      timeout: 10_000,
+    }
+  );
+  if (!res.ok) {
+    return {
+      error: res.stderr.split('\n')[0] || res.error || 'ls-remote failed',
+      hasOrigin: true,
+      refs: {},
+    };
+  }
+  const refs = {};
+  for (const line of res.stdout.split('\n')) {
+    const [sha, ref] = line.trim().split(/\s+/u);
+    if (sha && ref) refs[ref] = sha;
+  }
+  return { error: null, hasOrigin: true, refs };
+}
+
 export function collectQueueAndThreads(
   mainRoot,
   targetRoot,
@@ -1611,7 +2120,9 @@ export function collectQueueAndThreads(
     }
   }
 
-  const localCiRows = readLocalCiEventRows(commonDir);
+  const localCiStream = readLocalCiEventStream(commonDir);
+  const localCiFolded = localCiStream ? foldLocalCiAttributionUpdates(localCiStream.rows) : null;
+  const localCiRows = localCiFolded?.rows ?? null;
   const localCiState = readJsonSafe(path.join(commonDir, 'plate-local-ci/state.json'));
   if (localCiState) {
     const ancestorCache = new Map();
@@ -1625,25 +2136,68 @@ export function collectQueueAndThreads(
     };
     const activeReds = localCiRows ? deriveActiveLocalCiReds(localCiState, localCiRows, isAncestor) : [];
     const perfGate = summarizePerfGateHealth(localCiRows, sinceMs, activeReds);
-    let greenBehindCommits = null;
-    let greenAgeHours = null;
-    if (localCiState.green) {
-      const tipRef = runCmd('git', ['--no-optional-locks', 'rev-parse', '--verify', '--quiet', 'origin/next'], { cwd: mainRoot }).ok
-        ? 'origin/next'
-        : 'HEAD';
-      const behindRes = runCmd('git', ['--no-optional-locks', 'rev-list', '--count', `${localCiState.green}..${tipRef}`], { cwd: mainRoot });
-      if (behindRes.ok && /^\d+$/u.test(behindRes.stdout)) {
-        greenBehindCommits = Number(behindRes.stdout);
-      }
-      const tsRes = runCmd('git', ['--no-optional-locks', 'show', '-s', '--format=%ct', localCiState.green], { cwd: mainRoot });
-      if (tsRes.ok && /^\d+$/u.test(tsRes.stdout)) {
-        greenAgeHours = Math.round(((Date.now() - Number(tsRes.stdout) * 1000) / 3_600_000) * 10) / 10;
-      }
+    const tipRef = runCmd('git', ['--no-optional-locks', 'rev-parse', '--verify', '--quiet', 'origin/next'], { cwd: mainRoot }).ok
+      ? 'origin/next'
+      : 'HEAD';
+    const fullLocal = inspectGreenCommit(mainRoot, tipRef, localCiState.green ?? null);
+    const packagesLocal = inspectGreenCommit(mainRoot, tipRef, localCiState.greenLanes?.packages ?? null);
+    const wwwLocal = inspectGreenCommit(mainRoot, tipRef, localCiState.greenLanes?.www ?? null);
+    const remoteInfo = readRemoteGreenRefs(mainRoot);
+    const fullRemote = inspectGreenCommit(mainRoot, tipRef, remoteInfo.refs[LOCAL_CI_FULL_GREEN_REF] ?? null);
+    const packagesRemote = inspectGreenCommit(mainRoot, tipRef, remoteInfo.refs[LOCAL_CI_PACKAGES_GREEN_REF] ?? null);
+    const wwwRemote = inspectGreenCommit(mainRoot, tipRef, remoteInfo.refs[LOCAL_CI_WWW_GREEN_REF] ?? null);
+    const releaseRef = packagesRemote
+      ? { ...stripFullSha(packagesRemote), ref: LOCAL_CI_PACKAGES_GREEN_REF }
+      : fullRemote
+        ? { ...stripFullSha(fullRemote), ref: LOCAL_CI_FULL_GREEN_REF }
+        : null;
+    const packagesPushDrift = Boolean(
+      packagesLocal &&
+        packagesRemote &&
+        packagesLocal.fullSha !== packagesRemote.fullSha &&
+        isAncestor(packagesRemote.fullSha, packagesLocal.fullSha)
+    );
+    const fullPushDrift = Boolean(
+      fullLocal &&
+        fullRemote &&
+        fullLocal.fullSha !== fullRemote.fullSha &&
+        isAncestor(fullRemote.fullSha, fullLocal.fullSha)
+    );
+    if (packagesPushDrift) {
+      warnings.push(
+        `${LOCAL_CI_PACKAGES_GREEN_REF} on origin (${packagesRemote.sha}) lags local state (${packagesLocal.sha}); green-ref push may have failed`
+      );
+    }
+    if (fullPushDrift) {
+      warnings.push(
+        `${LOCAL_CI_FULL_GREEN_REF} on origin (${fullRemote.sha}) lags local state (${fullLocal.sha}); green-ref push may have failed`
+      );
     }
     out.localCi = {
-      green: localCiState.green?.slice(0, 10) ?? null,
-      greenAgeHours,
-      greenBehindCommits,
+      green: fullLocal?.sha ?? null,
+      greenAgeHours: fullLocal?.ageHours ?? null,
+      greenBehindCommits: fullLocal?.behindCommits ?? null,
+      greenRefs: {
+        full: {
+          local: stripFullSha(fullLocal),
+          pushDrift: fullPushDrift,
+          ref: LOCAL_CI_FULL_GREEN_REF,
+          remote: stripFullSha(fullRemote),
+        },
+        packages: {
+          local: stripFullSha(packagesLocal),
+          pushDrift: packagesPushDrift,
+          ref: LOCAL_CI_PACKAGES_GREEN_REF,
+          remote: stripFullSha(packagesRemote),
+        },
+        releaseRef,
+        remoteCheckError: remoteInfo.error,
+        www: {
+          local: stripFullSha(wwwLocal),
+          ref: LOCAL_CI_WWW_GREEN_REF,
+          remote: stripFullSha(wwwRemote),
+        },
+      },
       perfGate,
       red: activeReds.map((entry) => entry.step),
       redDetails: activeReds,
@@ -1679,7 +2233,7 @@ export function collectQueueAndThreads(
       stalledClaims: findStalledClaims(allThreads, dispatchClaims),
     };
   }
-  const localCiEvents = collectLocalCiEvents(commonDir, sinceMs, Date.now(), localCiRows, lastRetroMs);
+  const localCiEvents = collectLocalCiEvents(commonDir, sinceMs, Date.now(), localCiStream, lastRetroMs);
   if (localCiEvents) out.localCiEvents = localCiEvents;
   if (warnings.length > 0) out.warnings = warnings;
 
@@ -1943,15 +2497,23 @@ export function computeConvergenceOverrides(report, priorHistory = []) {
       }
     }
   }
-  const greenAgeHours = report.queue?.localCi?.greenAgeHours;
-  const greenBehindCommits = report.queue?.localCi?.greenBehindCommits;
+  const releaseRef = report.queue?.localCi?.greenRefs?.releaseRef;
+  const greenAgeHours =
+    typeof releaseRef?.ageHours === 'number'
+      ? releaseRef.ageHours
+      : report.queue?.localCi?.greenAgeHours;
+  const greenBehindCommits =
+    typeof releaseRef?.ageHours === 'number'
+      ? releaseRef.behindCommits
+      : report.queue?.localCi?.greenBehindCommits;
+  const greenRefLabel = releaseRef?.ref ?? 'local-ci-green';
   if (
     typeof greenAgeHours === 'number' &&
     greenAgeHours >= 24 &&
     (typeof greenBehindCommits !== 'number' || greenBehindCommits > 0)
   ) {
     overrides.push({
-      detail: `Local CI release green ref has not advanced for ${greenAgeHours}h (>= 24h stall threshold)`,
+      detail: `Local CI release green ref (${greenRefLabel}) has not advanced for ${greenAgeHours}h (>= 24h stall threshold)`,
       id: 'green-ref-stalled',
       severity: 'block',
     });

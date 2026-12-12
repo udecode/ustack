@@ -7,6 +7,7 @@ import { test } from 'node:test';
 
 import {
   automatedPromptKey,
+  classifyHumanPrompt,
   classifyPrompt,
   cleanUserText,
   collectCheckTimings,
@@ -22,6 +23,9 @@ import {
   extractUsageFromFile,
   extractUsageFromJsonl,
   findStalledClaims,
+  foldLocalCiAttributionUpdates,
+  loadT3SqlitePrompts,
+  readLocalCiEventStream,
   summarizeAgentUsage,
   summarizeAutomatedPrompts,
   summarizeGitLog,
@@ -1145,11 +1149,12 @@ test('extractUsageFromJsonl is idempotent on cumulative/duplicate events and sum
   assert.equal(sampled.outcomes.tokensPerVerifiedGreenCommit, null);
 });
 
-test('cleanUserText strips T3 quote prefixes and assistant_citations before correction/theme matching and filters Pandora turns', (t) => {
+test('cleanUserText strips T3 quote prefixes and assistant_citations, and collectOwnerPrompts prefers structural T3 SQLite over transcript fallback', (t) => {
   const quotedApproval =
     '[Response: agents-write is live and still broken, did we miss a gate?; ref=response_msg-123] go all';
   assert.equal(cleanUserText(quotedApproval), 'go all');
   assert.equal(classifyPrompt(cleanUserText(quotedApproval)), 'approval');
+  assert.equal(classifyHumanPrompt('fix the white border top overflow'), 'correction');
 
   const quotedThreadAndImage =
     'ship this [Thread: still red on next (5/7); ref=thread_abc-1] [Image: broken-err.png; ref=image_def-2]<assistant_citations>[{"title":"still broken"}]</assistant_citations>';
@@ -1163,72 +1168,6 @@ test('cleanUserText strips T3 quote prefixes and assistant_citations before corr
     ]),
     []
   );
-
-  for (const pandoraTurn of [
-    'You are the independent read-only Reviewer (Neon @xhigh). Do NOT edit any repository files.',
-    'You are the Synthetic Founder gate for round 2 (attempt 1).',
-    'Here are the latest numbers after the last commit. Goal stays the same: 2x faster typing.',
-    'Pull Cut 2 and delete the wrapper layer.',
-    'Take Cut 1 now.',
-    'Go with Cut 3 and repair callers cleanly.',
-    'Run Cut 4 without caches.',
-    'Do Cut 1 first.',
-    'Go with #2 and land it cleanly.',
-    'Fix these concrete security breaks before moving to Round 2.',
-    'Fix the three regressions in packages/plitejs.',
-    'Fix three crashes before landing.',
-    'Fix four leaks found by the panel.',
-    'Fix five edge cases in selection.',
-    'Fix six broken tests.',
-    'Before moving to Round 3, repair the anchor bug.',
-    'Before moving on, delete the dead shim.',
-    'Before this closes the Ink Gauntlet, fix five real bugs exposed in the commit.',
-    'Good architectural direction, now finish the cleanup.',
-    'Solid architectural direction on the engine cut.',
-    "We are running a Pandora's Box loop toward #1 typing speed.",
-  ]) {
-    assert.equal(classifyPrompt(pandoraTurn), 'automated', `expected automated for: ${pandoraTurn}`);
-  }
-
-  // Pandora automated turns (kickoff + Founder/Reviewer) stay filtered per-message,
-  // while genuine human steering typed later in the same Pandora thread is preserved.
-  const pandoraJsonl = [
-    JSON.stringify({
-      content: "<USER_REQUEST>\nWe are running a Pandora's Box loop for core perf.\n</USER_REQUEST>",
-      created_at: '2026-12-09T11:00:00Z',
-      source: 'USER_EXPLICIT',
-      step_index: 1,
-      type: 'USER_INPUT',
-    }),
-    JSON.stringify({
-      content: '<USER_REQUEST>\nYou are the Synthetic Founder gate for round 2.\n</USER_REQUEST>',
-      created_at: '2026-12-09T11:30:00Z',
-      source: 'USER_EXPLICIT',
-      step_index: 2,
-      type: 'USER_INPUT',
-    }),
-    JSON.stringify({
-      content: '<USER_REQUEST>\nThat wrapper is still broken, rip it out completely.\n</USER_REQUEST>',
-      created_at: '2026-12-09T12:00:00Z',
-      source: 'USER_EXPLICIT',
-      step_index: 3,
-      type: 'USER_INPUT',
-    }),
-  ].join('\n');
-  const sinceMs = Date.parse('2026-12-05T00:00:00Z');
-  const humanOnly = extractPromptsFromJsonl(pandoraJsonl, { runtime: 'antigravity', sinceMs });
-  assert.equal(humanOnly.length, 1);
-  assert.equal(humanOnly[0].kind, 'correction');
-  assert.equal(humanOnly[0].text, 'That wrapper is still broken, rip it out completely.');
-  const withAuto = extractPromptsFromJsonl(pandoraJsonl, {
-    includeAutomated: true,
-    runtime: 'antigravity',
-    sinceMs,
-  });
-  assert.equal(withAuto.length, 3);
-  assert.equal(withAuto[0].kind, 'automated');
-  assert.equal(withAuto[1].kind, 'automated');
-  assert.equal(withAuto[2].kind, 'correction');
 
   // A flake (passing rerun) clears a prior bundle red so convergence is not falsely blocked.
   const flakeCleared = deriveActiveLocalCiReds({}, [
@@ -1248,6 +1187,7 @@ test('cleanUserText strips T3 quote prefixes and assistant_citations before corr
   // Streaming usage extraction works without loading full file into prompt scan and handles chunk boundaries.
   const base = mkdtempSync(path.join(tmpdir(), 'retro-stream-usage-'));
   t.after(() => rmSync(base, { force: true, recursive: true }));
+  const sinceMs = Date.parse('2026-12-05T00:00:00Z');
   const streamFile = path.join(base, 'large-transcript.jsonl');
   const paddingLine = JSON.stringify({ payload: 'x'.repeat(20_000), type: 'TOOL_RESULT' });
   const usageRows = [
@@ -1284,7 +1224,7 @@ test('cleanUserText strips T3 quote prefixes and assistant_citations before corr
   assert.equal(streamed.totalTokens, 5200);
   assert.equal(streamed.uncachedPlusOutputTokens, 1200);
 
-  // Uncapped collectOwnerPrompts captures usageFiles beyond the 160+160 prompt scan cap.
+  // Uncapped collectOwnerPrompts captures usageFiles beyond the 160+160 prompt scan cap (fallback when no sqlite DB).
   const repo = path.join(base, 'demo-uncapped');
   const fakeHome = path.join(base, 'home');
   mkdirSync(repo, { recursive: true });
@@ -1303,6 +1243,7 @@ test('cleanUserText strips T3 quote prefixes and assistant_citations before corr
     writeFileSync(path.join(claudeDir, `sess-${i}.jsonl`), `${sampleClaude}\n`);
   }
   const collected = collectOwnerPrompts(repo, { home: fakeHome, sinceMs: Date.now() - 86_400_000 });
+  assert.equal(collected.source, 'transcripts-fallback');
   assert.equal(collected.matchedTranscripts, 160, 'prompt scan stays capped at MAX_SCAN_FILES');
   assert.equal(collected.totalMatchedTranscripts, 165, 'usage scan is uncapped across all matched transcripts');
   const uncappedUsage = summarizeAgentUsage(collected.usageFiles, {
@@ -1316,6 +1257,95 @@ test('cleanUserText strips T3 quote prefixes and assistant_citations before corr
   assert.equal(uncappedUsage.totals.uncachedPlusOutputTokens, 165 * 100);
   assert.equal(uncappedUsage.totals.usageSampled, false);
   assert.equal(uncappedUsage.outcomes.tokensPerLandedCommit, 165 * 200);
+
+  // Structural T3 SQLite owner attribution separates genuine web/mobile human prompts
+  // from Pandora system/agent prompts while keeping transcript-based usage intact.
+  const dbDir = path.join(fakeHome, '.t3/userdata');
+  mkdirSync(dbDir, { recursive: true });
+  const dbPath = path.join(dbDir, 'statev2.sqlite');
+  const sqlSeed = `
+    CREATE TABLE projection_projects (
+      project_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      workspace_root TEXT NOT NULL,
+      deleted_at TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      default_provider TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+    CREATE TABLE orchestration_v2_projection_messages (
+      message_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+    INSERT INTO projection_projects VALUES ('proj-1', 'demo-uncapped', '${repo.replace(/'/gu, "''")}', NULL);
+    INSERT INTO projection_projects VALUES ('proj-other', 'other', '/tmp/other-repo', NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t-human', 'proj-1', 'Main', 'LE', '${nowIso}', '${nowIso}', '{}');
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t-pandora', 'proj-1', 'Pandora', 'LE', '${nowIso}', '${nowIso}', '{}');
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t-other', 'proj-other', 'Other', 'LE', '${nowIso}', '${nowIso}', '{}');
+    INSERT INTO orchestration_v2_projection_messages VALUES (
+      'm-human-1', 't-human', 'user', '${nowIso}', '${nowIso}',
+      '{"createdBy":"user","creationSource":"web","text":"fix the white border top overflow"}'
+    );
+    INSERT INTO orchestration_v2_projection_messages VALUES (
+      'm-human-2', 't-human', 'user', '${nowIso}', '${nowIso}',
+      '{"createdBy":"user","creationSource":"mobile","text":"how is perf going?"}'
+    );
+    INSERT INTO orchestration_v2_projection_messages VALUES (
+      'm-human-notif', 't-human', 'user', '${nowIso}', '${nowIso}',
+      '{"createdBy":"user","creationSource":"web","notification":{"source":{"kind":"system"}},"text":"Resumed thread why broken"}'
+    );
+    INSERT INTO orchestration_v2_projection_messages VALUES (
+      'm-legacy-import', 't-human', 'user', '${nowIso}', '${nowIso}',
+      '{"createdBy":"user","creationSource":"server","text":"legacy imported why broken"}'
+    );
+    INSERT INTO orchestration_v2_projection_messages VALUES (
+      'm-pandora-sys', 't-pandora', 'user', '${nowIso}', '${nowIso}',
+      '{"createdBy":"system","creationSource":"server","text":"Stop pasting Milestone 1 fixes into createEditor — that is why it is broken."}'
+    );
+    INSERT INTO orchestration_v2_projection_messages VALUES (
+      'm-pandora-agent', 't-pandora', 'user', '${nowIso}', '${nowIso}',
+      '{"createdBy":"agent","creationSource":"mcp","text":"You are the read-only Dynamic External Architecture Scout for round 28. NEVER edit files."}'
+    );
+    INSERT INTO orchestration_v2_projection_messages VALUES (
+      'm-other-proj', 't-other', 'user', '${nowIso}', '${nowIso}',
+      '{"createdBy":"user","creationSource":"web","text":"other project broken prompt"}'
+    );
+  `;
+  execFileSync('sqlite3', [dbPath, sqlSeed]);
+
+  const sqliteOnly = loadT3SqlitePrompts(repo, {
+    dbPath,
+    sinceMs: Date.now() - 86_400_000,
+  });
+  assert.equal(sqliteOnly?.source, 't3-sqlite');
+  assert.equal(sqliteOnly?.counts.correction, 1);
+  assert.equal(sqliteOnly?.counts.request, 1);
+  assert.equal(sqliteOnly?.recentCorrections[0].text, 'fix the white border top overflow');
+  assert.equal(sqliteOnly?.recentRequests[0].text, 'how is perf going?');
+  assert.equal(sqliteOnly?.totalAutomatedMessages, 4);
+
+  const fromCollect = collectOwnerPrompts(repo, { home: fakeHome, sinceMs: Date.now() - 86_400_000 });
+  assert.equal(fromCollect.source, 't3-sqlite');
+  assert.equal(fromCollect.counts.correction, 1);
+  assert.equal(fromCollect.recentCorrections.length, 1);
+  assert.equal(fromCollect.recentCorrections[0].text, 'fix the white border top overflow');
+  assert.equal(fromCollect.totalMatchedTranscripts, 165, 'keeps transcript usage files intact in sqlite mode');
+  const usageFromSqliteMode = summarizeAgentUsage(fromCollect.usageFiles, {
+    commits: [{ sha: 'c1' }],
+    greenCommits: new Set(['c1']),
+    sinceMs: Date.now() - 86_400_000,
+  });
+  assert.equal(usageFromSqliteMode.totals.totalTokens, 165 * 200);
 });
 
 test('detectRetroRelapses scans all-time history and collectLocalCiEvents exposes sinceLastRetro + 30d horizons', () => {
@@ -1376,4 +1406,143 @@ test('detectRetroRelapses scans all-time history and collectLocalCiEvents expose
     2,
     '30d horizon surfaces recurring reds older than 7d'
   );
+  assert.equal(ci.longWindow30d.totalReds, 4);
+  assert.equal(ci.truncated, false);
+});
+
+test('readLocalCiEventStream streams >4 MiB events.jsonl without truncation and folds attribution updates', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'retro-ci-stream-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const ciDir = path.join(dir, 'plate-local-ci');
+  mkdirSync(ciDir, { recursive: true });
+
+  const nowMs = Date.parse('2026-12-12T12:00:00.000Z');
+  const earlyAt = '2026-11-18T08:00:00.000Z';
+  const midAt = '2026-12-01T10:00:00.000Z';
+  const recentAt = '2026-12-12T04:13:21.000Z';
+  const recentUpdateAt = '2026-12-12T04:15:25.000Z';
+  const legacyPendingAt = '2026-12-10T11:35:18.000Z';
+  const legacyCompleteAt = '2026-12-10T11:37:00.000Z';
+
+  // Write >4.5 MiB so a 4 MiB tail would drop earlyAt.
+  const lines = [
+    JSON.stringify({ at: earlyAt, kind: 'red', step: 'early-step', tip: 'tip-early' }),
+  ];
+  const padPayload = 'p'.repeat(45_000);
+  for (let i = 0; i < 105; i += 1) {
+    lines.push(JSON.stringify({ at: midAt, kind: 'passed', output: padPayload, step: 'pad-step', tip: `tip-pad-${i}` }));
+  }
+  lines.push(
+    // Legacy pending -> complete without attributionUpdate flag: must fold into 1 red.
+    JSON.stringify({ at: legacyPendingAt, attribution: 'pending', kind: 'red', redSince: legacyPendingAt, step: 'lint-baseline', tip: 'tip-leg' }),
+    JSON.stringify({ at: legacyCompleteAt, attribution: 'complete', culprit: 'culp-leg', kind: 'red', redSince: legacyPendingAt, step: 'lint-baseline', tip: 'tip-leg' }),
+    // Modern pending -> attributionUpdate: true: must fold into 1 red.
+    JSON.stringify({ at: recentAt, attribution: 'pending', kind: 'red', redSince: recentAt, step: 'lint-baseline', tip: 'tip-rec' }),
+    JSON.stringify({ at: recentUpdateAt, attribution: 'complete', attributionUpdate: true, culprit: 'culp-rec', kind: 'red', redSince: recentAt, step: 'lint-baseline', tip: 'tip-rec' }),
+    // After passed, a subsequent red on lint-baseline counts as a distinct 3rd incident.
+    JSON.stringify({ at: '2026-12-12T05:00:00.000Z', kind: 'passed', step: 'lint-baseline', tip: 'tip-pass' }),
+    JSON.stringify({ at: '2026-12-12T06:00:00.000Z', attribution: 'pending', kind: 'red', step: 'lint-baseline', tip: 'tip-third' }),
+    JSON.stringify({ at: '2026-12-12T06:02:00.000Z', attribution: 'budget-exceeded', attributionUpdate: true, kind: 'red', step: 'lint-baseline', tip: 'tip-third' })
+  );
+  writeFileSync(path.join(ciDir, 'events.jsonl'), `${lines.join('\n')}\n`);
+
+  const stream = readLocalCiEventStream(dir);
+  assert.ok(stream.sizeBytes > 4 * 1024 * 1024, 'fixture exceeds legacy 4 MiB tail');
+  assert.equal(stream.truncated, false);
+  assert.equal(stream.coveredFrom, earlyAt);
+  assert.equal(stream.coveredTo, '2026-12-12T06:02:00.000Z');
+
+  const folded = foldLocalCiAttributionUpdates(stream.rows);
+  assert.equal(folded.foldedCount, 3);
+  const foldedLintReds = folded.rows.filter((r) => r.kind === 'red' && r.step === 'lint-baseline');
+  assert.equal(foldedLintReds.length, 3);
+  assert.equal(foldedLintReds[0].culprit, 'culp-leg');
+  assert.equal(foldedLintReds[1].culprit, 'culp-rec');
+
+  const sinceMs = nowMs - 7 * 86_400_000;
+  const ci = collectLocalCiEvents(dir, sinceMs, nowMs);
+  assert.equal(ci.truncated, false);
+  assert.equal(ci.coveredFrom, earlyAt);
+  assert.equal(ci.counts.red, 3, '3 lint-baseline incidents, not 6 double-counted rows');
+  assert.equal(ci.foldedAttributionUpdates, 3);
+  assert.equal(ci.longWindow30d.totalReds, 4, 'includes early-step from byte offset 0 + 3 recent incidents');
+  assert.equal(ci.longWindow30d.topRedSteps.find((s) => s.step === 'early-step')?.reds, 1);
+  assert.equal(ci.longWindow30d.topRedSteps.find((s) => s.step === 'lint-baseline')?.reds, 3);
+});
+
+test('collectQueueAndThreads aligns remote local-ci-green-packages ref with beta-release and flags push drift', (t) => {
+  const base = mkdtempSync(path.join(tmpdir(), 'retro-green-refs-'));
+  t.after(() => rmSync(base, { force: true, recursive: true }));
+
+  const origin = path.join(base, 'origin.git');
+  const mainRepo = path.join(base, 'main');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'next', origin]);
+  mkdirSync(mainRepo, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'next'], { cwd: mainRepo });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: mainRepo });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: mainRepo });
+  execFileSync('git', ['remote', 'add', 'origin', origin], { cwd: mainRepo });
+
+  writeFileSync(path.join(mainRepo, 'a.txt'), '1\n');
+  execFileSync('git', ['add', '.'], { cwd: mainRepo });
+  execFileSync('git', ['commit', '-q', '-m', 'c1'], {
+    cwd: mainRepo,
+    env: { ...process.env, GIT_AUTHOR_DATE: '2026-12-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-12-01T00:00:00Z' },
+  });
+  const c1 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: mainRepo, encoding: 'utf-8' }).trim();
+
+  writeFileSync(path.join(mainRepo, 'a.txt'), '2\n');
+  execFileSync('git', ['add', '.'], { cwd: mainRepo });
+  execFileSync('git', ['commit', '-q', '-m', 'c2'], { cwd: mainRepo });
+  const c2 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: mainRepo, encoding: 'utf-8' }).trim();
+
+  execFileSync('git', ['push', '-q', 'origin', 'next'], { cwd: mainRepo });
+  // Full ref stays at old c1 while packages lane ref advances to c2.
+  execFileSync('git', ['push', '-q', 'origin', `${c1}:refs/pstack/local-ci-green`], { cwd: mainRepo });
+  execFileSync('git', ['push', '-q', 'origin', `${c2}:refs/pstack/local-ci-green-packages`], { cwd: mainRepo });
+
+  const ciDir = path.join(mainRepo, '.git/plate-local-ci');
+  mkdirSync(ciDir, { recursive: true });
+  writeFileSync(
+    path.join(ciDir, 'state.json'),
+    JSON.stringify({ green: c1, greenLanes: { packages: c2 }, passed: {}, tip: c2 })
+  );
+  writeFileSync(path.join(ciDir, 'events.jsonl'), '');
+
+  const queue = collectQueueAndThreads(
+    mainRepo,
+    mainRepo,
+    path.join(mainRepo, '.git'),
+    path.join(base, 'home'),
+    Date.now() - 7 * 86_400_000,
+    { includeT3: false }
+  );
+  assert.equal(queue.localCi.green, c1.slice(0, 10));
+  assert.equal(queue.localCi.greenRefs.full.remote.sha, c1.slice(0, 10));
+  assert.equal(queue.localCi.greenRefs.packages.remote.sha, c2.slice(0, 10));
+  assert.equal(queue.localCi.greenRefs.releaseRef.ref, 'refs/pstack/local-ci-green-packages');
+  assert.equal(queue.localCi.greenRefs.releaseRef.sha, c2.slice(0, 10));
+  assert.equal(queue.localCi.greenRefs.releaseRef.behindCommits, 0);
+  assert.equal(queue.localCi.greenRefs.packages.pushDrift, false);
+
+  // Convergence checks the real release ref (packages) instead of false-blocking on full local green.
+  const notStalled = computeConvergenceOverrides({ codeHealth: { status: 'ok' }, queue });
+  assert.deepEqual(notStalled, []);
+
+  // Push drift: local state.greenLanes.packages claims c2 while origin still sits at c1.
+  execFileSync('git', ['push', '-q', '--force', 'origin', `${c1}:refs/pstack/local-ci-green-packages`], { cwd: mainRepo });
+  const drifted = collectQueueAndThreads(
+    mainRepo,
+    mainRepo,
+    path.join(mainRepo, '.git'),
+    path.join(base, 'home'),
+    Date.now() - 7 * 86_400_000,
+    { includeT3: false }
+  );
+  assert.equal(drifted.localCi.greenRefs.packages.pushDrift, true);
+  assert.ok(drifted.warnings.some((w) => w.includes('local-ci-green-packages') && w.includes('lags local state')));
+  const stalled = computeConvergenceOverrides({ codeHealth: { status: 'ok' }, queue: drifted });
+  assert.equal(stalled.length, 1);
+  assert.equal(stalled[0].id, 'green-ref-stalled');
+  assert.ok(stalled[0].detail.includes('refs/pstack/local-ci-green-packages'));
 });
