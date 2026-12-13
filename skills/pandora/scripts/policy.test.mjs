@@ -290,6 +290,15 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /version:\s*5/);
     assert.match(wfSource, /version:\s*6/);
     assert.match(wfSource, /version:\s*7/);
+    assert.match(wfSource, /version:\s*8/);
+    assert.match(wfSource, /version:\s*9/);
+    assert.match(wfSource, /version:\s*10/);
+    assert.match(wfSource, /'land-blocked':\s*'Pandora blocked milestone landing'/);
+    assert.match(wfSource, /findInProgressGitOp/);
+    assert.match(wfSource, /waitForPendingLandAndCheck/);
+    assert.match(wfSource, /readStopAfterRound/);
+    assert.match(wfSource, /stop-after-round/);
+    assert.match(wfSource, /v10SustainedPlateau/);
     assert.match(wfSource, /makePandoraV7Body/);
     assert.match(wfSource, /runMilestoneQualityGate/);
     assert.match(wfSource, /fastScoreCmd/);
@@ -626,6 +635,176 @@ describe('pandora policy and T3 workflow', () => {
       assert.equal(propRes.status, 0);
       assert.match(JSON.parse(propRes.stdout).proposal, /Pandora v7 Launch Proposal/);
     } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+
+  it('rejects mid-rebase, dirty, and detached-HEAD false landings, avoids stale baseSha patch blowups, and parses stop-after-round', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pandora-git-guard-'));
+    const origT3 = globalThis.T3;
+    const origSchema = globalThis.Schema;
+    const origEffect = globalThis.Effect;
+    const origOption = globalThis.Option;
+    try {
+      const schemaProxy = new Proxy(() => schemaProxy, {
+        get: () => schemaProxy,
+        apply: () => schemaProxy,
+      });
+      globalThis.T3 = {
+        workflow: () => ({}),
+        step: () => ({}),
+        agent: () => ({}),
+        ask: () => ({}),
+        stop: () => ({}),
+        title: () => ({}),
+        tags: () => ({}),
+        within: () => ({}),
+      };
+      globalThis.Schema = schemaProxy;
+      globalThis.Effect = { fn: (f) => f, gen: (f) => f, sync: (f) => f, tryPromise: (f) => f };
+      globalThis.Option = { isNone: () => false, isSome: () => true };
+
+      const wfSource = readFileSync(
+        resolve(HERE, '..', 'workflows', 'pandora.ts'),
+        'utf-8'
+      );
+      const harnessPath = join(dir, 'pandora-harness.ts');
+      writeFileSync(
+        harnessPath,
+        `${wfSource}\nexport { checkLanded, describeLandingBlockers, readStopAfterRound, resolveMilestoneDiffRange, waitForPendingLandAndCheck };\n`
+      );
+      const mod = await import(`file://${harnessPath}`);
+
+      const runGitSync = (cwd, args) => {
+        const r = spawnSync('git', args, { cwd, encoding: 'utf-8' });
+        assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+
+      const bareDir = join(dir, 'origin.git');
+      const repoDir = join(dir, 'work');
+      runGitSync(dir, ['init', '--bare', bareDir]);
+      runGitSync(dir, ['clone', bareDir, repoDir]);
+      runGitSync(repoDir, ['config', 'user.email', 'test@example.com']);
+      runGitSync(repoDir, ['config', 'user.name', 'Test']);
+      runGitSync(repoDir, ['checkout', '-b', 'main']);
+
+      writeFileSync(join(repoDir, 'file.txt'), 'line1\n');
+      runGitSync(repoDir, ['add', 'file.txt']);
+      runGitSync(repoDir, ['commit', '-m', 'init']);
+      const baseSha = runGitSync(repoDir, ['rev-parse', 'HEAD']);
+      runGitSync(repoDir, ['push', '-u', 'origin', 'main']);
+
+      // Feature branch makes an unlanded change on line1.
+      runGitSync(repoDir, ['checkout', '-b', 'pandora/test-run']);
+      writeFileSync(join(repoDir, 'file.txt'), 'feature-change\n');
+      runGitSync(repoDir, ['add', 'file.txt']);
+      runGitSync(repoDir, ['commit', '-m', 'feat: branch cut']);
+      const featureSha = runGitSync(repoDir, ['rev-parse', 'HEAD']);
+
+      // Origin main advances with a conflicting commit on line1.
+      runGitSync(repoDir, ['checkout', 'main']);
+      writeFileSync(join(repoDir, 'file.txt'), 'main-conflict\n');
+      runGitSync(repoDir, ['add', 'file.txt']);
+      runGitSync(repoDir, ['commit', '-m', 'feat: unrelated main commit']);
+      const mainHead = runGitSync(repoDir, ['rev-parse', 'HEAD']);
+      runGitSync(repoDir, ['push', 'origin', 'main']);
+
+      // 1. Paused rebase: detached HEAD equals origin/main, but rebase-merge is active.
+      runGitSync(repoDir, ['checkout', 'pandora/test-run']);
+      const rebaseConflict = spawnSync('git', ['rebase', 'origin/main'], {
+        cwd: repoDir,
+        encoding: 'utf-8',
+      });
+      assert.notEqual(rebaseConflict.status, 0);
+      const midRebaseHead = runGitSync(repoDir, ['rev-parse', 'HEAD']);
+      assert.equal(midRebaseHead, mainHead);
+      assert.equal(
+        await mod.checkLanded({
+          cwd: repoDir,
+          prevSha: '',
+          headSha: midRebaseHead,
+          baseRef: 'origin/main',
+          requireRemoteLanding: true,
+          branchName: 'pandora/test-run',
+        }),
+        false
+      );
+      const blockers = await mod.describeLandingBlockers(repoDir, 'pandora/test-run');
+      assert.equal(blockers.inProgressOp, 'rebase-merge');
+      assert.equal(blockers.detachedHead, true);
+      assert.ok(blockers.dirtyTrackedCount > 0);
+
+      // Abort rebase, detach HEAD on origin/main cleanly while branch tip still has unlanded commits.
+      runGitSync(repoDir, ['rebase', '--abort']);
+      runGitSync(repoDir, ['checkout', '--detach', 'origin/main']);
+      assert.equal(
+        await mod.checkLanded({
+          cwd: repoDir,
+          prevSha: '',
+          headSha: mainHead,
+          baseRef: 'origin/main',
+          requireRemoteLanding: true,
+          branchName: 'pandora/test-run',
+        }),
+        false
+      );
+
+      // 2. Cleanly rebase branch onto origin/main; verify resolveMilestoneDiffRange picks mergeBase
+      //    instead of stale baseSha (preventing 16 MB unrelated-history patches).
+      runGitSync(repoDir, ['checkout', 'pandora/test-run']);
+      runGitSync(repoDir, ['reset', '--hard', 'origin/main']);
+      writeFileSync(join(repoDir, 'feature.txt'), 'clean-feature\n');
+      runGitSync(repoDir, ['add', 'feature.txt']);
+      runGitSync(repoDir, ['commit', '-m', 'feat: clean branch commit']);
+      const rebasedHead = runGitSync(repoDir, ['rev-parse', 'HEAD']);
+      const range = await mod.resolveMilestoneDiffRange(
+        repoDir,
+        baseSha,
+        rebasedHead,
+        'origin/main'
+      );
+      assert.equal(range, `${mainHead}..${rebasedHead}`);
+      assert.notEqual(featureSha, rebasedHead);
+
+      // 3. Push branch commit to origin/main, then dirty a tracked file -> must reject while dirty,
+      //    and pass once clean.
+      runGitSync(repoDir, ['push', 'origin', 'HEAD:refs/heads/main']);
+      writeFileSync(join(repoDir, 'feature.txt'), 'uncommitted-repair\n');
+      assert.equal(
+        await mod.checkLanded({
+          cwd: repoDir,
+          prevSha: '',
+          headSha: rebasedHead,
+          baseRef: 'origin/main',
+          requireRemoteLanding: true,
+          branchName: 'pandora/test-run',
+        }),
+        false
+      );
+      runGitSync(repoDir, ['checkout', '--', 'feature.txt']);
+      const waited = await mod.waitForPendingLandAndCheck({
+        cwd: repoDir,
+        baseRef: 'origin/main',
+        branchName: 'pandora/test-run',
+        requireRemoteLanding: true,
+        maxWaitMs: 2000,
+        pollMs: 100,
+      });
+      assert.equal(waited.landed, true);
+      assert.equal(waited.headSha, rebasedHead);
+
+      // 4. stop-after-round parsing
+      assert.deepEqual(mod.readStopAfterRound(dir), { stop: false, targetRound: null });
+      writeFileSync(join(dir, 'stop-after-round'), '29\n');
+      assert.deepEqual(mod.readStopAfterRound(dir), { stop: true, targetRound: 29 });
+      writeFileSync(join(dir, 'stop-after-round'), 'now\n');
+      assert.deepEqual(mod.readStopAfterRound(dir), { stop: true, targetRound: null });
+    } finally {
+      globalThis.T3 = origT3;
+      globalThis.Schema = origSchema;
+      globalThis.Effect = origEffect;
+      globalThis.Option = origOption;
       rmSync(dir, { force: true, recursive: true });
     }
   });

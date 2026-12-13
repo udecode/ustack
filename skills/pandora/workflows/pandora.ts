@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 
@@ -511,14 +511,57 @@ async function resolveDiffRange(
   return count > 0 && count <= 5 ? `${prevSha}..${headSha}` : 'HEAD~1..HEAD';
 }
 
+const IN_PROGRESS_GIT_MARKERS = [
+  'rebase-merge',
+  'rebase-apply',
+  'MERGE_HEAD',
+  'CHERRY_PICK_HEAD',
+] as const;
+
+async function findInProgressGitOp(cwd: string): Promise<string | null> {
+  for (const marker of IN_PROGRESS_GIT_MARKERS) {
+    const markerPath = await runGit(cwd, ['rev-parse', '--git-path', marker]);
+    if (markerPath && existsSync(resolve(cwd, markerPath))) {
+      return marker;
+    }
+  }
+  return null;
+}
+
+async function describeLandingBlockers(
+  cwd: string,
+  branchName?: string
+): Promise<{
+  readonly inProgressOp: string | null;
+  readonly dirtyTrackedCount: number;
+  readonly detachedHead: boolean;
+  readonly branchTipSha: string;
+}> {
+  const inProgressOp = await findInProgressGitOp(cwd);
+  const dirtyRaw = await runGit(cwd, ['status', '--porcelain', '--untracked-files=no']);
+  const dirtyTrackedCount = dirtyRaw ? dirtyRaw.split('\n').filter(Boolean).length : 0;
+  const currentBranchName = await runGit(cwd, ['branch', '--show-current']);
+  const detachedHead = !currentBranchName;
+  const branchTipSha = branchName
+    ? await runGit(cwd, ['rev-parse', '--verify', `refs/heads/${branchName}`])
+    : '';
+  return { inProgressOp, dirtyTrackedCount, detachedHead, branchTipSha };
+}
+
 async function checkLanded(args: {
   cwd: string;
   prevSha: string;
   headSha: string;
   baseRef: string;
   requireRemoteLanding: boolean;
+  branchName?: string;
 }): Promise<boolean> {
   if (!args.headSha || args.headSha === args.prevSha) return false;
+  // Never treat a paused rebase/merge/cherry-pick or dirty tracked tree as landed
+  // (during a paused rebase onto origin/main, detached HEAD equals origin/main).
+  if (await findInProgressGitOp(args.cwd)) return false;
+  const dirtyTracked = await runGit(args.cwd, ['status', '--porcelain', '--untracked-files=no']);
+  if (dirtyTracked) return false;
   if (!args.requireRemoteLanding) return true;
   const slash = args.baseRef.indexOf('/');
   if (slash <= 0) return true;
@@ -533,7 +576,127 @@ async function checkLanded(args: {
     ['merge-base', '--is-ancestor', args.headSha, args.baseRef],
     { cwd: args.cwd }
   );
-  return ancestor.exitCode === 0;
+  if (ancestor.exitCode !== 0) return false;
+  if (args.branchName) {
+    const branchSha = await runGit(args.cwd, [
+      'rev-parse',
+      '--verify',
+      `refs/heads/${args.branchName}`,
+    ]);
+    if (branchSha && branchSha !== args.headSha) {
+      const branchAncestor = await execAsync(
+        'git',
+        ['merge-base', '--is-ancestor', branchSha, args.baseRef],
+        { cwd: args.cwd }
+      );
+      if (branchAncestor.exitCode !== 0) return false;
+    }
+  }
+  return true;
+}
+
+function normalizeRealPath(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return resolve(target);
+  }
+}
+
+async function findActiveLandPidsForWorktree(cwd: string): Promise<string[]> {
+  const targetPath = normalizeRealPath(cwd);
+  const pgrepRes = await execAsync('pgrep', ['-f', 'pstack/land\\.mjs']);
+  if (pgrepRes.exitCode !== 0 || !pgrepRes.stdout.trim()) return [];
+  const rawPids = pgrepRes.stdout
+    .trim()
+    .split(/\s+/)
+    .filter((p) => /^\d+$/.test(p));
+  if (rawPids.length === 0) return [];
+
+  const psRes = await execAsync('ps', ['-o', 'pid=,command=', '-p', rawPids.join(',')]);
+  const livePids: string[] = [];
+  if (psRes.exitCode === 0) {
+    for (const line of psRes.stdout.split('\n')) {
+      const match = line.trim().match(/^(\d+)\s+(.+)$/);
+      if (!match) continue;
+      const [, pid, cmd] = match;
+      if (/\s--dry(?:\s|$)/.test(cmd)) continue;
+      livePids.push(pid);
+    }
+  }
+  if (livePids.length === 0) return [];
+
+  const lsofRes = await execAsync('lsof', ['-a', '-p', livePids.join(','), '-d', 'cwd', '-Fn']);
+  if (lsofRes.exitCode !== 0) return [];
+  const matched: string[] = [];
+  let currentPid = '';
+  for (const line of lsofRes.stdout.split('\n')) {
+    if (line.startsWith('p')) {
+      currentPid = line.slice(1).trim();
+    } else if (line.startsWith('n') && currentPid) {
+      const pidPath = normalizeRealPath(line.slice(1).trim());
+      if (pidPath === targetPath || pidPath.startsWith(`${targetPath}/`)) {
+        matched.push(currentPid);
+      }
+    }
+  }
+  return matched;
+}
+
+async function waitForPendingLandAndCheck(args: {
+  cwd: string;
+  baseRef: string;
+  branchName?: string;
+  requireRemoteLanding: boolean;
+  maxWaitMs?: number;
+  pollMs?: number;
+}): Promise<{ headSha: string; landed: boolean; commitMsg: string }> {
+  const maxWaitMs = args.maxWaitMs ?? 15 * 60_000;
+  const pollMs = args.pollMs ?? 15_000;
+  const deadline = Date.now() + maxWaitMs;
+  while (true) {
+    const headSha = await runGit(args.cwd, ['rev-parse', 'HEAD']);
+    const landed = await checkLanded({
+      cwd: args.cwd,
+      prevSha: '',
+      headSha,
+      baseRef: args.baseRef,
+      requireRemoteLanding: args.requireRemoteLanding,
+      branchName: args.branchName,
+    });
+    const commitMsg = headSha ? await runGit(args.cwd, ['log', '-1', '--format=%s']) : '';
+    if (landed || Date.now() >= deadline) {
+      return { headSha, landed, commitMsg };
+    }
+    const activeLandPids = await findActiveLandPidsForWorktree(args.cwd);
+    if (activeLandPids.length === 0) {
+      return { headSha, landed: false, commitMsg };
+    }
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(1000, deadline - Date.now()))));
+  }
+}
+
+function readStopAfterRound(runDir: string): {
+  readonly stop: boolean;
+  readonly targetRound: number | null;
+} {
+  const p = resolve(runDir, 'stop-after-round');
+  if (!existsSync(p)) return { stop: false, targetRound: null };
+  try {
+    const raw = readFileSync(p, 'utf-8').trim().toLowerCase();
+    if (raw === 'now' || raw === '0') {
+      return { stop: true, targetRound: null };
+    }
+    if (/^\d+$/.test(raw)) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isSafeInteger(parsed)) {
+        return { stop: true, targetRound: parsed };
+      }
+    }
+  } catch {
+    return { stop: false, targetRound: null };
+  }
+  return { stop: false, targetRound: null };
 }
 
 async function runShell(
@@ -3515,24 +3678,38 @@ async function resolveMilestoneDiffRange(
   headSha: string,
   baseRef: string
 ): Promise<string> {
+  const mergeBase = baseRef ? await runGit(cwd, ['merge-base', baseRef, headSha]) : '';
   if (baseSha && baseSha !== headSha) {
     const ancestor = await execAsync('git', ['merge-base', '--is-ancestor', baseSha, headSha], {
       cwd,
     });
     if (ancestor.exitCode === 0) {
+      // If branchBaseSha lags behind the branch's merge-base with baseRef (e.g. after rebase
+      // or an unrecorded prior land), prefer mergeBase..headSha so milestone patches never
+      // pull megabytes of unrelated commits from baseRef.
+      if (mergeBase && mergeBase !== headSha && mergeBase !== baseSha) {
+        const baseOlderThanMergeBase = await execAsync(
+          'git',
+          ['merge-base', '--is-ancestor', baseSha, mergeBase],
+          { cwd }
+        );
+        if (baseOlderThanMergeBase.exitCode === 0) {
+          return `${mergeBase}..${headSha}`;
+        }
+      }
       return `${baseSha}..${headSha}`;
     }
   }
-  const mergeBase = baseRef ? await runGit(cwd, ['merge-base', baseRef, headSha]) : '';
   if (mergeBase && mergeBase !== headSha) {
     return `${mergeBase}..${headSha}`;
   }
   return 'HEAD~1..HEAD';
 }
 
-function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
+function makePandoraV7Body(version: 7 | 8 | 9 | 10 = 7) {
   const isV8 = version >= 8;
   const isV9 = version >= 9;
+  const isV10 = version >= 10;
   return Effect.fn(function* (payload: typeof PayloadSchema.Type, run: { readonly id: string }) {
     const slug = payload.slug ?? slugify(payload.goal);
     yield* title(`🔥 Pandora: ${slug}`);
@@ -4026,6 +4203,7 @@ function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
                   headSha,
                   baseRef: init.baseRef,
                   requireRemoteLanding: true,
+                  branchName: currentBranch,
                 }));
               if (!safeToPrune) return { pruned: false };
               const rmRes = await execAsync('git', ['worktree', 'remove', worktreePath], {
@@ -4247,6 +4425,7 @@ function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
               headSha,
               baseRef: init.baseRef,
               requireRemoteLanding: init.baseRef.includes('/'),
+              branchName: currentBranch,
             });
             if (alreadyLanded || (branchBaseSha && headSha === branchBaseSha)) {
               return { headSha, hasUnlanded: false, patchPath: '', diffStat: '' };
@@ -4267,6 +4446,12 @@ function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
 
         let currentHead = gateInfo.headSha;
         let milestoneAuditVerdict = 'clean';
+
+        if (isV10 && !gateInfo.hasUnlanded && gateInfo.headSha) {
+          branchBaseSha = gateInfo.headSha;
+          prevHeadSha = gateInfo.headSha;
+          roundsSinceLand = 0;
+        }
 
         if (
           scoreCmd &&
@@ -4401,7 +4586,7 @@ function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
             `Milestone \`${args.tag}\` passed full review and verification on branch \`${currentBranch}\`.`,
             `Rebase onto latest \`${init.baseRef}\` if needed and land cleanly now: ${payload.landHint || V5_PRE_LAND_GATE}`,
             `Preserve every architectural and performance win on this branch; do NOT drop or revert cuts during landing.`,
-            `Work directly so your turn ends only after checks pass and the commit(s) are landed on \`${init.baseRef}\`.`,
+            `Run the real land command (NOT \`--dry\` only) and WAIT until it exits 0 and prints the landed SHA on \`${init.baseRef}\` before ending your turn. Do NOT end your turn while \`land.mjs\` is still running in the background or with uncommitted files or an unfinished rebase.`,
           ].join('\n');
           yield* agent(`worker-land-${args.tag}`, {
             thread: workerThread,
@@ -4409,7 +4594,7 @@ function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
             timeout: '4 hours',
           });
 
-          const landCheck = yield* step(
+          let landCheck = yield* step(
             `verify-land-${args.tag}`,
             {
               returns: Schema.Struct({
@@ -4418,21 +4603,130 @@ function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
                 commitMsg: Schema.String,
               }),
             },
-            Effect.tryPromise(async () => {
-              const headSha = await runGit(inspectPath, ['rev-parse', 'HEAD']);
-              const landed = await checkLanded({
+            Effect.tryPromise(() =>
+              waitForPendingLandAndCheck({
                 cwd: inspectPath,
-                prevSha: '',
-                headSha,
                 baseRef: init.baseRef,
+                branchName: currentBranch,
                 requireRemoteLanding: init.baseRef.includes('/'),
-              });
-              const commitMsg = headSha
-                ? await runGit(inspectPath, ['log', '-1', '--format=%s'])
-                : '';
-              return { headSha, landed, commitMsg };
-            })
+              })
+            )
           );
+
+          if (isV10 && !landCheck.landed) {
+            const diag = yield* step(
+              `diagnose-land-failed-${args.tag}`,
+              {
+                returns: Schema.Struct({
+                  inProgressOp: Schema.NullOr(Schema.String),
+                  dirtyTrackedCount: Schema.Number,
+                  detachedHead: Schema.Boolean,
+                  branchTipSha: Schema.String,
+                }),
+              },
+              Effect.tryPromise(() => describeLandingBlockers(inspectPath, currentBranch))
+            );
+            const blockerNotes = [
+              diag.inProgressOp ? `git ${diag.inProgressOp} is still in progress` : null,
+              diag.dirtyTrackedCount > 0
+                ? `${diag.dirtyTrackedCount} tracked file(s) have uncommitted changes`
+                : null,
+              diag.detachedHead ? `HEAD is detached instead of on branch ${currentBranch}` : null,
+            ]
+              .filter(Boolean)
+              .join('; ');
+            yield* agent(`worker-land-${args.tag}-retry`, {
+              thread: workerThread,
+              brief: [
+                `Landing verification FAILED for milestone \`${args.tag}\` (${blockerNotes || `commits on ${currentBranch} are not on ${init.baseRef}`}).`,
+                `Finish any in-progress rebase/merge, commit all intended changes on \`${currentBranch}\`, run the real land command (not \`--dry\`), and wait until it exits 0 and pushes to \`${init.baseRef}\` before ending your turn.`,
+              ].join('\n'),
+              timeout: '4 hours',
+            });
+            landCheck = yield* step(
+              `verify-land-${args.tag}-retry`,
+              {
+                returns: Schema.Struct({
+                  headSha: Schema.String,
+                  landed: Schema.Boolean,
+                  commitMsg: Schema.String,
+                }),
+              },
+              Effect.tryPromise(() =>
+                waitForPendingLandAndCheck({
+                  cwd: inspectPath,
+                  baseRef: init.baseRef,
+                  branchName: currentBranch,
+                  requireRemoteLanding: init.baseRef.includes('/'),
+                })
+              )
+            );
+            if (!landCheck.landed) {
+              const landAnswer = yield* ask(`land-blocked-${args.tag}`, {
+                kind: 'land-blocked',
+                title: `Pandora ${init.slug} (${args.tag}): landing failed twice`,
+                choices: [
+                  {
+                    value: 'retry',
+                    description: 'Retry landing once more (optional guidance in reason)',
+                  },
+                  {
+                    value: 'continue',
+                    description: 'Continue to the next round unlanded',
+                  },
+                  {
+                    value: 'stop',
+                    description: 'Stop this Pandora run and preserve the worktree',
+                  },
+                ],
+                data: {
+                  tag: args.tag,
+                  branch: currentBranch,
+                  worktreePath: inspectPath,
+                  blockers: blockerNotes || 'branch tip not on baseRef',
+                },
+                timeout: '7 days',
+              });
+              if (Option.isNone(landAnswer) || landAnswer.value.choice === 'stop') {
+                yield* closeoutAndPrune('land_blocked_stop');
+                return yield* stop(
+                  `Landing blocked at ${args.tag} (${blockerNotes || 'unlanded'}); worktree preserved at ${inspectPath}.`
+                );
+              }
+              if (landAnswer.value.choice === 'retry') {
+                const ownerHint = landAnswer.value.reason?.trim();
+                yield* agent(`worker-land-${args.tag}-owner-retry`, {
+                  thread: workerThread,
+                  brief: [
+                    `Owner requested one more landing attempt for milestone \`${args.tag}\`.`,
+                    ownerHint ? `Owner guidance: ${ownerHint}` : '',
+                    `Resolve all blockers, run the real land command, and wait until it pushes to \`${init.baseRef}\`.`,
+                  ]
+                    .filter(Boolean)
+                    .join('\n'),
+                  timeout: '4 hours',
+                });
+                landCheck = yield* step(
+                  `verify-land-${args.tag}-owner-retry`,
+                  {
+                    returns: Schema.Struct({
+                      headSha: Schema.String,
+                      landed: Schema.Boolean,
+                      commitMsg: Schema.String,
+                    }),
+                  },
+                  Effect.tryPromise(() =>
+                    waitForPendingLandAndCheck({
+                      cwd: inspectPath,
+                      baseRef: init.baseRef,
+                      branchName: currentBranch,
+                      requireRemoteLanding: init.baseRef.includes('/'),
+                    })
+                  )
+                );
+              }
+            }
+          }
 
           if (landCheck.landed) {
             branchBaseSha = landCheck.headSha;
@@ -5085,16 +5379,27 @@ function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
             break;
           }
 
-          // v8 only escalates to the owner when a real "ask" door is crossed; stall pivots run autonomously.
+          // v8/v9 only escalate to the owner when a real "ask" door is crossed; stall pivots run autonomously.
+          // v10 keeps autonomous pivots for rounds 1-4 of a stall, then triggers a sustained-plateau ask at >=5.
           // v7 preserves its original 2-round stall pivot escalation for replay compatibility.
-          const isStallPivot = isV8
-            ? enforced.action === 'escalate_human' && enforced.askDoors.length > 0
-            : enforced.action === 'escalate_human' ||
-              (enforced.action === 'execute' &&
-                consecutiveStallRounds >= 2 &&
-                Boolean(roundScout?.plateauAlert));
+          const v10SustainedPlateau =
+            isV10 && consecutiveStallRounds >= 5 && Boolean(roundScout?.plateauAlert);
+          const isStallPivot = isV10
+            ? (enforced.action === 'escalate_human' && enforced.askDoors.length > 0) ||
+              v10SustainedPlateau
+            : isV8
+              ? enforced.action === 'escalate_human' && enforced.askDoors.length > 0
+              : enforced.action === 'escalate_human' ||
+                (enforced.action === 'execute' &&
+                  consecutiveStallRounds >= 2 &&
+                  Boolean(roundScout?.plateauAlert));
 
-          if (isV8 && enforced.action === 'escalate_human' && enforced.askDoors.length === 0) {
+          if (
+            isV8 &&
+            !v10SustainedPlateau &&
+            enforced.action === 'escalate_human' &&
+            enforced.askDoors.length === 0
+          ) {
             if (verdict.chosenCutTitle && verdict.founderMessage.trim()) {
               consecutiveStallRounds = 0;
               approvedVerdict = { ...verdict, action: 'execute' };
@@ -5450,6 +5755,29 @@ function makePandoraV7Body(version: 7 | 8 | 9 = 7) {
       }
 
       maxRounds = readMaxRoundsOverride(init.runDir, maxRounds);
+
+      if (isV10) {
+        const stopSignal = yield* step(
+          `check-stop-after-round-r${round}`,
+          {
+            returns: Schema.Struct({
+              stop: Schema.Boolean,
+              targetRound: Schema.NullOr(Schema.Number),
+            }),
+          },
+          Effect.sync(() => readStopAfterRound(init.runDir))
+        );
+        if (stopSignal.stop && (stopSignal.targetRound === null || round >= stopSignal.targetRound)) {
+          yield* runMilestoneQualityGate({
+            tag: `stop-r${round}`,
+            round,
+            isExitAttempt: true,
+            forceLandOnGaps: true,
+          });
+          yield* closeoutAndPrune('stopped_by_owner');
+          return { status: 'stopped_by_owner', rounds: round, landedCuts };
+        }
+      }
     }
 
     // Final Exit Quality Gate: review + verify + land any remaining clean commits on the persistent branch
@@ -5507,7 +5835,7 @@ workflow(
   makePandoraV7Body(8)
 );
 
-export default workflow(
+workflow(
   'pandora',
   {
     version: 9,
@@ -5519,4 +5847,20 @@ export default workflow(
     },
   },
   makePandoraV7Body(9)
+);
+
+export default workflow(
+  'pandora',
+  {
+    version: 10,
+    payload: PayloadSchema,
+    asks: {
+      'one-way-door': 'Pandora one-way door',
+      'launch-proposal': 'Pandora launch proposal',
+      'taste-batch': 'Pandora batched taste & scope calls',
+      'stall-pivot': 'Pandora sustained-plateau pivot',
+      'land-blocked': 'Pandora blocked milestone landing',
+    },
+  },
+  makePandoraV7Body(10)
 );
