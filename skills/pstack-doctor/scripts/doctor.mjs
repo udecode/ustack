@@ -658,7 +658,8 @@ const REFUSAL = /^The user doesn't want to proceed with this tool use\.[\s\S]*?t
 // Claude Code records a message typed while a turn runs as a queued command, and words typed to refuse a tool call in
 // that call's result.
 const DELEGATED_TASK_WAKE = /^\s*Delegated task node:delegated-task:/u;
-const DELEGATE_TOOL = /(?:^|__)delegate_task$/u;
+const DELEGATE_TOOL = /(?:^|__|_)(?:t3[-_]code_+)?delegate_task$/iu;
+const LANDED_OUTPUT = /\bLanded [0-9a-f]{7,40} on (?:\S+'s )?origin\/|\bPushed \S+ and opened a PR into /u;
 const UNLOGGED_REVIEW_CAP = 3;
 
 const typedText = (event) => {
@@ -772,6 +773,7 @@ async function sessionOf(path) {
   const reviewRounds = [];
   let cwd = null;
   let lastAppend = null;
+  let lastLandedAt = null;
   const hear = (at, text) => {
     if (typeof text === 'string' && text.trim() && !UNANSWERED.test(text) && !DELEGATED_TASK_WAKE.test(text)) said.push({ at, text: plain(text) });
   };
@@ -787,7 +789,7 @@ async function sessionOf(path) {
   // Transcripts reach hundreds of megabytes, so only the lines that can matter are parsed.
   for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
     const typed = TYPED_LINE.test(line) && !line.includes('"tool_result"');
-    if (!(typed || MAY_MATTER.test(line) || (cwd === null && line.includes('"cwd"')) || [...line.matchAll(CALL_IDS)].some(([, id]) => calls.has(id) || cards.has(id)))) continue;
+    if (!(typed || MAY_MATTER.test(line) || LANDED_OUTPUT.test(line) || (cwd === null && line.includes('"cwd"')) || [...line.matchAll(CALL_IDS)].some(([, id]) => calls.has(id) || cards.has(id)))) continue;
     const event = parsed(line);
     if (!event) continue;
     cwd ??= (event.type === 'session_meta' ? event.payload?.cwd : event.cwd) ?? null;
@@ -798,9 +800,13 @@ async function sessionOf(path) {
       if (part.type === 'tool_use' && part.name === 'Bash' && APPEND.test(part.input?.command ?? '')) opens(part.id, at);
       if (part.type === 'tool_use' && part.name === 'AskUserQuestion') show(at, cardTexts(part.input?.questions));
       if (part.type === 'tool_use' && DELEGATE_TOOL.test(part.name ?? '') && part.input?.role === 'review') hasReviewUse = true;
-      if (part.type === 'tool_result' && calls.has(part.tool_use_id)) writes.push({ from: calls.get(part.tool_use_id), to: at, out: textOf(part.content) });
+      if (part.type === 'tool_result') {
+        const out = textOf(part.content);
+        if (calls.has(part.tool_use_id)) writes.push({ from: calls.get(part.tool_use_id), to: at, out });
+        if (LANDED_OUTPUT.test(out)) lastLandedAt = at;
+      }
     }
-    if (hasReviewUse) reviewRounds.push(at);
+    if (hasReviewUse) noteReview(at);
     if (event.type === 'PLANNER_RESPONSE' && Array.isArray(event.tool_calls)) {
       let hasAgyReview = false;
       for (const [index, call] of event.tool_calls.entries()) {
@@ -808,10 +814,11 @@ async function sessionOf(path) {
         if (call?.name === 'ask_question') show(at, cardTexts(agyArg(call.args?.questions)));
         if (call?.name === 'call_mcp_tool' && agyArg(call.args?.ToolName) === 'delegate_task' && agyArg(call.args?.Arguments)?.role === 'review') hasAgyReview = true;
       }
-      if (hasAgyReview) reviewRounds.push(at);
+      if (hasAgyReview) noteReview(at);
     }
-    if (event.type === 'GENERIC' && typeof event.content === 'string' && lastAppend && event.content.includes('Appended ')) {
-      writes.push({ from: lastAppend, to: at, out: event.content });
+    if ((event.type === 'GENERIC' || event.type === 'SYSTEM_MESSAGE') && typeof event.content === 'string') {
+      if (event.type === 'GENERIC' && lastAppend && event.content.includes('Appended ')) writes.push({ from: lastAppend, to: at, out: event.content });
+      if (LANDED_OUTPUT.test(event.content)) lastLandedAt = at;
     }
     if (event.type === 'USER_INPUT' && event.source === 'USER_EXPLICIT' && typeof event.content === 'string') {
       const raw = event.content.match(AGY_USER_REQUEST)?.[1] ?? event.content;
@@ -836,6 +843,7 @@ async function sessionOf(path) {
       // A command that outlives its call returns a process id, and the later call that reads the process gets its output.
       if (calls.has(item.call_id)) writes.push({ from: calls.get(item.call_id), to: at, out });
       else if (lastAppend && out.includes('Appended ')) writes.push({ from: lastAppend, to: at, out });
+      if (LANDED_OUTPUT.test(out)) lastLandedAt = at;
       if (cards.has(item.call_id)) for (const answer of Object.values(parsed(out)?.answers ?? {})) for (const text of answer?.answers ?? []) hear(at, text);
     }
     const message = codexMessage(event);
@@ -845,7 +853,7 @@ async function sessionOf(path) {
       if (typeof reply?.question === 'string') show(at, [reply.question]);
     }
   }
-  return { cwd, writes, said, shown, reviewRounds };
+  return { cwd, writes, said, shown, reviewRounds, lastLandedAt };
 }
 
 // The log's path as its caller typed it, absolute or relative to wherever the command ran.
@@ -915,8 +923,9 @@ export async function due(args, env, input) {
   const session = await sessionOf(path);
   const printed = session.writes.flatMap((write) => [...write.out.matchAll(APPENDED)].map((match) => ({ from: write.from, to: write.to, count: Number(match[1] ?? 1), log: match[2] })));
   const lastOwnerAt = session.said.at(-1)?.at ?? null;
-  const unloggedReviews = session.reviewRounds.filter((at) => !lastOwnerAt || at > lastOwnerAt);
-  if (!printed.length && unloggedReviews.length < UNLOGGED_REVIEW_CAP) return hook ? emptyHook : none;
+  const reviewResetAt = [lastOwnerAt, session.lastLandedAt].filter(Boolean).sort().at(-1) ?? null;
+  const recentReviews = session.reviewRounds.filter((at) => !reviewResetAt || at > reviewResetAt);
+  if (!printed.length && recentReviews.length < UNLOGGED_REVIEW_CAP) return hook ? emptyHook : none;
   // Claude Code's project dir names the main checkout even for a session in a worktree, and the payload's cwd follows
   // the session's cd, so the folder the transcript starts in comes first.
   const exists = (dir) => Boolean(dir) && existsSync(dir);
@@ -927,7 +936,7 @@ export async function due(args, env, input) {
   const writes = printed.map((write) => ({ ...write, key: printedKey(write.log, keys, dirs) })).filter((write) => write.key);
   const logs = mergedLogs(all.filter((log) => writes.some((write) => write.key === logKey(log, dirs))), dirs);
   const ours = ownRows(logs, writes);
-  const loggedReviewSinceOwner = [...ours].some((row) => row.phase === 'panel' && (!lastOwnerAt || row.at >= lastOwnerAt));
+  const loggedReviewSinceReset = [...ours].some((row) => row.phase === 'panel' && (!reviewResetAt || row.at >= reviewResetAt));
   const findings = [
     ...logs.flatMap((log) => [
       ...stalledRounds(log.rows)
@@ -935,13 +944,15 @@ export async function due(args, env, input) {
         .map((round) => ({ log, round: true, key: `${log.key} ${round.at} ${round.scope} round ${round.number}`, line: stallLine(round, log.path) })),
       ...unsaidAnswers(log.rows, ours, session.said, session.shown).map(({ row, quotes }) => ({ log, key: `${log.key} ${row.at} answer ${row.decision}`, line: `the second-plan stop logged in ${stemOf(log.path)} at ${row.at.slice(0, 16)} quotes "${quotes.join('", "')}", which the owner never typed or picked before it` })),
     ]),
-    ...(unloggedReviews.length >= UNLOGGED_REVIEW_CAP && !loggedReviewSinceOwner
+    ...(recentReviews.length >= UNLOGGED_REVIEW_CAP
       ? [
           {
             log: null,
             round: true,
-            key: `unlogged-review ${lastOwnerAt ?? 'start'} round ${unloggedReviews.length}`,
-            line: `${unloggedReviews.length} unlogged delegate_task review rounds ran since the last owner message (latest at ${unloggedReviews.at(-1).slice(0, 16)}) without logging to .decisions.tsv`,
+            key: `${loggedReviewSinceReset ? 'review-cap' : 'unlogged-review'} ${reviewResetAt ?? 'start'} round ${recentReviews.length}`,
+            line: loggedReviewSinceReset
+              ? `${recentReviews.length} delegate_task review rounds ran since the last owner message or landing (latest at ${recentReviews.at(-1).slice(0, 16)}), past the 2-round panel cap`
+              : `${recentReviews.length} unlogged delegate_task review rounds ran since the last owner message (latest at ${recentReviews.at(-1).slice(0, 16)}) without logging to .decisions.tsv`,
           },
         ]
       : []),

@@ -3,11 +3,12 @@
 // PreToolUse guard for Claude Code and Antigravity. Protects real boundaries:
 // force-push/delete on branch/protected, direct push to branch bypassing land.mjs,
 // gh pr create into branch, workflow run approvals, main-checkout edits while on
-// branch/protected (outside plans/artifacts), and companion-repo destructive git.
+// branch/protected (outside plans/artifacts), companion-repo destructive git, and
+// delegate_task(role: "review") loops past the panel.md round cap.
 // Fails open if .agents/pstack.json is missing, conflicted, or invalid JSON.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, realpathSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +23,9 @@ const RUN_APPROVAL = /actions\/runs\/.*?\/(?:approve|pending_deployments)\b/u;
 const PGREP_KILL = /\bpgrep\b[^;\n]*(?:\|\s*(?:xargs(?:\s+-\S+)*\s+)?kill\b)|\bkill\b[^;\n]*(?:\$\(|`)[^)`\n]*\bpgrep\b/u;
 const MOVES = new Set(['checkout', 'switch', 'reset', 'merge', 'rebase']);
 const SHALLOW_FETCH = /^--(?:depth|shallow-since|shallow-exclude)(?:=|$)/u;
+const DELEGATE_TOOL = /(?:^|__|_)(?:t3[-_]code_+)?delegate_task$/iu;
+const LANDED_OUTPUT = /\bLanded [0-9a-f]{7,40} on (?:\S+'s )?origin\/|\bPushed \S+ and opened a PR into /u;
+const STRIP_TAGS = /<(?:system-reminder|task-notification|cross-session-message|t3_code_instructions|runtime_info|environment_context|INSTRUCTIONS|turn_aborted)>[\s\S]*?<\/(?:system-reminder|task-notification|cross-session-message|t3_code_instructions|runtime_info|environment_context|INSTRUCTIONS|turn_aborted)>/gu;
 
 let agyHook = false;
 const allow = () => {
@@ -268,15 +272,72 @@ function normalizeInput(raw) {
   return { ...raw, tool_name: name, tool_input: args };
 }
 
-let rawInput;
-try {
-  rawInput = JSON.parse(readFileSync(0, 'utf8'));
-} catch {
-  allow();
+const parseArg = (v) => { if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { return v; } };
+const textOf = (v) => (typeof v === 'string' ? v : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : x?.text ?? textOf(x?.content))).join('\n') : v && typeof v === 'object' ? textOf(v.content) : '');
+const ownWords = (t) => String(t ?? '').replace(STRIP_TAGS, '').trim();
+function readTailLines(filePath) {
+  const tail = 16 * 1024 * 1024;
+  const size = statSync(filePath).size;
+  if (size <= tail) return readFileSync(filePath, 'utf8').split('\n');
+  const fd = openSync(filePath, 'r');
+  try { const buf = Buffer.allocUnsafe(tail); return buf.toString('utf8', 0, readSync(fd, buf, 0, tail, size - tail)).split('\n').slice(1); } finally { closeSync(fd); }
 }
+function resetsReviewCount(ev) {
+  if (ev.type === 'USER_INPUT' && ev.source === 'USER_EXPLICIT' && typeof ev.content === 'string') {
+    const raw = ev.content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/u)?.[1] ?? ev.content;
+    return !/^\s*Delegated task node:delegated-task:/u.test(raw) && Boolean(ownWords(raw));
+  }
+  if ((ev.type === 'GENERIC' || ev.type === 'SYSTEM_MESSAGE') && typeof ev.content === 'string') return LANDED_OUTPUT.test(ev.content);
+  if (ev.type === 'event_msg' && ev.payload?.type === 'user_message') return Boolean(ownWords(ev.payload.message));
+  if (ev.attachment?.type === 'queued_command') return ev.attachment.origin?.kind === 'human' && Boolean(ownWords(textOf(ev.attachment.prompt)));
+  if (ev.type === 'response_item') {
+    if (ev.payload?.type === 'message' && ev.payload?.role === 'user') return (ev.payload.content ?? []).some((p) => { const t = ownWords(p?.text); return Boolean(t) && !/^# AGENTS\.md instructions\b/u.test(t); });
+    if (/_call_output$/u.test(ev.payload?.type ?? '')) return LANDED_OUTPUT.test(textOf(ev.payload?.output));
+  }
+  if (ev.type !== 'user' || ev.isMeta || ev.isCompactSummary) return false;
+  const content = ev.message?.content;
+  if (Array.isArray(content) && content.some((p) => p?.type === 'tool_result' && LANDED_OUTPUT.test(textOf(p.content)))) return true;
+  const parts = typeof content === 'string' ? [content] : (Array.isArray(content) ? content : []).map((p) => (p?.type === 'text' ? p.text : p?.type === 'tool_result' && p.is_error ? textOf(p.content).match(/^The user doesn't want to proceed with this tool use\.[\s\S]*?the user said:\s*([\s\S]+)$/u)?.[1] : null));
+  return parts.some((p) => Boolean(ownWords(p)));
+}
+function reviewCapDenial(config, input) {
+  const tool = String(input.tool_name ?? '');
+  const isReview = tool === 'call_mcp_tool' ? parseArg(input.tool_input?.ToolName) === 'delegate_task' && parseArg(input.tool_input?.Arguments)?.role === 'review' : DELEGATE_TOOL.test(tool) && input.tool_input?.role === 'review';
+  const path = input.transcript_path ?? input.transcriptPath;
+  if (!isReview || typeof path !== 'string' || !path || !existsSync(path)) return null;
+  let lines;
+  try { lines = readTailLines(path); } catch { return null; }
+  const cap = (Number.isInteger(config.maxRounds) && config.maxRounds >= 1 ? config.maxRounds : 1) + 1;
+  const [stepIdx, callId, rounds] = [input.stepIdx, input.tool_use_id ?? input.toolCall?.id, []];
+  const note = (ms) => { const prev = rounds.at(-1); if (prev === undefined || !ms || !prev || Math.abs(ms - prev) > 10_000) rounds.push(ms); };
+  for (const line of lines) {
+    if (!/delegate_task|USER_INPUT|user_message|queued_command|Landed [0-9a-f]|opened a PR into |"user"/u.test(line)) continue;
+    const ev = parseArg(line);
+    if (!ev || typeof ev !== 'object') continue;
+    if (resetsReviewCount(ev)) { rounds.length = 0; continue; }
+    if (ev.type === 'PLANNER_RESPONSE' && Array.isArray(ev.tool_calls)) {
+      if ((stepIdx !== undefined && typeof ev.step_index === 'number' && stepIdx >= ev.step_index && stepIdx <= ev.step_index + ev.tool_calls.length) || (callId && ev.tool_calls.some((c) => c?.id === callId))) continue;
+      if (ev.tool_calls.some((c) => c?.name === 'call_mcp_tool' && parseArg(c.args?.ToolName) === 'delegate_task' && parseArg(c.args?.Arguments)?.role === 'review')) note(Date.parse(ev.created_at ?? '') || 0);
+    } else if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
+      if (callId && ev.message.content.some((p) => p?.type === 'tool_use' && p.id === callId)) continue;
+      if (ev.message.content.some((p) => p?.type === 'tool_use' && DELEGATE_TOOL.test(p.name ?? '') && p.input?.role === 'review')) note(Date.parse(ev.timestamp ?? '') || 0);
+    } else if (ev.type === 'response_item' && /^(?:custom_tool_call|function_call)$/u.test(ev.payload?.type ?? '')) {
+      if (callId && ev.payload.call_id === callId) continue;
+      if (DELEGATE_TOOL.test(ev.payload.name ?? '') && parseArg(ev.payload.input ?? ev.payload.arguments)?.role === 'review') note(Date.parse(ev.timestamp ?? '') || 0);
+    }
+  }
+  const now = Date.now();
+  if (rounds.length > 0 && rounds.at(-1) > 0 && now - rounds.at(-1) >= 0 && now - rounds.at(-1) <= 10_000) rounds.pop();
+  return rounds.length >= cap ? `${rounds.length} delegate_task review rounds already ran since the last owner message or landing (cap: ${cap} per panel.md). Fix remaining verified findings directly, verify with tests and checks, and land, or ask the owner before starting another review round.` : null;
+}
+
+let rawInput;
+try { rawInput = JSON.parse(readFileSync(0, 'utf8')); } catch { allow(); }
 const input = normalizeInput(rawInput);
 const config = loadConfig();
 if (!config) allow();
+const reviewDenial = reviewCapDenial(config, input);
+if (reviewDenial) deny(reviewDenial);
 
 if (EDIT_TOOLS.has(input.tool_name)) {
   const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;

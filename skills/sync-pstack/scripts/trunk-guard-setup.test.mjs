@@ -242,3 +242,114 @@ test('setup fast-forwards main checkout safely, saving unstaged edits to deleted
   assert.equal(readFileSync(join(clone, 'i.txt'), 'utf8'), 'local i.txt\n');
   assert.equal(readFileSync(join(clone, 'scratch.txt'), 'utf8'), 'mine\n');
 });
+
+test('guard caps delegate_task review rounds across Antigravity and Claude, groups parallel seats, and resets on owner message or landing', () => {
+  const { dir, clone } = trunk();
+  const guardPath = join(clone, '.agents/pstack/guard.mjs');
+  const invoke = (payload) => {
+    const run = spawnSync(process.execPath, [guardPath], {
+      input: JSON.stringify(payload),
+      encoding: 'utf8',
+      env: ENV,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout ? JSON.parse(run.stdout) : null;
+  };
+
+  // Antigravity: 2-seat parallel R1 and R2 pass (including in-flight stepIdx), R3 is denied,
+  // Delegated task wakeups do not reset, owner message or landing resets, and non-review passes.
+  const agyTranscript = join(dir, 'agy.jsonl');
+  const agyReviewTurn = (step, at, count = 2) =>
+    JSON.stringify({
+      step_index: step,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: at,
+      tool_calls: Array.from({ length: count }, (_, i) => ({
+        name: 'call_mcp_tool',
+        args: { ServerName: '"t3-code"', ToolName: '"delegate_task"', Arguments: JSON.stringify({ role: 'review', title: `Seat ${i + 1}` }) },
+      })),
+    });
+  const agyWake = (step, at, id) =>
+    JSON.stringify({
+      step_index: step,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: at,
+      content: `<USER_REQUEST>\nDelegated task node:delegated-task:${id} [completed]:\nISSUES\n</USER_REQUEST>`,
+    });
+  const agyCall = (stepIdx, role = 'review') =>
+    invoke({
+      conversationId: 'c1',
+      cwd: clone,
+      hookEventName: 'PreToolUse',
+      transcriptPath: agyTranscript,
+      stepIdx,
+      toolCall: { id: `t${stepIdx}`, name: 'call_mcp_tool', args: { ServerName: 't3-code', ToolName: 'delegate_task', Arguments: { role, title: 'Review' } } },
+    });
+
+  const baseAgy = [
+    JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-08T16:00:00Z', content: '<USER_REQUEST>\nship it\n</USER_REQUEST>' }),
+    agyReviewTurn(1, '2026-12-08T16:05:00Z', 2),
+    agyWake(4, '2026-12-08T16:08:00Z', 'r1'),
+    agyReviewTurn(5, '2026-12-08T16:10:00Z', 2),
+  ];
+  writeFileSync(agyTranscript, `${baseAgy.join('\n')}\n`);
+
+  // In-flight R2 seats (stepIdx 6 and 7 belong to PLANNER_RESPONSE at step 5 with 2 tool_calls) pass.
+  assert.deepEqual(agyCall(6), { decision: 'allow' });
+  assert.deepEqual(agyCall(7), { decision: 'allow' });
+
+  // R3 after wakeups is denied (2 prior rounds >= default cap 2).
+  writeFileSync(agyTranscript, `${[...baseAgy, agyWake(8, '2026-12-08T16:14:00Z', 'r2'), agyReviewTurn(9, '2026-12-08T16:16:00Z', 1)].join('\n')}\n`);
+  const deniedR3 = agyCall(10);
+  assert.equal(deniedR3.decision, 'deny');
+  assert.match(deniedR3.reason, /2 delegate_task review rounds already ran.*cap: 2/u);
+
+  // Non-review delegate_task is never blocked.
+  assert.deepEqual(agyCall(10, 'build'), { decision: 'allow' });
+
+  // Landing resets the counter for the next unit of work.
+  writeFileSync(
+    agyTranscript,
+    `${[
+      ...baseAgy,
+      agyWake(8, '2026-12-08T16:14:00Z', 'r2'),
+      JSON.stringify({ step_index: 9, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '2026-12-08T16:18:00Z', content: 'Landed a1b2c3d on origin/next: feat(core): step 1' }),
+    ].join('\n')}\n`,
+  );
+  assert.deepEqual(agyCall(10), { decision: 'allow' });
+
+  // Real owner follow-up resets the counter too.
+  writeFileSync(
+    agyTranscript,
+    `${[
+      ...baseAgy,
+      agyWake(8, '2026-12-08T16:14:00Z', 'r2'),
+      JSON.stringify({ step_index: 9, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-08T16:20:00Z', content: '<USER_REQUEST>\nrun one more review\n</USER_REQUEST>' }),
+    ].join('\n')}\n`,
+  );
+  assert.deepEqual(agyCall(10), { decision: 'allow' });
+
+  // Claude Code: in-flight tool_use_id is excluded; R3 is denied; custom maxRounds: 2 raises cap to 3.
+  const claudeTranscript = join(dir, 'claude.jsonl');
+  writeFileSync(
+    claudeTranscript,
+    [
+      JSON.stringify({ type: 'user', timestamp: '2026-12-08T16:00:00Z', message: { content: 'build feature' } }),
+      JSON.stringify({ type: 'assistant', timestamp: '2026-12-08T16:05:00Z', message: { content: [{ type: 'tool_use', id: 'tu_1', name: 'mcp__t3-code__delegate_task', input: { role: 'review' } }, { type: 'tool_use', id: 'tu_2', name: 'mcp__t3-code__delegate_task', input: { role: 'review' } }] } }),
+      JSON.stringify({ type: 'assistant', timestamp: '2026-12-08T16:10:00Z', message: { content: [{ type: 'tool_use', id: 'tu_3', name: 'mcp__t3-code__delegate_task', input: { role: 'review' } }] } }),
+    ].join('\n') + '\n',
+  );
+  const claudeCall = (tool_use_id) =>
+    invoke({ tool_name: 'mcp__t3-code__delegate_task', tool_use_id, tool_input: { role: 'review' }, transcript_path: claudeTranscript, cwd: clone })?.hookSpecificOutput ?? null;
+  assert.equal(claudeCall('tu_3'), null);
+  const claudeDenied = claudeCall('tu_4');
+  assert.equal(claudeDenied?.permissionDecision, 'deny');
+  assert.match(claudeDenied.permissionDecisionReason, /2 delegate_task review rounds already ran/u);
+
+  const cfgPath = join(clone, '.agents/pstack.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  writeFileSync(cfgPath, JSON.stringify({ ...cfg, maxRounds: 2 }));
+  assert.equal(claudeCall('tu_4'), null);
+});

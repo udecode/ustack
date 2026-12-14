@@ -19,10 +19,10 @@
   - **Commit message.** Conventional Commit (`type(scope): subject`, imperative, no trailing period) + short final-behavior `Why` body. Never use closing keywords (`close`/`fix`/`resolve`) before `#<N>` or issue URLs; cite `<repo>#<N>`.
   - **Execution.** `land.mjs` squashes, rebases onto `origin/{{branch}}` (rebuilding `generated` entries as configured), runs `{{lintFix}}`, `landChecks`, and `--check`, then pushes `{{branch}}` (in `push` mode; exit 75 retries up to 3x without `--message`) or opens a ready PR with auto-merge (using a changed dated plan or `## Why`/`## Verification`). Close dated plans before the final land; ask once if GPG signing is locked.
 <!-- if protected -->
-  - **Guard.** `guard.mjs` blocks force-push/delete on `{{branch}}`/`{{protected}}`, direct push to `{{branch}}` (unless `--dry-run` or `PSTACK_RELEASE=1`), `gh pr create` into `{{branch}}`, workflow approvals, and main-checkout edits outside `{{plans}}/artifacts/`.
+  - **Guard.** `guard.mjs` blocks force-push/delete on `{{branch}}`/`{{protected}}`, direct push to `{{branch}}` (unless `--dry-run` or `PSTACK_RELEASE=1`), `gh pr create` into `{{branch}}`, workflow approvals, main-checkout edits outside `{{plans}}/artifacts/`, and review loops past cap.
 <!-- end -->
 <!-- if !protected -->
-  - **Guard.** `guard.mjs` blocks force-push/delete on `{{branch}}`, direct push to `{{branch}}` (unless `--dry-run` or `PSTACK_RELEASE=1`), `gh pr create` into `{{branch}}`, workflow approvals, and main-checkout edits outside `{{plans}}/artifacts/`.
+  - **Guard.** `guard.mjs` blocks force-push/delete on `{{branch}}`, direct push to `{{branch}}` (unless `--dry-run` or `PSTACK_RELEASE=1`), `gh pr create` into `{{branch}}`, workflow approvals, main-checkout edits outside `{{plans}}/artifacts/`, and review loops past cap.
 <!-- end -->
 <!-- # adds -->
 - **Companion repository.** When `companion` is configured, `companion.dir` tracks `companion.list` (`git --git-dir=<companion.dir> --work-tree=.`). `land.mjs` lands both halves with `Lands-With: <sha>`; stage companion deletions with `rm --cached`. `guard.mjs` blocks `git clean -x/-X` and unsafe checkout moves.

@@ -597,4 +597,33 @@ test('due --hook flags >=3 unlogged delegate_task review rounds while ignoring D
     ].join('\n')}\n`
   );
   assert.deepEqual(JSON.parse(await due(['--hook'], env, payload)), {});
+
+  // Landing output also resets the counter for the next unit of work.
+  writeFileSync(
+    transcriptPath,
+    `${[
+      ...baseLines,
+      reviewCall(5, '2026-12-08T16:30:00Z', 'Round 3'),
+      JSON.stringify({ step_index: 6, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '2026-12-08T16:35:00Z', content: 'Landed 1234abc on origin/main: feat: step 1' }),
+      reviewCall(7, '2026-12-08T16:45:00Z', 'Round 4'),
+    ].join('\n')}\n`
+  );
+  assert.deepEqual(JSON.parse(await due(['--hook'], env, payload)), {});
+
+  // Even when a phase: panel row IS logged to .decisions.tsv, >=3 delegate_task review rounds still trigger.
+  const plansDir = join(repo, 'docs', 'plans');
+  mkdirSync(plansDir, { recursive: true });
+  writeFileSync(join(plansDir, 'a.decisions.tsv'), `2026-12-08T16:12:00Z\tpanel\tseats opus, astra on the diff round\twhy\tevidence\t1 critical\n`);
+  writeFileSync(
+    transcriptPath,
+    `${[
+      ...baseLines,
+      JSON.stringify({ step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-12-08T16:12:00Z', tool_calls: [{ name: 'run_command', args: { CommandLine: JSON.stringify('cat row.tsv >> docs/plans/a.decisions.tsv') } }] }),
+      JSON.stringify({ step_index: 6, source: 'MODEL', type: 'GENERIC', created_at: '2026-12-08T16:12:01Z', content: 'Appended a row to docs/plans/a.decisions.tsv.' }),
+      reviewCall(7, '2026-12-08T16:30:00Z', 'Round 3'),
+    ].join('\n')}\n`
+  );
+  const loggedBlocked = JSON.parse(await due(['--hook'], env, payload));
+  assert.equal(loggedBlocked.decision, 'continue');
+  assert.match(loggedBlocked.reason, /3 delegate_task review rounds ran since the last owner message or landing, past the 2-round panel cap|3 delegate_task review rounds ran since the last owner message or landing \(latest at 2026-12-08T16:30\), past the 2-round panel cap/u);
 });
