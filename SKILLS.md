@@ -1,8 +1,8 @@
 # ustack skills
 
-16 skills: 16 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
+17 skills: 17 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
 
-## Review (4)
+## Review (5)
 
 | Skill | Purpose |
 | --- | --- |
@@ -10,6 +10,7 @@
 | [skill-audit](skills/skill-audit/SKILL.md) | Audit custom skills, playbooks, AGENTS.md rules, coding/vision docs, sync-pstack assets, and pstack overrides for drift, overlap, dead routes, size bloat, and routing bloated coding prose to pstack:no-prose. |
 | [check-audit](skills/check-audit/SKILL.md) | Audit tests, landing speed, Local CI reliability, check tiers, verification hooks, and tooling scripts to cut bloat, flakes, and dead gates while keeping E2E, public boundary, and invariant coverage intact. |
 | [retro](skills/retro/SKILL.md) | Run an out-of-the-loop third-eye factory, codebase, or shipped-product audit (dynamic fact/dogfooding miners, Neon xhigh + cross-model judges, retro self-audit, interactive dashboard, and post-fix convergence loop) to catch bloat, missing gates, live UX/install breaks, and bold 50%+ cuts auto-/ceo misses. Use manually for /retro, /retro product, /factory-audit, "how is the queue / progress going? hhf", or "are we over-engineering?". |
+| [zero-bridge](skills/zero-bridge/SKILL.md) | Audit and cut dirty bridges, dual engines, compat shims, and coupled test lock-in via a zero-legacy redesign. Use for /zero-bridge, bridge audits, package merges, breaking redesigns, or defensive optimization. |
 
 ## Communication (2)
 
@@ -71,6 +72,7 @@ These skills remain installed when a tool is absent; an unavailable live action 
 - **start:** A T3 Code session with the t3-code MCP tools (`t3_thread_launch` and `create_threads`, directly or via `acp-mcp-call`).
 - **sync-pstack:** Node.js 22+ and Git; the Claude Code and Codex CLIs for plugin pins and smoke tests.
 - **video-transcripts:** ffmpeg, ffprobe, curl, and jq.
+- **zero-bridge:** Git and ripgrep.
 
 ## Deliberate boundaries
 

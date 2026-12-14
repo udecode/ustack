@@ -9,7 +9,7 @@ const forbiddenIndex = process.argv.indexOf('--forbid');
 const forbidden = forbiddenIndex < 0 ? null : new RegExp(process.argv[forbiddenIndex + 1], 'i');
 const upstream = JSON.parse(readFileSync(join(root, 'upstream-skills.json'), 'utf8'));
 const groups = {
-  'Review': ['bill-guard', 'skill-audit', 'check-audit', 'retro'],
+  'Review': ['bill-guard', 'skill-audit', 'check-audit', 'retro', 'zero-bridge'],
   'Communication': ['clip', 'video-transcripts'],
   'Workflow': ['pandora', 'passwords', 'redo', 'start'],
   'Maintenance': ['cleanup', 'migrate-t3', 'sync-pstack'],
@@ -32,6 +32,7 @@ const requirements = {
   start: ['A T3 Code session with the t3-code MCP tools (`t3_thread_launch` and `create_threads`, directly or via `acp-mcp-call`)'],
   'sync-pstack': ['Node.js 22+ and Git; the Claude Code and Codex CLIs for plugin pins and smoke tests'],
   'video-transcripts': ['ffmpeg, ffprobe, curl, and jq'],
+  'zero-bridge': ['Git and ripgrep'],
 };
 
 function walk(dir) {
