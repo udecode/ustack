@@ -11,7 +11,7 @@ const upstream = JSON.parse(readFileSync(join(root, 'upstream-skills.json'), 'ut
 const groups = {
   'Review': ['bill-guard', 'skill-audit', 'check-audit', 'retro', 'zero-bridge'],
   'Communication': ['clip', 'video-transcripts'],
-  'Workflow': ['pandora', 'passwords', 'redo', 'start'],
+  'Workflow': ['loop', 'pandora', 'passwords', 'redo', 'start'],
   'Maintenance': ['cleanup', 'migrate-t3', 'sync-pstack'],
   'Monitoring': ['mac-watchdog', 'pstack-doctor', 'pstack-pulse'],
 };
@@ -20,6 +20,7 @@ const requirements = {
   'bill-guard': ['Node.js 22+'],
   'check-audit': ['Node.js 22+'],
   retro: ['Node.js 22+ and Git; optional sibling skill-audit/check-audit scanners, T3 CLI, and launchctl'],
+  loop: ['Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/loop.ts)'],
   pandora: ['Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/pandora.ts)'],
   passwords: ['macOS login Keychain, 1Password CLI and an account with service-account access; authorized browser or native-app controls that can consume credentials without exposing them'],
   clip: ['Bun, ffmpeg and ffprobe; Chromium for playwright-core, which the skill installs on first use'],

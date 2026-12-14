@@ -37,22 +37,7 @@ A session can loop while every local check passes. Each new plan is a pivot the 
 
 ## Stop hook
 
-A project wires `node <skill>/scripts/doctor.mjs due --hook` as a Stop hook in Claude Code, Antigravity, and Codex, so the doctor checks each stop. It reads the session's transcript or rollout for `.decisions.tsv` append output (`Appended <N> rows to <log>.tsv.`), matching the stamped rows written during each call. Rows other sessions wrote, to that log or to any other, do not count. A Codex command that outlives its call counts until a later call prints its output.
-
-The check finds the plans folders from the folder the transcript starts in. That folder comes before Claude Code's project dir, which names the main checkout even for a session in a worktree, and before the stop's cwd, which follows the session's `cd`. The check reads every log in the plans folders of that checkout and of the main checkout, with the run folders under `artifacts/`. It merges each log's two copies and keeps the order of the copy with more rows. It blocks the stop when a row the session wrote shows one of these:
-
-- A review round found no fewer critical findings than the previous round of the same kind and scope, and the previous round found at least one.
-  - The kind is plan or diff. A round row that says `plan round` or `diff round`, and not both, has that kind. Otherwise a round with a `reviewed step:` or a `.patch` in its evidence is a diff round, and so is a round after the log's first `built:` row. Any other round is a plan round.
-  - A plan round's scope is the number of builds before it, so the plan rounds of a later phase start over. A diff round's scope is the step its `reviewed step:` evidence names. Without one, it is the first step its decision or why cell names, then the step the last `built:` row names, then the number of builds.
-  - When a round logged critical rows, their number is its count. Otherwise its count is the one critical count its result states. A result that states several counts, such as one per seat or a recount of the round before, gives the round no count, and the check compares it with no round.
-- An owner `second plan:` row quotes words the owner had not said before the row.
-  - The row's first quote is read as the owner's answer, so the owner must have said it. Each later quote must have been said, or shown on a question card, such as the question the answer replies to.
-  - The owner says words by typing them, by typing a message while a turn runs, by typing a reason to refuse a tool call, and by picking or noting an answer on a question card, in Claude Code, Antigravity, or Codex. Tag blocks such as reminders and pasted text do not count, and neither does the AGENTS.md and environment text that Codex sends as a user message. Claude Code's placeholder for a card the owner did not answer does not count.
-  - The match ignores case, curly quotes and the punctuation at a quote's ends. Beside a Chinese, Japanese or Korean character, it needs no word edge.
-
-The block names each finding and the plans on its topic. For a stalled round, it tells the session to judge itself as step 3 does and log the verdict. A serial, stuck or endless verdict leads to a premise test with a probe or search. A premise that fails is a finding the design cannot meet, so the Autopilot rule's pivot follows, and the Second plan stop follows when the topic already holds a new plan. For an unanswered second-plan row, it tells the session that the Second plan stop still waits for the owner.
-
-Each finding blocks once per clone, through a marker under `due/` that the hook writes only once it has built the block. The hook stays silent for a stop that follows a block and when `PSTACK_READ_ONLY` is set. It still checks a session that waits on background work, because a long run stops many times between its rounds. It runs only at a stop, so a session that builds on after a stalled round without stopping meets it at its next stop. When the check fails, it exits 1 so the session still stops. `due --transcript <path> [--cwd <checkout>]` prints the same findings and writes nothing.
+When wired as a Stop hook (`node <skill>/scripts/doctor.mjs due --hook`) or diagnosing a blocked stop, read [`references/stop-hook.md`](references/stop-hook.md) for the exact `.decisions.tsv` checks, quote-matching rules, and `due/` marker behavior.
 
 ## Mechanisms
 
