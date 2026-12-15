@@ -98,16 +98,17 @@ function resolveActiveAntigravityInstanceId(fallback = 'antigravity'): string {
     for (const [id, entry] of Object.entries((cooldown?.instances ?? {}) as Record<string, { resetAtMs?: number }>)) {
       if (typeof entry?.resetAtMs === 'number' && entry.resetAtMs > now) cooling.add(id);
     }
-    const instances = ((settings?.providers?.antigravity?.instances ?? []) as Array<{ id?: string; enabled?: boolean }>)
-      .filter((i) => i?.id && i.enabled !== false)
-      .map((i) => i.id!);
+    const rawInstances = (settings?.providerInstances ?? {}) as Record<string, { driver?: string; enabled?: boolean }>;
+    const instances = Object.entries(rawInstances)
+      .filter(([, cfg]) => cfg?.driver === 'antigravity' && cfg.enabled !== false)
+      .map(([id]) => id);
     const active = typeof cooldown?.activeInstanceId === 'string' ? cooldown.activeInstanceId : null;
     if (active && instances.includes(active) && !cooling.has(active)) return active;
+    const def = typeof settings?.defaultModelSelection?.instanceId === 'string' ? settings.defaultModelSelection.instanceId : null;
+    if (def && instances.includes(def) && !cooling.has(def)) return def;
     const ready = instances.find((id) => !cooling.has(id));
     if (ready) return ready;
-    const def = settings?.defaultModelSelection?.instanceId;
-    if (typeof def === 'string' && instances.includes(def)) return def;
-    return instances[0] ?? fallback;
+    return def ?? instances[0] ?? fallback;
   } catch {
     return fallback;
   }
