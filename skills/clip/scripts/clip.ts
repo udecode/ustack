@@ -92,7 +92,7 @@ const SPOTLIGHT = {
   padPx: 6,
   minAreaPx: 12,
   maxBoxes: 10,
-  maxCoverage: 0.18,
+  maxCoverage: 0.35,
   radiusPx: 6,
   alpha: 0.25,
   darkLumaMax: 80,
@@ -130,7 +130,7 @@ export const RULES: { rule: string; check: string }[] = [
     check: 'openClip, reviewTake, pageClip, renderClip, renderCompare',
   },
   {
-    rule: `A change to how something looks at rest, such as copy or a style, shows as one image, the still before the change beside the still after it when both fit the page's width or each is taller than wide, and above it otherwise, both cropped to the area where they differ, each in a clip's card, under a ${CLIP.pairHead.stillHeight} px black head whose title is white at ${CLIP.pairHead.stillTitlePx} px. When sparse diff clusters cover at most ${Math.round(SPOTLIGHT.maxCoverage * 100)}% of the card (${SPOTLIGHT.maxBoxes} clusters or fewer), both cards shade unchanged pixels at ${Math.round(SPOTLIGHT.alpha * 100)}% around padded cutouts (adding a faint light cutout edge on dark pages), unless overridden with \`--no-spotlight\` or \`--spotlight [x,y,w,h]\`. It refuses two stills of different sizes or two that show the same thing.`,
+    rule: `A change to how something looks at rest, such as copy or a style, shows as one image, the still before the change beside the still after it when both fit the page's width or each is taller than wide, and above it otherwise, both cropped to the area where they differ, each in a clip's card, under a ${CLIP.pairHead.stillHeight} px black head whose title is white at ${CLIP.pairHead.stillTitlePx} px. When diff clusters cover at most ${Math.round(SPOTLIGHT.maxCoverage * 100)}% of the card (${SPOTLIGHT.maxBoxes} clusters or fewer), both cards shade unchanged pixels at ${Math.round(SPOTLIGHT.alpha * 100)}% around padded cutouts (adding a faint light cutout edge on dark pages); pass \`--spotlight [x,y,w,h]\` to force or point at a control on layout shifts. It refuses two stills of different sizes or two that show the same thing.`,
     check: 'renderPair, changedBox, spotlightBoxes',
   },
 ]
@@ -1688,13 +1688,9 @@ if (import.meta.main) {
     }
     const rawNames = flag('names')?.split(',').map(n => n.trim()).filter(Boolean)
     const names = rawNames?.length === 2 ? (rawNames as [string, string]) : undefined
-    const noSpotlight = args.includes('--no-spotlight')
+    // No --no-spotlight CLI flag: agents reflexively passed it for "clean" shots and stripped spotlights from subtle contrast/alignment pairs (2026-12-15).
     const spotlightIdxs = args.flatMap((a, i) => (a === '--spotlight' ? [i] : []))
-    if (noSpotlight && spotlightIdxs.length) {
-      printReview({ fails: ['pass either --spotlight or --no-spotlight, not both'], fixes: [], suggests: [] })
-      process.exit(2)
-    }
-    let spotlight: boolean | Crop | Crop[] | undefined = noSpotlight ? false : undefined
+    let spotlight: boolean | Crop | Crop[] | undefined
     if (spotlightIdxs.length) {
       const explicit: Crop[] = []
       for (const idx of spotlightIdxs) {
@@ -1713,7 +1709,7 @@ if (import.meta.main) {
     printReview({ ...review, stills: review.fails.length ? [] : [args[2]] })
     process.exit(review.fails.length ? 1 : 0)
   } else {
-    console.error('usage: bun scripts/clip.ts review <take dir> | render <take dir> <out.mp4> [--before <take dir>] [--tag <tag> --title <title>] [--route <path> [--build <commit>] [--names <reference>,<beta>]] | pair <before.png> <after.png> <out.png> [--scale <n>] [--full | --crop x,y,w,h] [--spotlight [x,y,w,h] | --no-spotlight] [--names <ref>,<ours>] [--tag <tag> --title <title>]')
+    console.error('usage: bun scripts/clip.ts review <take dir> | render <take dir> <out.mp4> [--before <take dir>] [--tag <tag> --title <title>] [--route <path> [--build <commit>] [--names <reference>,<beta>]] | pair <before.png> <after.png> <out.png> [--scale <n>] [--full | --crop x,y,w,h] [--spotlight [x,y,w,h]] [--names <ref>,<ours>] [--tag <tag> --title <title>]')
     process.exit(2)
   }
 }

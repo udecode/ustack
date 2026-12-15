@@ -281,7 +281,7 @@ describe('a before-and-after pair', () => {
       expect((await renderPair([before, after], offOut, { full: true, spotlight: false })).fails).toEqual([])
       expect(sampleLuma(offOut, 38, 64)).toBeGreaterThan(245)
 
-      // Large diff (> 18% of card): auto-spotlight stays off, explicit box turns it on.
+      // Large diff (> 35% of card): auto-spotlight stays off, explicit box turns it on.
       const bigBefore = mk('big-before', 'color=c=white:s=400x300,drawbox=x=60:y=60:w=280:h=180:color=gray:t=fill')
       const bigAfter = mk('big-after', 'color=c=white:s=400x300,drawbox=x=60:y=60:w=280:h=180:color=black:t=fill')
       const bigAutoOut = join(dir, 'big-auto.png')
@@ -308,7 +308,7 @@ describe('a before-and-after pair', () => {
     }
   }, 90_000)
 
-  test('pair CLI wires --spotlight and --no-spotlight flags and rejects invalid combinations', () => {
+  test('pair CLI wires --spotlight and rejects invalid spotlight coordinates', () => {
     const dir = mkdtempSync(join(tmpdir(), 'clip-spotlight-cli-'))
     const mk = (name: string, vf: string) => {
       const file = join(dir, `${name}.png`)
@@ -323,7 +323,6 @@ describe('a before-and-after pair', () => {
       const cliSpot = join(dir, 'cli-spot.png')
       expect(Bun.spawnSync(['bun', `${import.meta.dir}/clip.ts`, 'pair', before, after, cliSpot, '--full', '--spotlight', '180,120,60,40']).exitCode).toBe(0)
       expect(sampleLuma(cliSpot, 38, 64)).toBeLessThan(210)
-      expect(Bun.spawnSync(['bun', `${import.meta.dir}/clip.ts`, 'pair', before, after, join(dir, 'bad.png'), '--spotlight', '--no-spotlight']).exitCode).toBe(2)
       expect(Bun.spawnSync(['bun', `${import.meta.dir}/clip.ts`, 'pair', before, after, join(dir, 'bad2.png'), '--spotlight', '1,2,0,4']).exitCode).toBe(2)
     } finally {
       rmSync(dir, { recursive: true, force: true })
