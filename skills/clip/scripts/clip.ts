@@ -84,6 +84,19 @@ export const CLIP = {
 // How many frames a bug clip's after take takes to shrink into its copy.
 // Each copy sits in a card under a full-width band in its side's color, with a border of that color, because a small tab over a gray outline was easy to miss (the owner, 2026-11-25). Sizes in CSS px.
 const CARD = { marginPx: 16, gapPx: 16, bandPx: 28, borderPx: 2, radiusPx: 4, labelPx: 13 }
+// Subtle static diffs get lost in full-screen pairs, so renderPair shades unchanged pixels outside sparse diff clusters like CleanShot Spotlight (the owner, 2026-12-15: "better this or shading what is not diff ? like cleanshot spotlight").
+const SPOTLIGHT = {
+  threshold: 24,
+  growPx: 4,
+  mergeGapPx: 22,
+  padPx: 6,
+  minAreaPx: 12,
+  maxBoxes: 10,
+  maxCoverage: 0.18,
+  radiusPx: 6,
+  alpha: 0.25,
+  darkLumaMax: 80,
+} as const
 
 /** Each rule the checks below enforce, as the clips skill lists it. */
 export const RULES: { rule: string; check: string }[] = [
@@ -117,8 +130,8 @@ export const RULES: { rule: string; check: string }[] = [
     check: 'openClip, reviewTake, pageClip, renderClip, renderCompare',
   },
   {
-    rule: `A change to how something looks at rest, such as copy or a style, shows as one image, the still before the change beside the still after it when both fit the page's width or each is taller than wide, and above it otherwise, both cropped to the area where they differ, each in a clip's card, under a ${CLIP.pairHead.stillHeight} px black head whose title is white at ${CLIP.pairHead.stillTitlePx} px. It refuses two stills of different sizes or two that show the same thing.`,
-    check: 'renderPair, changedBox',
+    rule: `A change to how something looks at rest, such as copy or a style, shows as one image, the still before the change beside the still after it when both fit the page's width or each is taller than wide, and above it otherwise, both cropped to the area where they differ, each in a clip's card, under a ${CLIP.pairHead.stillHeight} px black head whose title is white at ${CLIP.pairHead.stillTitlePx} px. When sparse diff clusters cover at most ${Math.round(SPOTLIGHT.maxCoverage * 100)}% of the card (${SPOTLIGHT.maxBoxes} clusters or fewer), both cards shade unchanged pixels at ${Math.round(SPOTLIGHT.alpha * 100)}% around padded cutouts (adding a faint light cutout edge on dark pages), unless overridden with \`--no-spotlight\` or \`--spotlight [x,y,w,h]\`. It refuses two stills of different sizes or two that show the same thing.`,
+    check: 'renderPair, changedBox, spotlightBoxes',
   },
 ]
 
@@ -1046,6 +1059,94 @@ function cropAround(box: Box | undefined, unit: [x: number, y: number], width: n
 }
 
 
+/** Merged, padded diff clusters in CSS px for CleanShot-style pair spotlighting, plus their share of the `w`×`h` panel. */
+export function spotlightBoxes(a: Uint8Array, b: Uint8Array, w: number, h: number): { boxes: Box[]; coverage: number } {
+  if (w <= 0 || h <= 0) return { boxes: [], coverage: 0 }
+  const { threshold, growPx, mergeGapPx, padPx, minAreaPx } = SPOTLIGHT
+  const on = new Uint8Array(w * h)
+  for (let i = 0; i < w * h; i++) {
+    const d = Math.max(Math.abs(a[3 * i] - b[3 * i]), Math.abs(a[3 * i + 1] - b[3 * i + 1]), Math.abs(a[3 * i + 2] - b[3 * i + 2]))
+    if (d > threshold) on[i] = 1
+  }
+  const dilate = (src: Uint8Array, dx: number, dy: number) => {
+    const dst = new Uint8Array(w * h)
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        for (let d = -growPx; d <= growPx; d++) {
+          const [u, v] = [x + d * dx, y + d * dy]
+          if (u >= 0 && u < w && v >= 0 && v < h && src[v * w + u]) {
+            dst[y * w + x] = 1
+            break
+          }
+        }
+      }
+    }
+    return dst
+  }
+  const mask = dilate(dilate(on, 1, 0), 0, 1)
+  const boxes: Box[] = []
+  for (let start = 0; start < mask.length; start++) {
+    if (mask[start] !== 1) continue
+    const stack = [start]
+    mask[start] = 2
+    let [x0, y0, x1, y1] = [w, h, 0, 0]
+    while (stack.length) {
+      const i = stack.pop()!
+      const [x, y] = [i % w, Math.floor(i / w)]
+      if (x < x0) x0 = x
+      if (y < y0) y0 = y
+      if (x > x1) x1 = x
+      if (y > y1) y1 = y
+      for (const [u, v] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+        if (u >= 0 && u < w && v >= 0 && v < h && mask[v * w + u] === 1) {
+          mask[v * w + u] = 2
+          stack.push(v * w + u)
+        }
+      }
+    }
+    let rawPx = 0
+    let [tx0, ty0, tx1, ty1] = [x1, y1, x0, y0]
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        if (!on[y * w + x]) continue
+        rawPx++
+        if (x < tx0) tx0 = x
+        if (y < ty0) ty0 = y
+        if (x > tx1) tx1 = x
+        if (y > ty1) ty1 = y
+      }
+    }
+    if (rawPx >= minAreaPx) boxes.push({ x: tx0, y: ty0, w: tx1 - tx0 + 1, h: ty1 - ty0 + 1 })
+  }
+  let merged = true
+  while (merged) {
+    merged = false
+    for (let i = 0; i < boxes.length && !merged; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const [p, q] = [boxes[i], boxes[j]]
+        if (p.x - mergeGapPx <= q.x + q.w && q.x - mergeGapPx <= p.x + p.w && p.y - mergeGapPx <= q.y + q.h && q.y - mergeGapPx <= p.y + p.h) {
+          const [nx0, ny0] = [Math.min(p.x, q.x), Math.min(p.y, q.y)]
+          boxes[i] = { x: nx0, y: ny0, w: Math.max(p.x + p.w, q.x + q.w) - nx0, h: Math.max(p.y + p.h, q.y + q.h) - ny0 }
+          boxes.splice(j, 1)
+          merged = true
+          break
+        }
+      }
+    }
+  }
+  const margin = Math.min(2, Math.floor(Math.min(w, h) / 4))
+  const padded = boxes.map(b => {
+    const x0 = Math.max(margin, b.x - padPx)
+    const y0 = Math.max(margin, b.y - padPx)
+    const x1 = Math.min(w - margin, b.x + b.w + padPx)
+    const y1 = Math.min(h - margin, b.y + b.h + padPx)
+    return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) }
+  })
+  // mergeGapPx >= 2 * padPx keeps padded boxes disjoint, so their summed area equals their union area.
+  const area = padded.reduce((n, b) => n + b.w * b.h, 0)
+  return { boxes: padded, coverage: Math.min(1, area / (w * h)) }
+}
+
 // The drawn cursor is 22 by 26 px, so at half size and grown by changedBox's 4 px on each side its blob fits this box.
 const CURSOR_AREA = (22 / 2 + 8) * (26 / 2 + 8)
 const SAMPLE_FPS = 10
@@ -1242,11 +1343,11 @@ const pageSize = async (clip: string, scale: number) =>
 const frameCount = async (clip: string) =>
   Number((await run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', clip])).trim())
 
-/** Puts the still before a change beside or above the still after it, both cropped to the area where they differ (or the full image with `full`, or an explicit CSS-px `crop`), each in its card, under an optional head, as one PNG. `scale` is how many image pixels each CSS px takes, so the cards and the head keep their size beside the page. Returns its review. */
+/** Puts the still before a change beside or above the still after it, both cropped to the area where they differ (or the full image with `full`, or an explicit CSS-px `crop`), each in its card, under an optional head, as one PNG. Sparse diffs automatically shade unchanged pixels outside padded cutouts (`spotlight`: `false` disables, `true` forces auto clusters, or explicit CSS-px `Crop` box(es)). `scale` is how many image pixels each CSS px takes, so the cards and the head keep their size beside the page. Returns its review. */
 export async function renderPair(
   images: [before: string, after: string],
   out: string,
-  { bar, scale = 1, full = false, crop, names }: { bar?: Bar; scale?: number; full?: boolean; crop?: Crop; names?: [string, string] } = {},
+  { bar, scale = 1, full = false, crop, names, spotlight }: { bar?: Bar; scale?: number; full?: boolean; crop?: Crop; names?: [string, string]; spotlight?: boolean | Crop | Crop[] } = {},
 ): Promise<Review> {
   const review: Review = { fails: [], fixes: [], suggests: [] }
   const sizes = await Promise.all(images.map(f => pageSize(f, scale)))
@@ -1258,14 +1359,57 @@ export async function renderPair(
   if (!box) return { ...review, fails: ['the two stills show the same thing; take the before still on the code before the change'] }
   const c = crop ? fitCrop(crop, { width, height }) : full ? { x: 0, y: 0, w: width, h: height } : cropAround(box, [width / qw, height / qh], width, height)
   if (c.w <= 0 || c.h <= 0) return { ...review, fails: [`crop ${JSON.stringify(crop)} leaves an empty area inside ${width}x${height}`] }
+  let spots: Box[] = []
+  let darkPage = false
+  if (spotlight !== false) {
+    const [imgW, imgH] = [Math.round(width * scale), Math.round(height * scale)]
+    const [cw, ch] = [Math.max(1, Math.round(c.w)), Math.max(1, Math.round(c.h))]
+    const cropW = Math.min(imgW, Math.max(1, Math.round(c.w * scale)))
+    const cropH = Math.min(imgH, Math.max(1, Math.round(c.h * scale)))
+    const cropX = Math.max(0, Math.min(imgW - cropW, Math.round(c.x * scale)))
+    const cropY = Math.max(0, Math.min(imgH - cropH, Math.round(c.y * scale)))
+    const panelRgb = images.map(
+      f => Bun.spawnSync(['ffmpeg', '-v', 'error', '-i', f, '-vf', `crop=${cropW}:${cropH}:${cropX}:${cropY},scale=${cw}:${ch}`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-']).stdout,
+    )
+    if (typeof spotlight === 'object') {
+      const requested = Array.isArray(spotlight) ? spotlight : [spotlight]
+      for (const s of requested) {
+        const x0 = Math.max(0, s.x - c.x)
+        const y0 = Math.max(0, s.y - c.y)
+        const x1 = Math.min(c.w, s.x + s.w - c.x)
+        const y1 = Math.min(c.h, s.y + s.h - c.y)
+        if (x1 > x0 && y1 > y0) spots.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+      }
+      if (!spots.length) return { ...review, fails: [`spotlight ${JSON.stringify(spotlight)} falls outside the ${c.w}x${c.h} cropped area`] }
+    } else {
+      const found = spotlightBoxes(panelRgb[0], panelRgb[1], cw, ch)
+      const auto = found.boxes.length > 0 && found.boxes.length <= SPOTLIGHT.maxBoxes && found.coverage <= SPOTLIGHT.maxCoverage
+      if (spotlight === true ? found.boxes.length > 0 : auto) {
+        const [sx, sy] = [c.w / cw, c.h / ch]
+        spots = found.boxes.map(b => ({ x: b.x * sx, y: b.y * sy, w: b.w * sx, h: b.h * sy }))
+      }
+    }
+    if (spots.length) {
+      const bg = pageColor(panelRgb[1], cw, ch)
+      const luma = 0.299 * ((bg >> 16) & 255) + 0.587 * ((bg >> 8) & 255) + 0.114 * (bg & 255)
+      darkPage = luma < SPOTLIGHT.darkLumaMax
+    }
+  }
   const src = images.map(f => `data:image/png;base64,${readFileSync(f).toString('base64')}`)
   // The stills sit in the same cards as a clip's copies, side by side when both fit the page's width or each is taller than wide, because two phone screens stacked made a strip four times as tall as wide (the owner, 2026-11-26).
   const { marginPx: m, gapPx: g, bandPx: b, borderPx: e, radiusPx: r, labelPx } = CARD
   const colors = names ? PARITY_COLOR : SIDE_COLOR
   const labels: readonly [string, string] = names ?? SIDES
   const across = 2 * c.w <= width || c.h > c.w
+  const overlay = (i: number) => {
+    if (!spots.length) return ''
+    const sr = SPOTLIGHT.radiusPx
+    const cutouts = spots.map(s => `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${sr}" fill="black"/>`).join('')
+    const edges = darkPage ? spots.map(s => `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${sr}" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1"/>`).join('') : ''
+    return `<svg style="position:absolute;inset:0;width:${c.w}px;height:${c.h}px;pointer-events:none" viewBox="0 0 ${c.w} ${c.h}"><defs><mask id="spot-${i}"><rect x="0" y="0" width="${c.w}" height="${c.h}" fill="white"/>${cutouts}</mask></defs><rect x="0" y="0" width="${c.w}" height="${c.h}" fill="rgba(0,0,0,${SPOTLIGHT.alpha})" mask="url(#spot-${i})"/>${edges}</svg>`
+  }
   const card = (side: Side, i: number) =>
-    `<div style="box-sizing:border-box;border:${e}px solid ${colors[side]};border-top:0;border-radius:${r}px;overflow:hidden;${i ? (across ? `margin-left:${g}px` : `margin-top:${g}px`) : ''}"><div style="height:${b}px;display:flex;align-items:center;padding:0 10px;font:700 ${labelPx}px/1 Inter;letter-spacing:0.08em;text-transform:uppercase;background:${colors[side]};color:#fff">${esc(labels[i])}</div><div style="position:relative;overflow:hidden;width:${c.w}px;height:${c.h}px"><img src="${src[i]}" style="position:absolute;left:${-c.x}px;top:${-c.y}px;width:${width}px;height:${height}px;max-width:none"></div></div>`
+    `<div style="box-sizing:border-box;border:${e}px solid ${colors[side]};border-top:0;border-radius:${r}px;overflow:hidden;${i ? (across ? `margin-left:${g}px` : `margin-top:${g}px`) : ''}"><div style="height:${b}px;display:flex;align-items:center;padding:0 10px;font:700 ${labelPx}px/1 Inter;letter-spacing:0.08em;text-transform:uppercase;background:${colors[side]};color:#fff">${esc(labels[i])}</div><div style="position:relative;overflow:hidden;width:${c.w}px;height:${c.h}px"><img src="${src[i]}" style="position:absolute;left:${-c.x}px;top:${-c.y}px;width:${width}px;height:${height}px;max-width:none">${overlay(i)}</div></div>`
   const stageW = (across ? 2 : 1) * (c.w + 2 * e) + (across ? g : 0) + 2 * m
   const browser = await chromium.launch()
   try {
@@ -1544,11 +1688,32 @@ if (import.meta.main) {
     }
     const rawNames = flag('names')?.split(',').map(n => n.trim()).filter(Boolean)
     const names = rawNames?.length === 2 ? (rawNames as [string, string]) : undefined
-    const review = await renderPair([args[0], args[1]], args[2], { bar: tag && title ? { tag, title } : undefined, scale: Number(flag('scale') ?? 1), full, crop, names })
+    const noSpotlight = args.includes('--no-spotlight')
+    const spotlightIdxs = args.flatMap((a, i) => (a === '--spotlight' ? [i] : []))
+    if (noSpotlight && spotlightIdxs.length) {
+      printReview({ fails: ['pass either --spotlight or --no-spotlight, not both'], fixes: [], suggests: [] })
+      process.exit(2)
+    }
+    let spotlight: boolean | Crop | Crop[] | undefined = noSpotlight ? false : undefined
+    if (spotlightIdxs.length) {
+      const explicit: Crop[] = []
+      for (const idx of spotlightIdxs) {
+        const next = args[idx + 1]
+        if (!next || next.startsWith('--')) continue
+        const parts = next.split(',').map(Number)
+        if (parts.length !== 4 || parts.some(n => !Number.isFinite(n)) || parts[2] <= 0 || parts[3] <= 0) {
+          printReview({ fails: [`--spotlight "${next}" must be x,y,w,h in CSS px with positive w and h`], fixes: [], suggests: [] })
+          process.exit(2)
+        }
+        explicit.push({ x: parts[0], y: parts[1], w: parts[2], h: parts[3] })
+      }
+      spotlight = explicit.length ? explicit : true
+    }
+    const review = await renderPair([args[0], args[1]], args[2], { bar: tag && title ? { tag, title } : undefined, scale: Number(flag('scale') ?? 1), full, crop, names, spotlight })
     printReview({ ...review, stills: review.fails.length ? [] : [args[2]] })
     process.exit(review.fails.length ? 1 : 0)
   } else {
-    console.error('usage: bun scripts/clip.ts review <take dir> | render <take dir> <out.mp4> [--before <take dir>] [--tag <tag> --title <title>] [--route <path> [--build <commit>] [--names <reference>,<beta>]] | pair <before.png> <after.png> <out.png> [--scale <n>] [--full | --crop x,y,w,h] [--names <ref>,<ours>] [--tag <tag> --title <title>]')
+    console.error('usage: bun scripts/clip.ts review <take dir> | render <take dir> <out.mp4> [--before <take dir>] [--tag <tag> --title <title>] [--route <path> [--build <commit>] [--names <reference>,<beta>]] | pair <before.png> <after.png> <out.png> [--scale <n>] [--full | --crop x,y,w,h] [--spotlight [x,y,w,h] | --no-spotlight] [--names <ref>,<ours>] [--tag <tag> --title <title>]')
     process.exit(2)
   }
 }

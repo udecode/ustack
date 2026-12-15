@@ -31,6 +31,7 @@ import {
   reproLayout,
   reviewTake,
   shiftBeats,
+  spotlightBoxes,
   squeezePlan,
   stillRuns,
   type Take,
@@ -238,6 +239,95 @@ describe('a before-and-after pair', () => {
     expect(cw).toBeGreaterThan(520)
     expect(cw).toBeLessThan(700)
     expect(ch).toBeLessThan(200)
+  }, 60_000)
+
+  test('auto-spotlights sparse pair diffs with CleanShot shading, skips large diffs, and honors spotlight overrides', async () => {
+    const [sw, sh] = [200, 120]
+    const base = new Uint8Array(sw * sh * 3).fill(255)
+    const next = base.slice()
+    const paint = (buf: Uint8Array, x0: number, y0: number, bw: number, bh: number, v = 0) => {
+      for (let y = y0; y < y0 + bh; y++) buf.fill(v, 3 * (y * sw + x0), 3 * (y * sw + x0 + bw))
+    }
+    // Two nearby small blobs merge into one padded box; a 2x2 speckle is dropped.
+    paint(next, 20, 30, 10, 10)
+    paint(next, 40, 30, 10, 10)
+    paint(next, 180, 100, 2, 2)
+    const sparse = spotlightBoxes(base, next, sw, sh)
+    expect(sparse.boxes).toHaveLength(1)
+    expect(sparse.boxes[0]).toEqual({ x: 14, y: 24, w: 42, h: 22 })
+    expect(sparse.coverage).toBeLessThan(0.1)
+
+    const dir = mkdtempSync(join(tmpdir(), 'clip-spotlight-'))
+    const mk = (name: string, vf: string) => {
+      const file = join(dir, `${name}.png`)
+      Bun.spawnSync(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', vf, '-frames:v', '1', file])
+      return file
+    }
+    const sampleLuma = (png: string, x: number, y: number) =>
+      Bun.spawnSync(['ffmpeg', '-v', 'error', '-i', png, '-vf', `crop=2:2:${x}:${y},scale=1:1:flags=area`, '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-']).stdout[0]
+
+    try {
+      // Sparse diff on white 400x300 (full): card 0 interior starts at x=18, y=44.
+      const before = mk('before', 'color=c=white:s=400x300,drawbox=x=180:y=140:w=40:h=20:color=gray:t=fill')
+      const after = mk('after', 'color=c=white:s=400x300,drawbox=x=180:y=140:w=40:h=20:color=black:t=fill')
+      const autoOut = join(dir, 'auto.png')
+      expect((await renderPair([before, after], autoOut, { full: true })).fails).toEqual([])
+      // Outside the cutout (page x=20,y=20 -> card x=38,y=64) is shaded (~75% of 255); inside cutout margin (page x=177,y=145 -> card x=195,y=189) stays white.
+      expect(sampleLuma(autoOut, 38, 64)).toBeLessThan(210)
+      expect(sampleLuma(autoOut, 38, 64)).toBeGreaterThan(170)
+      expect(sampleLuma(autoOut, 195, 189)).toBeGreaterThan(245)
+
+      const offOut = join(dir, 'off.png')
+      expect((await renderPair([before, after], offOut, { full: true, spotlight: false })).fails).toEqual([])
+      expect(sampleLuma(offOut, 38, 64)).toBeGreaterThan(245)
+
+      // Large diff (> 18% of card): auto-spotlight stays off, explicit box turns it on.
+      const bigBefore = mk('big-before', 'color=c=white:s=400x300,drawbox=x=60:y=60:w=280:h=180:color=gray:t=fill')
+      const bigAfter = mk('big-after', 'color=c=white:s=400x300,drawbox=x=60:y=60:w=280:h=180:color=black:t=fill')
+      const bigAutoOut = join(dir, 'big-auto.png')
+      expect((await renderPair([bigBefore, bigAfter], bigAutoOut, { full: true })).fails).toEqual([])
+      expect(sampleLuma(bigAutoOut, 38, 64)).toBeGreaterThan(245)
+
+      const explicitOut = join(dir, 'explicit.png')
+      expect((await renderPair([bigBefore, bigAfter], explicitOut, { full: true, spotlight: { x: 180, y: 120, w: 60, h: 40 } })).fails).toEqual([])
+      expect(sampleLuma(explicitOut, 38, 64)).toBeLessThan(210)
+
+      expect((await renderPair([before, after], join(dir, 'oob.png'), { crop: { x: 0, y: 0, w: 200, h: 200 }, spotlight: { x: 300, y: 250, w: 40, h: 20 } })).fails[0]).toContain(
+        'falls outside',
+      )
+
+      // Dark mode sparse diff draws a subtle light cutout edge along the padded border.
+      const darkBefore = mk('dark-before', 'color=c=0x0a0a0a:s=400x300,drawbox=x=180:y=140:w=40:h=20:color=0x555555:t=fill')
+      const darkAfter = mk('dark-after', 'color=c=0x0a0a0a:s=400x300,drawbox=x=180:y=140:w=40:h=20:color=white:t=fill')
+      const darkOut = join(dir, 'dark.png')
+      expect((await renderPair([darkBefore, darkAfter], darkOut, { full: true })).fails).toEqual([])
+      // Top edge of padded cutout straddles y=177..178, brighter than surrounding #0a0a0a.
+      expect(sampleLuma(darkOut, 210, 177)).toBeGreaterThan(sampleLuma(darkOut, 38, 64) + 15)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 90_000)
+
+  test('pair CLI wires --spotlight and --no-spotlight flags and rejects invalid combinations', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'clip-spotlight-cli-'))
+    const mk = (name: string, vf: string) => {
+      const file = join(dir, `${name}.png`)
+      Bun.spawnSync(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', vf, '-frames:v', '1', file])
+      return file
+    }
+    const sampleLuma = (png: string, x: number, y: number) =>
+      Bun.spawnSync(['ffmpeg', '-v', 'error', '-i', png, '-vf', `crop=2:2:${x}:${y},scale=1:1:flags=area`, '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-']).stdout[0]
+    try {
+      const before = mk('before', 'color=c=white:s=400x300,drawbox=x=60:y=60:w=280:h=180:color=gray:t=fill')
+      const after = mk('after', 'color=c=white:s=400x300,drawbox=x=60:y=60:w=280:h=180:color=black:t=fill')
+      const cliSpot = join(dir, 'cli-spot.png')
+      expect(Bun.spawnSync(['bun', `${import.meta.dir}/clip.ts`, 'pair', before, after, cliSpot, '--full', '--spotlight', '180,120,60,40']).exitCode).toBe(0)
+      expect(sampleLuma(cliSpot, 38, 64)).toBeLessThan(210)
+      expect(Bun.spawnSync(['bun', `${import.meta.dir}/clip.ts`, 'pair', before, after, join(dir, 'bad.png'), '--spotlight', '--no-spotlight']).exitCode).toBe(2)
+      expect(Bun.spawnSync(['bun', `${import.meta.dir}/clip.ts`, 'pair', before, after, join(dir, 'bad2.png'), '--spotlight', '1,2,0,4']).exitCode).toBe(2)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   }, 60_000)
 
   test('renderCompare takes each beat still at its aligned beat time instead of only the final state', async () => {
