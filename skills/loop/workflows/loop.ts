@@ -153,7 +153,7 @@ async function waitForActiveWorktreeJobs(cwd: string, maxWaitMs = 15 * 60_000): 
 export default workflow(
   'loop',
   { version: 1, payload: PayloadSchema },
-  function* (payload) {
+  Effect.fn(function* (payload: typeof PayloadSchema.Type) {
     const projectRoot = resolve(payload.project);
     const slug = payload.slug?.trim() || slugify(payload.goal);
     const baseRef = payload.baseRef?.trim() || 'origin/main';
@@ -265,5 +265,5 @@ export default workflow(
     }
 
     return { status: 'max_iterations_reached', iterations: maxIterations, challenges: challengePass, worktreePath };
-  }
+  })
 );
