@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   applyDoorGateToVerdict,
@@ -276,13 +283,33 @@ describe('pandora policy and T3 workflow', () => {
   });
 
   it('keeps the T3 workflow definition valid, async, full-access, and effect-global', () => {
-    const wfSource = readFileSync(
-      resolve(HERE, '..', 'workflows', 'pandora.ts'),
-      'utf-8'
-    );
-    assert.doesNotMatch(wfSource, /from ['"]effect/);
-    assert.doesNotMatch(wfSource, /auto-accept-edits|approval-required/);
-    assert.doesNotMatch(wfSource, /\b(execFileSync|spawnSync|execSync)\b/);
+    const workflowsDir = resolve(HERE, '..', 'workflows');
+    const helperDir = resolve(workflowsDir, 'pandora');
+    const wfFiles = [
+      resolve(workflowsDir, 'pandora.ts'),
+      ...readdirSync(helperDir)
+        .filter((name) => name.endsWith('.ts'))
+        .sort()
+        .map((name) => resolve(helperDir, name)),
+    ];
+    assert.ok(wfFiles.length > 1, 'expected modular workflow files under workflows/pandora/');
+
+    const fileSources = wfFiles.map((filePath) => ({
+      filePath,
+      source: readFileSync(filePath, 'utf-8'),
+    }));
+
+    for (const { filePath, source } of fileSources) {
+      assert.doesNotMatch(source, /from ['"]effect/, filePath);
+      assert.doesNotMatch(source, /auto-accept-edits|approval-required/, filePath);
+      assert.doesNotMatch(source, /\b(execFileSync|spawnSync|execSync)\b/, filePath);
+      assert.doesNotMatch(source, /~10-20 files max/, filePath);
+      assert.doesNotMatch(source, /truncateTail\(args\.visionDigest/, filePath);
+      assert.doesNotMatch(source, /\badversarial\b/i, filePath);
+      assert.doesNotMatch(source, /plitejs|platejs|pnpm check/, filePath);
+    }
+
+    const wfSource = fileSources.map((entry) => entry.source).join('\n');
     assert.match(wfSource, /version:\s*1/);
     assert.match(wfSource, /version:\s*2/);
     assert.match(wfSource, /version:\s*3/);
@@ -306,7 +333,6 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /'stall-pivot':\s*'Pandora sustained-plateau pivot'/);
     assert.match(wfSource, /ANTI-REVERT LAW/);
     assert.match(wfSource, /Macro-architecture audit/);
-    assert.doesNotMatch(wfSource, /~10-20 files max/);
     assert.match(wfSource, /'launch-proposal':\s*'Pandora launch proposal'/);
     assert.match(wfSource, /'taste-batch':\s*'Pandora batched taste & scope calls'/);
     assert.match(wfSource, /notify-launch-proposal/);
@@ -325,7 +351,6 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /FALLBACK_CHALLENGER_MODEL/);
     assert.match(wfSource, /challenger_unavailable/);
     assert.match(wfSource, /truncateHead\(args\.visionDigest/);
-    assert.doesNotMatch(wfSource, /truncateTail\(args\.visionDigest/);
     assert.match(wfSource, /attachPhase "\$\{attachPhase\}" requires builderThreadId/);
     assert.match(wfSource, /'status', '--porcelain'/);
     assert.match(wfSource, /'worktree', 'remove', target\.worktreePath/);
@@ -354,8 +379,6 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /builderThreadId/);
     assert.match(wfSource, /scoreCmd/);
     assert.match(wfSource, /reasoningEffort:\s*"xhigh"/);
-    assert.doesNotMatch(wfSource, /\badversarial\b/i);
-    assert.doesNotMatch(wfSource, /plitejs|platejs|pnpm check/);
     assert.match(wfSource, /resolveDefaultBaseRef/);
     assert.match(wfSource, /roundAuditVerdict = 'fixed'/);
     assert.match(wfSource, /round-summary-r/);
@@ -369,6 +392,78 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /'--score-file'/);
     assert.match(wfSource, /const execCommitMsg = diff\.commitMsg/);
     assert.match(wfSource, /no arbitrary file-count cap/);
+  });
+
+  it('dynamically imports workflows/pandora.ts under Node and registers versions 1..10 cleanly', async () => {
+    const globalKeys = ['T3', 'Effect', 'Schema', 'Option', 'Duration', 'Schedule'];
+    const previous = new Map(globalKeys.map((k) => [k, globalThis[k]]));
+    const registered = [];
+
+    const stubSchema = {
+      Array: (item) => ({ kind: 'Array', item }),
+      Boolean: { kind: 'Boolean' },
+      Literals: (values) => ({ kind: 'Literals', values }),
+      NullOr: (item) => ({ kind: 'NullOr', item }),
+      Number: { kind: 'Number' },
+      optional: (item) => ({ kind: 'optional', item }),
+      String: { kind: 'String' },
+      Struct: (fields) => ({ kind: 'Struct', fields }),
+      Union: (items) => ({ kind: 'Union', items }),
+      Void: { kind: 'Void' },
+    };
+    const stubAgent = Object.assign(() => ({}), { try: () => ({}) });
+    const stubT3 = {
+      agent: stubAgent,
+      ask: () => ({}),
+      step: () => ({}),
+      stop: () => ({}),
+      tags: () => ({}),
+      title: () => ({}),
+      within: () => ({}),
+      workflow: (name, opts, body) => {
+        const entry = { body, name, opts, version: opts.version };
+        registered.push(entry);
+        return entry;
+      },
+    };
+    const stubEffect = {
+      fn: (genFn) => genFn,
+      gen: (genFn) => genFn,
+      sync: (fn) => fn,
+      tryPromise: (fn) => fn,
+      void: undefined,
+    };
+    const stubOption = {
+      isNone: (v) => v == null,
+      isSome: (v) => v != null,
+    };
+
+    try {
+      globalThis.T3 = stubT3;
+      globalThis.Effect = stubEffect;
+      globalThis.Schema = stubSchema;
+      globalThis.Option = stubOption;
+      globalThis.Duration = {};
+      globalThis.Schedule = {};
+
+      const wfUrl = `${pathToFileURL(resolve(HERE, '..', 'workflows', 'pandora.ts')).href}?test=${Date.now()}`;
+      const mod = await import(wfUrl);
+
+      assert.deepEqual(
+        registered.map((r) => r.version),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      );
+      for (const entry of registered) {
+        assert.equal(entry.name, 'pandora');
+        assert.equal(typeof entry.body, 'function');
+      }
+      assert.equal(mod.default?.version, 10);
+    } finally {
+      for (const [k, v] of previous.entries()) {
+        if (v === undefined) delete globalThis[k];
+        else globalThis[k] = v;
+      }
+    }
   });
 
   it('auto-picks metric vs converge mode from goal, peers, consumers, and scoreCmd', () => {
@@ -641,39 +736,9 @@ describe('pandora policy and T3 workflow', () => {
 
   it('rejects mid-rebase, dirty, and detached-HEAD false landings, avoids stale baseSha patch blowups, and parses stop-after-round', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pandora-git-guard-'));
-    const origT3 = globalThis.T3;
-    const origSchema = globalThis.Schema;
-    const origEffect = globalThis.Effect;
-    const origOption = globalThis.Option;
     try {
-      const schemaProxy = new Proxy(() => schemaProxy, {
-        get: () => schemaProxy,
-        apply: () => schemaProxy,
-      });
-      globalThis.T3 = {
-        workflow: () => ({}),
-        step: () => ({}),
-        agent: () => ({}),
-        ask: () => ({}),
-        stop: () => ({}),
-        title: () => ({}),
-        tags: () => ({}),
-        within: () => ({}),
-      };
-      globalThis.Schema = schemaProxy;
-      globalThis.Effect = { fn: (f) => f, gen: (f) => f, sync: (f) => f, tryPromise: (f) => f };
-      globalThis.Option = { isNone: () => false, isSome: () => true };
-
-      const wfSource = readFileSync(
-        resolve(HERE, '..', 'workflows', 'pandora.ts'),
-        'utf-8'
-      );
-      const harnessPath = join(dir, 'pandora-harness.ts');
-      writeFileSync(
-        harnessPath,
-        `${wfSource}\nexport { checkLanded, describeLandingBlockers, readStopAfterRound, resolveMilestoneDiffRange, waitForPendingLandAndCheck };\n`
-      );
-      const mod = await import(`file://${harnessPath}`);
+      const runtimeUrl = `${pathToFileURL(resolve(HERE, '..', 'workflows', 'pandora', 'runtime.ts')).href}?test=${Date.now()}`;
+      const mod = await import(runtimeUrl);
 
       const runGitSync = (cwd, args) => {
         const r = spawnSync('git', args, { cwd, encoding: 'utf-8' });
@@ -695,14 +760,12 @@ describe('pandora policy and T3 workflow', () => {
       const baseSha = runGitSync(repoDir, ['rev-parse', 'HEAD']);
       runGitSync(repoDir, ['push', '-u', 'origin', 'main']);
 
-      // Feature branch makes an unlanded change on line1.
       runGitSync(repoDir, ['checkout', '-b', 'pandora/test-run']);
       writeFileSync(join(repoDir, 'file.txt'), 'feature-change\n');
       runGitSync(repoDir, ['add', 'file.txt']);
       runGitSync(repoDir, ['commit', '-m', 'feat: branch cut']);
       const featureSha = runGitSync(repoDir, ['rev-parse', 'HEAD']);
 
-      // Origin main advances with a conflicting commit on line1.
       runGitSync(repoDir, ['checkout', 'main']);
       writeFileSync(join(repoDir, 'file.txt'), 'main-conflict\n');
       runGitSync(repoDir, ['add', 'file.txt']);
@@ -801,10 +864,6 @@ describe('pandora policy and T3 workflow', () => {
       writeFileSync(join(dir, 'stop-after-round'), 'now\n');
       assert.deepEqual(mod.readStopAfterRound(dir), { stop: true, targetRound: null });
     } finally {
-      globalThis.T3 = origT3;
-      globalThis.Schema = origSchema;
-      globalThis.Effect = origEffect;
-      globalThis.Option = origOption;
       rmSync(dir, { force: true, recursive: true });
     }
   });

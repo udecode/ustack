@@ -5,7 +5,18 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const USTACK_CHECKOUT = existsSync(resolve(HERE, '../../../upstream-skills.json')) ? resolve(HERE, '../../..') : null;
+function resolveUstackCheckout() {
+  const candidates = [
+    process.env.USTACK_DIR ? resolve(process.env.USTACK_DIR) : null,
+    resolve(HERE, '../../..'),
+    join(homedir(), 'git/ustack'),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'upstream-skills.json'))) return dir;
+  }
+  return null;
+}
+const USTACK_CHECKOUT = resolveUstackCheckout();
 const USER_SKILL_DIRS = ['.agents/skills', '.claude/skills', '.codex/skills'];
 const DAY = 24 * 60 * 60 * 1000;
 const SHINGLE = 3;
@@ -303,7 +314,18 @@ function collectRecentJsonl(candidates, { maxFiles = MAX_USAGE_FILES, maxFileByt
   return recent.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxFiles).map((item) => item.file);
 }
 
-function* typedMessages(root, opts = {}) {
+function frontmatterSource(dir) {
+  const skillFile = join(dir, 'SKILL.md');
+  if (!existsSync(skillFile)) return null;
+  const text = readFileSync(skillFile, 'utf8');
+  if (!text.startsWith('---')) return null;
+  const end = text.indexOf('\n---', 3);
+  if (end < 0) return null;
+  const fm = text.slice(3, end);
+  return fm.match(/^\s*source:\s*['"]?([^\s'"]+)['"]?/mu)?.[1] ?? null;
+}
+
+function* typedMessages(root, opts = {}, stats = null) {
   const projects = join(homedir(), '.claude/projects');
   const claudeDirs =
     root !== EVERY_PROJECT
@@ -318,6 +340,7 @@ function* typedMessages(root, opts = {}) {
     }
   }
   for (const file of collectRecentJsonl(claudeFiles, opts)) {
+    if (stats) stats.filesScanned += 1;
     for (const line of fileLines(file)) {
       if (!line.includes('"type":"user"') || line.includes('"tool_use_id"')) continue;
       const record = parseLine(line);
@@ -336,6 +359,7 @@ function* typedMessages(root, opts = {}) {
   for (const path of collectRecentJsonl(codexFiles, opts)) {
     const { cwd, subagent, headless } = sessionMeta(path);
     if (subagent || headless || (root !== EVERY_PROJECT && cwd !== root && !cwd?.startsWith(`${root}/`))) continue;
+    if (stats) stats.filesScanned += 1;
     for (const line of fileLines(path)) {
       if (!line.includes('"user_message"') && !line.includes('"UserMessage"')) continue;
       const record = parseLine(line);
@@ -377,10 +401,12 @@ const tally = (messages, counts, now, accept = () => true) => {
   return counts;
 };
 
-const zero = (names) => Object.fromEntries(names.map((name) => [name, { all: 0, week: 0 }]));
+const zero = (names, measured = true) => Object.fromEntries(names.map((name) => [name, measured ? { all: 0, week: 0, measured: true } : { all: null, week: null, measured: false }]));
 
 function typedInvocations(root, names, now = Date.now()) {
-  return tally(typedMessages(root), zero(names), now);
+  const stats = { filesScanned: 0 };
+  const counts = tally(typedMessages(root, {}, stats), zero(names, true), now);
+  return { counts: stats.filesScanned > 0 ? counts : zero(names, false), filesScanned: stats.filesScanned };
 }
 
 function userTypedInvocations(names, now = Date.now()) {
@@ -391,7 +417,9 @@ function userTypedInvocations(names, now = Date.now()) {
     const expanded = path.startsWith('~/') ? join(home, path.slice(2)) : path;
     return isAbsolute(expanded) && roots.some((root) => resolve(expanded).startsWith(root));
   };
-  return tally(typedMessages(EVERY_PROJECT), zero(names), now, (hit) => userScope(hit.path));
+  const stats = { filesScanned: 0 };
+  const counts = tally(typedMessages(EVERY_PROJECT, {}, stats), zero(names, true), now, (hit) => userScope(hit.path));
+  return { counts: stats.filesScanned > 0 ? counts : zero(names, false), filesScanned: stats.filesScanned };
 }
 
 const RULE = /^- \*\*([^*]+?)\.\*\*/u;
@@ -700,13 +728,17 @@ export function audit(root, minScore = 0.5, { includeUsage = true } = {}) {
   const topNames = repoTopSkills(root);
   const lock = readJson(join(root, 'skills-lock.json')).skills ?? {};
   const projectSkillEntries = [
-    ...localNames.map((name) => ({ name, source: lock[name]?.source ?? (ruleNames.includes(name) ? 'rule' : null), dir: join(root, '.agents/skills', name) })),
+    ...localNames.map((name) => {
+      const dir = join(root, '.agents/skills', name);
+      return { name, source: lock[name]?.source ?? frontmatterSource(dir) ?? (ruleNames.includes(name) ? 'rule' : null), dir };
+    }),
     ...topNames.filter((name) => !localNames.includes(name)).map((name) => ({ name, source: 'repo', dir: join(root, 'skills', name) })),
   ].sort((a, b) => a.name.localeCompare(b.name));
 
   const modes = ruleNames.flatMap((name) => hintModes(readFileSync(join(rulesDir, `${name}.mdc`), 'utf8')).map((mode) => `${name} ${mode}`));
   const allProjectNames = [...new Set([...projectSkillEntries.map((s) => s.name), ...ruleNames, ...modes])].sort();
-  const typedCounts = includeUsage ? typedInvocations(root, allProjectNames) : zero(allProjectNames);
+  const projectUsage = includeUsage ? typedInvocations(root, allProjectNames) : { counts: zero(allProjectNames, false), filesScanned: 0 };
+  const typedCounts = projectUsage.counts;
 
   const { agents, files, siblingLinks } = projectRuleFiles(root);
   const projectFiles = files.filter((file) => file !== agents && !file.startsWith('.agents/pstack/')).map((file) => join(root, file));
@@ -777,34 +809,50 @@ export function audit(root, minScore = 0.5, { includeUsage = true } = {}) {
           : []),
       ]
     : [];
-  const routeFiles = [...(agents ? [join(root, agents)] : []), ...projectFiles, ...pstackRuleFiles, ...ustackRuleFiles];
+  const localSkillRouteFiles = [];
+  for (const name of localNames) {
+    const skillDir = join(root, '.agents/skills', name);
+    for (const path of markdownFiles(skillDir)) {
+      const rel = relative(skillDir, path);
+      if (rel === 'assets' || rel.startsWith('assets/')) continue;
+      localSkillRouteFiles.push(path);
+    }
+  }
+  const routeFiles = [...new Set([...(agents ? [join(root, agents)] : []), ...projectFiles, ...pstackRuleFiles, ...ustackRuleFiles, ...localSkillRouteFiles])];
   const routeTexts = routeFiles.map((path) => [relative(root, path), readFileSync(path, 'utf8')]);
   const routes = (name) => {
     const [inRules, elsewhere] = [true, false].map((links) => skillMention(name, { siblingLinks: links }));
-    const own = (path) => path === `.agents/rules/${name}.mdc` || path.startsWith(`.agents/rules/${name}/`) || path.startsWith(`skills/${name}/`);
-    return routeTexts.filter(([path, text]) => !own(path) && (siblingLinks(path) ? inRules : elsewhere).test(text)).map(([path]) => path);
+    const own = (path) =>
+      path === `.agents/rules/${name}.mdc` ||
+      path.startsWith(`.agents/rules/${name}/`) ||
+      path.startsWith(`.agents/skills/${name}/`) ||
+      path.startsWith(`skills/${name}/`);
+    const usesSibling = (path) => siblingLinks(path) || path.startsWith('.agents/skills/') || path.startsWith('skills/');
+    return routeTexts.filter(([path, text]) => !own(path) && (usesSibling(path) ? inRules : elsewhere).test(text)).map(([path]) => path);
   };
-  const ustackCopy = (name) => join(USTACK_CHECKOUT, 'skills', name);
-  const inUstack = (name) => (USTACK_CHECKOUT ? existsSync(join(ustackCopy(name), 'SKILL.md')) : null);
-  const stale = (installed, name) => (USTACK_CHECKOUT ? inUstack(name) && !sameTree(installed, ustackCopy(name)) : null);
+  const ustackCheckout = resolveUstackCheckout();
+  const ustackCopy = (name) => join(ustackCheckout, 'skills', name);
+  const inUstack = (name) => (ustackCheckout ? existsSync(join(ustackCopy(name), 'SKILL.md')) : null);
+  const stale = (installed, name) => (ustackCheckout ? inUstack(name) && !sameTree(installed, ustackCopy(name)) : 'unknown');
 
   const skills = projectSkillEntries.map((skill) => ({
     name: skill.name,
     source: skill.source,
-    typed: typedCounts[skill.name] ?? { all: 0, week: 0 },
+    typed: typedCounts[skill.name] ?? { all: null, week: null, measured: false },
     routes: routes(skill.name),
-    stale: /ustack|dotai/u.test(lock[skill.name]?.source ?? '') && existsSync(skill.dir) ? stale(skill.dir, skill.name) : false,
+    stale: /ustack|dotai/u.test(skill.source ?? '') && existsSync(skill.dir) ? stale(skill.dir, skill.name) : false,
   }));
 
   const userLock = readJson(join(homedir(), '.agents/.skill-lock.json')).skills ?? {};
   const userNames = localSkills(homedir(), USER_SKILL_DIRS);
-  const userTyped = includeUsage ? userTypedInvocations(userNames) : zero(userNames);
+  const userUsage = includeUsage ? userTypedInvocations(userNames) : { counts: zero(userNames, false), filesScanned: 0 };
+  const userTyped = userUsage.counts;
   const userSkills = userNames.map((name) => {
     const dir = USER_SKILL_DIRS.map((dirName) => join(homedir(), dirName, name)).find((path) => existsSync(join(path, 'SKILL.md')));
     const body = readFileSync(join(dir, 'SKILL.md'), 'utf8');
     const source = userLock[name]?.source ?? body.match(/^\s*source:\s*(\S+)/mu)?.[1] ?? null;
     const real = realpathSync(dir);
-    const linkedToUstack = USTACK_CHECKOUT && (real === realpathSync(USTACK_CHECKOUT) || real.startsWith(`${realpathSync(USTACK_CHECKOUT)}/`));
+    const linkedToUstack = ustackCheckout && (real === realpathSync(ustackCheckout) || real.startsWith(`${realpathSync(ustackCheckout)}/`));
     return {
       name,
       source,
@@ -814,6 +862,22 @@ export function audit(root, minScore = 0.5, { includeUsage = true } = {}) {
     };
   });
 
+  const usage = {
+    disabled: !includeUsage,
+    excludedSources: ['antigravity', 't3-sqlite'],
+    project: {
+      filesScanned: projectUsage.filesScanned,
+      measured: includeUsage && projectUsage.filesScanned > 0,
+      reason: !includeUsage ? 'disabled' : projectUsage.filesScanned === 0 ? 'no-transcripts' : 'claude-codex-only',
+    },
+    sources: ['claude', 'codex'],
+    user: {
+      filesScanned: userUsage.filesScanned,
+      measured: includeUsage && userUsage.filesScanned > 0,
+      reason: !includeUsage ? 'disabled' : userUsage.filesScanned === 0 ? 'no-transcripts' : 'claude-codex-only',
+    },
+  };
+
   const sizeBudgets = sizeAudit(root);
   const oversizedScripts = oversizedScriptAudit(root);
   const retiredRefs = retiredInfrastructureAudit(root);
@@ -821,9 +885,10 @@ export function audit(root, minScore = 0.5, { includeUsage = true } = {}) {
   return {
     root,
     minScore,
-    ustack: USTACK_CHECKOUT,
+    ustack: ustackCheckout,
     hasPstackConfig,
     hasSharedSource: sharedSource !== null,
+    usage,
     skills,
     userSkills,
     sizeBudgets,
@@ -837,7 +902,11 @@ export function audit(root, minScore = 0.5, { includeUsage = true } = {}) {
 }
 
 export function report(result) {
-  const yesNo = (value) => (value === null ? '?' : value ? 'yes' : '');
+  const yesNo = (value) => (value === null || value === 'unknown' ? '?' : value ? 'yes' : '');
+  const fmtTyped = (typed, withWeek) => {
+    if (!typed || typed.measured === false || typed.all === null) return result.usage?.disabled ? 'n/a' : withWeek ? '? (unmeasured)' : '?';
+    return withWeek ? `${typed.all} (${typed.week})` : String(typed.all);
+  };
   const sharedFiles = new Set(result.sharedFiles ?? []);
   const missing = result.pstack.tag
     ? `v${result.pstack.tag} is not in the Claude plugin cache`
@@ -845,11 +914,14 @@ export function report(result) {
       ? 'no tag in .agents/pstack.json'
       : 'no .agents/pstack.json (non-pstack repo)';
   const pstack = result.pstack.dir ?? `${missing}, so nothing was compared with pstack`;
-  const out = [`Skill-drift facts for ${result.root}`, `pstack text: ${pstack}`, `ustack checkout: ${result.ustack ?? 'unknown; run from the ustack checkout for source facts'}`];
+  const usageNote = result.usage?.disabled
+    ? 'disabled (--no-usage)'
+    : `${result.usage?.project?.filesScanned ?? 0} project / ${result.usage?.user?.filesScanned ?? 0} user transcripts (claude+codex only; antigravity/t3-sqlite not scanned)`;
+  const out = [`Skill-drift facts for ${result.root}`, `pstack text: ${pstack}`, `ustack checkout: ${result.ustack ?? 'unknown; set USTACK_DIR or clone ~/git/ustack for stale checks'}`, `usage: ${usageNote}`];
   out.push('', '## Project skills', 'name | source | typed all (week) | routes | stale copy');
-  for (const skill of result.skills) out.push(`${skill.name} | ${skill.source ?? '?'} | ${skill.typed.all} (${skill.typed.week}) | ${skill.routes.length} | ${yesNo(skill.stale)}`);
+  for (const skill of result.skills) out.push(`${skill.name} | ${skill.source ?? '?'} | ${fmtTyped(skill.typed, true)} | ${skill.routes.length} | ${yesNo(skill.stale)}`);
   out.push('', '## User-scope skills', 'name | source | typed anywhere | in ustack | stale copy');
-  for (const skill of result.userSkills) out.push(`${skill.name} | ${skill.source ?? '?'} | ${skill.typed.all} | ${yesNo(skill.inUstack) || 'no'} | ${yesNo(skill.stale)}`);
+  for (const skill of result.userSkills) out.push(`${skill.name} | ${skill.source ?? '?'} | ${fmtTyped(skill.typed, false)} | ${yesNo(skill.inUstack) || 'no'} | ${yesNo(skill.stale)}`);
   out.push('', `## Size budgets (over cap: ${result.sizeBudgets.over.length})`);
   if (result.sizeBudgets.over.length === 0) {
     if (result.sizeBudgets.ustack) {

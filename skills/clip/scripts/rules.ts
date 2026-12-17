@@ -4,12 +4,16 @@ import { RULES } from './clip.ts'
 export type Rule = { rule: string; check: string }
 export type Source = { file: string; text: string }
 
-export const CLIP_SOURCE: Source = { file: 'scripts/clip.ts', text: readFileSync(`${import.meta.dir}/clip.ts`, 'utf8') }
+const CLIP_FILES = ['clip.ts', 'clip-config.ts', 'clip-browser.ts', 'clip-review.ts', 'clip-render.ts', 'clip-pair.ts'] as const
+const readSource = (name: string): Source => ({ file: `scripts/${name}`, text: readFileSync(`${import.meta.dir}/${name}`, 'utf8') })
+
+export const CLIP_SOURCE: Source = readSource('clip.ts')
+export const CLIP_SOURCES: Source[] = CLIP_FILES.map(readSource)
 export const SKILL = `${import.meta.dir}/../SKILL.md`
 const END = '<!-- /rules -->'
 
 /** The file that defines each named check, so a renamed or deleted check fails here instead of leaving a skill pointing nowhere. */
-export function locate(check: string, sources: Source[] = [CLIP_SOURCE]): string {
+export function locate(check: string, sources: Source[] = CLIP_SOURCES): string {
   const groups = new Map<string, string[]>()
   for (const name of check.split(/,\s*/)) {
     const src = sources.find(s => new RegExp(`(function|const|class) ${name}\\b`).test(s.text))
@@ -20,7 +24,7 @@ export function locate(check: string, sources: Source[] = [CLIP_SOURCE]): string
 }
 
 /** Rewrites the rule list between a skill's rules markers, naming the command that writes it. */
-export function withRules(text: string, rules: Rule[], { sources = [CLIP_SOURCE], cmd = 'bun scripts/rules.ts' } = {}): string {
+export function withRules(text: string, rules: Rule[], { sources = CLIP_SOURCES, cmd = 'bun scripts/rules.ts' } = {}): string {
   const start = `<!-- rules: written by \`${cmd}\` -->`
   const from = text.indexOf(start)
   const to = text.indexOf(END)

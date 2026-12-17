@@ -167,7 +167,7 @@ test('audit detects user skills, standalone installed copy without sync-pstack, 
   assert.equal(inst.status, 0, inst.stderr);
   const instData = JSON.parse(inst.stdout);
   const self = instData.userSkills.find((e) => e.name === 'skill-audit');
-  assert.deepEqual([self.inUstack, self.stale], [null, null]);
+  assert.deepEqual([self.inUstack, self.stale], [null, 'unknown']);
   assert.equal(instData.ustack, null);
 
   // Symlinked AGENTS.md inside project skips its own block; symlink outside project is ignored.
@@ -202,7 +202,7 @@ test('audit handles non-pstack plain repos and ustack-shaped repos without .agen
   const plainRes = run(process.execPath, [AUDIT, plain]);
   assert.equal(plainRes.status, 0, plainRes.stderr);
   assert.match(plainRes.stdout, /non-pstack repo/);
-  assert.match(plainRes.stdout, /custom-flow \| rule \| 0 \(0\) \| 1 \|/);
+  assert.match(plainRes.stdout, /custom-flow \| rule \| \? \(unmeasured\) \| 1 \|/);
   assert.match(plainRes.stdout, /## Size budgets \(over cap: 0\)/);
   assert.match(plainRes.stdout, /## Block rules with no overrides note or adds marker: not checked/);
   assert.match(plainRes.stdout, /## Project sentences repeated elsewhere in the project \(score >= 0\.5\): 1/);
@@ -327,4 +327,55 @@ test('audit flags oversized workflow scripts (>500 lines, excluding tests) and r
       ['skills/demo/SKILL.md', 'Artifact'],
     ],
   );
+});
+
+test('audit resolves USTACK_DIR/~/git/ustack, honors frontmatter metadata.source, distinguishes unmeasured usage, and scans .agents/skills cross-callers', () => {
+  const { dir, home, run } = sandbox();
+  const fakeUstack = project(dir, 'fake-ustack', {
+    files: {
+      'upstream-skills.json': '{"skills":[]}\n',
+      'skills/pandora/SKILL.md': '---\nname: pandora\ndescription: v10\nmetadata:\n  source: udecode/ustack\n---\n',
+    },
+  });
+  const repo = project(dir, 'proj', {
+    config: CONFIG,
+    agents: '# Proj\n',
+    files: {
+      '.agents/skills/pandora/SKILL.md': '---\nname: pandora\ndescription: v9\nmetadata:\n  source: udecode/ustack\n---\n',
+      '.agents/skills/maintainer/SKILL.md': '---\nname: maintainer\ndescription: x\n---\nRoute ledgers through `issue-harvester`.\n',
+      '.agents/skills/issue-harvester/SKILL.md': '---\nname: issue-harvester\ndescription: x\n---\nSelf reference to issue-harvester.\n',
+    },
+  });
+
+  // Vendored copy without USTACK_DIR and without ~/git/ustack reports stale: "unknown" instead of null.
+  const vendored = join(home, '.agents/skills/skill-audit');
+  cpSync(dirname(HERE), vendored, { recursive: true });
+  const noUstackRes = run(process.execPath, [join(vendored, 'scripts/audit.mjs'), repo, '--json', '--no-usage'], repo);
+  assert.equal(noUstackRes.status, 0, noUstackRes.stderr);
+  const noUstack = JSON.parse(noUstackRes.stdout);
+  const pandoraUnknown = noUstack.skills.find((s) => s.name === 'pandora');
+  assert.equal(pandoraUnknown.source, 'udecode/ustack');
+  assert.equal(pandoraUnknown.stale, 'unknown');
+  assert.equal(noUstack.usage.disabled, true);
+  assert.equal(noUstack.usage.project.measured, false);
+  assert.equal(pandoraUnknown.typed.all, null);
+  assert.equal(pandoraUnknown.typed.measured, false);
+
+  // Cross-skill callers in .agents/skills/ are counted, excluding self-references.
+  const harvester = noUstack.skills.find((s) => s.name === 'issue-harvester');
+  assert.deepEqual(harvester.routes, ['.agents/skills/maintainer/SKILL.md']);
+
+  // With USTACK_DIR pointing to upstream checkout, vendored copy detects stale frontmatter-sourced pandora.
+  const withUstackRes = spawnSync(process.execPath, [join(vendored, 'scripts/audit.mjs'), repo, '--json'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, USTACK_DIR: fakeUstack },
+  });
+  assert.equal(withUstackRes.status, 0, withUstackRes.stderr);
+  const withUstack = JSON.parse(withUstackRes.stdout);
+  assert.equal(withUstack.ustack, fakeUstack);
+  assert.equal(withUstack.skills.find((s) => s.name === 'pandora').stale, true);
+  assert.equal(withUstack.usage.disabled, false);
+  assert.equal(withUstack.usage.project.measured, false);
+  assert.equal(withUstack.usage.project.reason, 'no-transcripts');
 });

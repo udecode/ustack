@@ -627,3 +627,40 @@ test('due --hook flags >=3 unlogged delegate_task review rounds while ignoring D
   assert.equal(loggedBlocked.decision, 'continue');
   assert.match(loggedBlocked.reason, /3 delegate_task review rounds ran since the last owner message or landing, past the 2-round panel cap|3 delegate_task review rounds ran since the last owner message or landing \(latest at 2026-12-08T16:30\), past the 2-round panel cap/u);
 });
+
+test('firstTimestamp and agySessions detach regex slices so large transcript corpora stay within tight V8 heap limits', () => {
+  const home = mkdtempSync(join(tmpdir(), 'doctor-mem-'));
+  const brain = join(home, '.gemini', 'antigravity', 'brain');
+  mkdirSync(brain, { recursive: true });
+  const pad = 'x'.repeat(240_000);
+  const sharedTranscript = join(home, 'shared-transcript.jsonl');
+  writeFileSync(
+    sharedTranscript,
+    [
+      JSON.stringify({ step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `Command Working Directory: ${home}/repo\n${pad.slice(0, 12_000)}` }),
+      JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-01T00:01:00Z', content: '<USER_REQUEST>\ninspect memory retention\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-12-01T00:02:00Z', response: pad }),
+    ].join('\n') + '\n',
+  );
+  // 400 x 256 KB (~100 MB) exceeds --max-old-space-size=64 if V8 sliced strings pin parent buffers.
+  for (let i = 0; i < 400; i += 1) {
+    const logs = join(brain, `conv-${i}`, '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    symlinkSync(sharedTranscript, join(logs, 'transcript.jsonl'));
+  }
+  const modUrl = new URL('./doctor-transcript.mjs', import.meta.url).href;
+  const probe = `
+    import { agySessions, firstTimestamp } from ${JSON.stringify(modUrl)};
+    const sessions = agySessions({ HOME: ${JSON.stringify(home)} }, Date.now());
+    const kept = sessions.map((s) => ({ id: s.sessionId, cwd: s.cwd, title: s.title, start: firstTimestamp(s.transcript) }));
+    console.log(JSON.stringify({ count: kept.length, sample: kept[0] }));
+  `;
+  const res = spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', probe], {
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, `expected exit 0 under 64 MiB heap cap, got status=${res.status} signal=${res.signal} stderr=${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.count, 400);
+  assert.equal(out.sample.start, '2026-12-01T00:01:00Z');
+  assert.equal(out.sample.cwd, `${home}/repo`);
+});

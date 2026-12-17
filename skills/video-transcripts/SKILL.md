@@ -118,7 +118,7 @@ permission to post.
 ## Transcribe from frames
 
 - **In Antigravity / T3 Code (Neon lead):** Read `<dir>/frames-brief.md`, the contact sheets (`sheet-*.png`), full frames (`frames/t*.png`), and `speech.wav` (when present) directly with native `read_file` (or delegate to a built-in `invoke_subagent` `TypeName: "research"`, `Model: "inherit"`). Never spawn `agy -p`.
-- **In Claude Code or Codex:** Start one subagent per video on Claude Opus at medium effort (in Claude Code: `Agent` with `model: "opus"` and `effort: "medium"`; in Codex: own subagent at medium effort). Pass the path to `<dir>/frames-brief.md`, instruct it to read only that folder and write no files, and return the brief's XML as its final message. Claude cannot play `speech.wav`, so note that speech is omitted when using Claude.
+- **In Claude Code or Codex:** Start one subagent per video on Claude Opus at medium effort (in Claude Code: `Agent` with `model: "opus"` and `effort: "medium"`; in Codex: own subagent at medium effort). Pass the path to `<dir>/frames-brief.md`, instruct it to read only that folder (including `speech.txt` when present for spoken narration) and write no files, and return the brief's XML as its final message. When `speech.txt` is absent and the runtime cannot play `speech.wav`, note that speech is omitted.
 
 Always verify the draft transcript against the frames in Workflow step 3.
 
@@ -137,7 +137,9 @@ On-screen facts always come from 1fps frames and contact sheets, never from feed
 
 ## Notes
 
-- The helper accepts a local file path or remote URL.
+- The helper accepts a local file path or remote URL (including X/Twitter status URLs via `api.fxtwitter.com` with `yt-dlp`/`uvx yt-dlp` fallback, Linear, GitHub attachments, and Screencastify).
+- When audio exists, the helper extracts `speech.wav` and best-effort generates a timestamped `speech.txt` via local `faster-whisper` (opt out with `--no-asr` or `VIDEO_TRANSCRIPTS_ASR=0`) so vision-only models like Codex/Astra and Claude can read spoken narration.
+- Pass `--frames <dir> --zoom START-END --fps 4` to extract a 4-10fps high-rate slice and contact sheet for sub-second gestures without overwriting the 1fps frames.
 - For `uploads.linear.app` URLs, it first tries `LINEAR_COOKIE_HEADER`, then `LINEAR_COOKIES_DB`, then falls back to the local Linear desktop cookie store at `~/Library/Application Support/Linear/Cookies`.
 - For GitHub asset URLs, it first tries `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`, then falls back to an unauthenticated download.
 - For Screencastify watch URLs, it calls `https://umbrella.svc.screencastify.com/api/umbrellaService/watch/<id>`, resolves the signed HLS manifest, rewrites child playlists so segments keep the signature, and remuxes the recording with `ffmpeg`.

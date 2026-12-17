@@ -82,6 +82,10 @@ export function snapshotMetrics(report) {
     agentTokensPerLandedCommit: usage?.outcomes?.tokensPerLandedCommit ?? null,
     agentTotalTokens: usage?.totals?.totalTokens ?? null,
     agentUncachedPlusOutputTokens: usage?.totals?.uncachedPlusOutputTokens ?? null,
+    businessPacksFiles: ch.businessPacksFiles ?? null,
+    businessPacksMb: ch.businessPacksMb ?? null,
+    businessTestFiles: ch.businessTestFiles ?? null,
+    businessTestMb: ch.businessTestMb ?? null,
     codeHealthDegraded: report.codeHealth?.status === 'degraded',
     commits: report.git?.total ?? 0,
     convergenceOverrideCount: report.convergenceOverrides?.length ?? 0,
@@ -103,6 +107,10 @@ export function snapshotMetrics(report) {
     impossibleOpen: report.impossible?.openCount ?? 0,
     knipTotal: ch.knipTotal ?? null,
     localCiFlakes: events?.flake ?? null,
+    plateVerifyGiantCount: ch.plateVerifyGiantCount ?? null,
+    plateVerifySrcFiles: ch.plateVerifySrcFiles ?? null,
+    plateVerifySrcLoc: ch.plateVerifySrcLoc ?? null,
+    plateVerifySrcMb: ch.plateVerifySrcMb ?? null,
     localCiGreens: events?.green ?? null,
     localCiReds: events?.red ?? null,
     nonRegistryTemplateGlueCount: ch.nonRegistryTemplateGlueCount ?? null,
@@ -154,6 +162,7 @@ const RELAPSE_DOMAIN_PATTERNS = [
   ['templates-sync', /\b(?:template-sync|private-apps|private-space|private-paper|private-agent|sync-plate|template-typecheck|template-land|template-helpers)\b/iu],
   ['release-ga', /\b(?:beta\d+|auto-release|ga-cutover|ga-freeze|ga-split|ga-starters|api-reference|release-channel|nodenext)\b/iu],
   ['registry-monolith', /\b(?:registry|drawer|monolith|giant|knip|bridge|security-kernel|untrack-overlays|untrack-registry|untrack-generated|untrack-changelog)\b/iu],
+  ['plate-verify', /\b(?:plate-verify|security-proof|catalog-parity|probe-registry|fail-closed|mutation-canary|demo-fixtures|suite-collapse)\b/iu],
 ];
 
 const STOP_TOKENS = new Set([

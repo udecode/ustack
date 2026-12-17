@@ -5,14 +5,18 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  generate_video_transcript.sh <video-path-or-url> [--title TITLE] [--frames DIR] [--debug-dir DIR]
+  generate_video_transcript.sh <video-path-or-url> [--title TITLE] [--frames DIR] [--debug-dir DIR] [--zoom START-END] [--fps N] [--no-asr]
 
-Downloads or reads the video, writes 1fps frames and contact sheets to --frames DIR
-(default: a new temporary directory), extracts speech.wav when audio is present,
+Downloads or reads the video (including X/Twitter status URLs, Linear uploads,
+GitHub attachments, Screencastify, or local files), writes 1fps frames and
+contact sheets to --frames DIR (default: a new temporary directory), extracts
+speech.wav and a timestamped local ASR speech.txt sidecar when audio is present,
 and writes frames-brief.md for the active agent or subagent to transcribe directly.
 
 Examples:
   generate_video_transcript.sh "/tmp/bug.mov" --title "Preview link leaves workflow"
+  generate_video_transcript.sh "https://x.com/andy_matuschak/status/2132960939486126189" --title "Fluid ink reflow"
+  generate_video_transcript.sh "https://x.com/andy_matuschak/status/2132960939486126189" --frames /tmp/f --zoom 12-16 --fps 4
   generate_video_transcript.sh "https://uploads.linear.app/.../recording.mov" --title "PDF preview hyperlink exits workflow"
   generate_video_transcript.sh "https://github.com/user-attachments/assets/..." --title "Slash menu loses selection"
   generate_video_transcript.sh "https://app.screencastify.com/watch/..." --title "Bulk send expands filtered recipients"
@@ -30,6 +34,9 @@ shift
 TITLE=""
 FRAMES_DIR=""
 DEBUG_DIR=""
+ZOOM=""
+FPS=""
+NO_ASR=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -44,6 +51,18 @@ while [[ $# -gt 0 ]]; do
     --debug-dir)
       DEBUG_DIR="${2:-}"
       shift 2
+      ;;
+    --zoom)
+      ZOOM="${2:-}"
+      shift 2
+      ;;
+    --fps)
+      FPS="${2:-}"
+      shift 2
+      ;;
+    --no-asr)
+      NO_ASR=1
+      shift
       ;;
     *)
       echo "Unknown argument: $1" >&2
@@ -325,6 +344,57 @@ download_screencastify_watch() {
   fi
 }
 
+x_status_id() {
+  local source="$1"
+  if [[ "$source" =~ ^https?://(www\.|mobile\.)?(x\.com|twitter\.com)/(i/web|[^/?#]+)/status/([0-9]+) ]]; then
+    printf '%s\n' "${BASH_REMATCH[4]}"
+    return 0
+  fi
+  return 1
+}
+
+download_x_video() {
+  local source="$1"
+  local dest="$2"
+  local status_id
+  status_id="$(x_status_id "$source")"
+
+  if command -v jq >/dev/null 2>&1; then
+    local meta_file="$WORK_DIR/fxtwitter.json"
+    if curl -sSL --fail --max-time 15 "https://api.fxtwitter.com/i/status/$status_id" -o "$meta_file" 2>/dev/null; then
+      local direct_url
+      direct_url="$(jq -r '.tweet.media.videos[0].url // .tweet.quote.media.videos[0].url // empty' "$meta_file")"
+      if [[ -n "$direct_url" ]] && download_to_path "$direct_url" "$dest" 2>/dev/null; then
+        if [[ -n "$(ffprobe -v error -select_streams v -show_entries stream=index -of csv=p=0 "$dest" 2>/dev/null)" ]]; then
+          return 0
+        fi
+        rm -f "$dest"
+      fi
+    fi
+  fi
+
+  local ytdlp_cmd=()
+  if command -v yt-dlp >/dev/null 2>&1; then
+    ytdlp_cmd=(yt-dlp)
+  elif command -v uvx >/dev/null 2>&1; then
+    ytdlp_cmd=(uvx --quiet yt-dlp)
+  else
+    echo "Failed to download X video $source: fxtwitter had no direct MP4 and neither yt-dlp nor uvx is installed." >&2
+    return 1
+  fi
+
+  local extra_args=()
+  if [[ -n "${X_YTDLP_COOKIES_BROWSER:-}" ]]; then
+    extra_args+=(--cookies-from-browser "$X_YTDLP_COOKIES_BROWSER")
+  fi
+
+  "${ytdlp_cmd[@]}" --no-warnings --no-playlist \
+    -f "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best" \
+    --merge-output-format mp4 \
+    ${extra_args[@]+"${extra_args[@]}"} \
+    -o "$dest" "$source" >/dev/null
+}
+
 download_input_if_needed() {
   local source="$1"
   if [[ "$source" =~ ^https?:// ]]; then
@@ -334,7 +404,10 @@ download_input_if_needed() {
     [[ "$ext" == "$source" ]] && ext="bin"
     local dest="$WORK_DIR/input.$ext"
 
-    if screencastify_recording_id "$source" >/dev/null; then
+    if x_status_id "$source" >/dev/null; then
+      dest="$WORK_DIR/input.mp4"
+      download_x_video "$source" "$dest"
+    elif screencastify_recording_id "$source" >/dev/null; then
       dest="$WORK_DIR/input.mp4"
       download_screencastify_watch "$source" "$dest"
     elif [[ "$source" == *"uploads.linear.app"* ]]; then
@@ -362,10 +435,66 @@ download_input_if_needed() {
     else
       download_to_path "$source" "$dest"
     fi
+    if [[ -z "$(ffprobe -v error -select_streams v -show_entries stream=index -of csv=p=0 "$dest" 2>/dev/null)" ]]; then
+      echo "Downloaded file from $source is not a readable video stream." >&2
+      return 1
+    fi
     printf '%s\n' "$dest"
   else
     printf '%s\n' "$source"
   fi
+}
+
+transcribe_speech_wav() {
+  local wav_path="$1"
+  local out_txt="$2"
+  [[ "$NO_ASR" -eq 1 || "${VIDEO_TRANSCRIPTS_ASR:-1}" == "0" ]] && return 1
+
+  local py_cmd=()
+  if python3 -c "import faster_whisper" >/dev/null 2>&1; then
+    py_cmd=(python3)
+  elif command -v uvx >/dev/null 2>&1; then
+    py_cmd=(uvx --quiet --from python --with faster-whisper python3)
+  else
+    return 1
+  fi
+
+  local model="${VIDEO_TRANSCRIPTS_WHISPER_MODEL:-base}"
+  "${py_cmd[@]}" - "$wav_path" "$out_txt" "$model" <<'PY' >/dev/null 2>&1
+import sys
+import wave
+import numpy as np
+from faster_whisper import WhisperModel
+
+wav_path, out_txt, model_name = sys.argv[1:4]
+with wave.open(wav_path, "rb") as wf:
+    raw = wf.readframes(wf.getnframes())
+audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+if audio.size == 0:
+    sys.exit(2)
+
+try:
+    model = WhisperModel(model_name, device="cpu", compute_type="int8", local_files_only=True)
+except Exception:
+    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+
+segments, _info = model.transcribe(audio, vad_filter=False)
+def fmt(sec: float) -> str:
+    total = max(0, int(sec))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+lines = []
+for seg in segments:
+    text = (seg.text or "").strip()
+    if text:
+        lines.append(f"[{fmt(seg.start)}-{fmt(seg.end)}] {text}")
+
+if not lines:
+    sys.exit(2)
+
+with open(out_txt, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(lines) + "\n")
+PY
 }
 
 escape_xml_attr() {
@@ -404,8 +533,11 @@ write_frames_brief() {
     printf 'Transcribe this recording from the frames in %s. Read only that folder.\n\n' "$FRAMES_DIR"
     printf -- '- `frames/tSSSS.png` is the frame at second SSSS, so `[00:12]` is `t0012.png`.\n'
     printf -- '- `sheet-SSSS-SSSS.png` shows the nine seconds its name spans in one image.\n'
+    if [[ -n "$SPEECH_TXT" ]]; then
+      printf -- '- `%s` is the timestamped local ASR speech transcript (`[MM:SS-MM:SS]`). Read it for spoken narration and verify any UI/technical terms against the frames.\n' "$(basename "$SPEECH_TXT")"
+    fi
     if [[ -n "$RECORDING" ]]; then
-      printf -- '- `%s` is the recording with its sound. Open it only to transcribe speech, and take every on-screen fact from the frames. When your file reading tool cannot play its sound, leave speech out.\n\n' "$(basename "$RECORDING")"
+      printf -- '- `%s` is the recording with its sound. Open it only to transcribe speech, and take every on-screen fact from the frames. When your file reading tool cannot play its sound, rely on `%s` when present or leave speech out.\n\n' "$(basename "$RECORDING")" "${SPEECH_TXT:+$(basename "$SPEECH_TXT")}"
     else
       printf -- '- The recording has no sound.\n\n'
     fi
@@ -428,6 +560,16 @@ fi
 if [[ -z "$FRAMES_DIR" ]]; then
   FRAMES_DIR="$(mktemp -d "${TMPDIR:-/tmp}/video-frames.XXXXXX")"
 fi
+
+if [[ -n "$ZOOM" ]]; then
+  zoom_args=(--output "$FRAMES_DIR" --zoom "$ZOOM")
+  if [[ -n "$FPS" ]]; then
+    zoom_args+=(--fps "$FPS")
+  fi
+  bash "$(dirname "${BASH_SOURCE[0]}")/video_frames.sh" "$VIDEO_PATH" "${zoom_args[@]}"
+  exit 0
+fi
+
 bash "$(dirname "${BASH_SOURCE[0]}")/video_frames.sh" "$VIDEO_PATH" --output "$FRAMES_DIR" >/dev/null
 echo "Frames: $FRAMES_DIR (frames/t0012.png is 00:12; sheet-SSSS-SSSS.png shows nine seconds)" >&2
 
@@ -436,12 +578,16 @@ if [[ -z "$TITLE" ]]; then
   TITLE="${TITLE%.*}"
 fi
 
-# Extract audio as WAV beside the frames so multimodal agents with audio support
-# (such as Antigravity Neon via read_file) can transcribe speech on the video clock.
+# Extract audio as WAV beside the frames plus a local ASR speech.txt sidecar so
+# both Neon (native audio) and vision-only models (Codex/Astra, Claude) get speech.
 RECORDING=""
+SPEECH_TXT=""
 if [[ -n "$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$VIDEO_PATH")" ]]; then
   if ffmpeg -hide_banner -loglevel error -y -i "$VIDEO_PATH" -map 0:a:0 -af aresample=async=1:first_pts=0 -ac 1 -ar 16000 "$FRAMES_DIR/speech.wav"; then
     RECORDING="$FRAMES_DIR/speech.wav"
+    if transcribe_speech_wav "$RECORDING" "$FRAMES_DIR/speech.txt"; then
+      SPEECH_TXT="$FRAMES_DIR/speech.txt"
+    fi
   else
     echo "Could not extract the sound track, so the transcript leaves speech out." >&2
   fi
@@ -450,3 +596,6 @@ fi
 BRIEF="$FRAMES_DIR/frames-brief.md"
 write_frames_brief
 printf 'Frames: %s\nBrief: %s\n' "$FRAMES_DIR" "$BRIEF"
+if [[ -n "$SPEECH_TXT" ]]; then
+  printf 'Speech: %s\n' "$SPEECH_TXT"
+fi
