@@ -1,13 +1,25 @@
 // mac-watchdog's recorder: one JSONL line every 10 s in ~/Library/Logs/mac-watchdog/<day>.jsonl,
 // so the next freeze leaves a record of what ran, who owned it, and how the kernel coped, and a
-// guard that stops any of the user's processes whose footprint passes the kill limit.
+// guard that stops runaway processes, orphaned headless browsers, and idle mobile simulators/emulators.
 // Attribution walks each process up to its Claude Code CLI (`--resume=<id>`) and names the
 // session from the desktop app's records. Footprint, not RSS, because swapped and compressed
 // pages vanish from RSS (on one frozen Mac, RSS summed to 46 GB while footprint was 172 GB).
 import { execFileSync } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, appendFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -55,7 +67,13 @@ function vmStat() {
 }
 
 function sysctls() {
-  const [level, pressure, swap, load] = run('sysctl', ['-n', 'kern.memorystatus_level', 'kern.memorystatus_vm_pressure_level', 'vm.swapusage', 'vm.loadavg']).split('\n');
+  const [level, pressure, swap, load] = run('sysctl', [
+    '-n',
+    'kern.memorystatus_level',
+    'kern.memorystatus_vm_pressure_level',
+    'vm.swapusage',
+    'vm.loadavg',
+  ]).split('\n');
   const used = swap?.match(/used = ([\d.]+)M/);
   const total = swap?.match(/total = ([\d.]+)M/);
   return {
@@ -104,12 +122,29 @@ function sessionNames() {
 const CLI = /\/claude\.app\/Contents\/MacOS\/claude\s.*?--(?:resume|session-id)[= ]([0-9a-f-]{36})/;
 const APP = '/Applications/Claude.app/Contents/MacOS/Claude';
 
+export function parseEtimeSeconds(etime) {
+  if (typeof etime !== 'string') return null;
+  const m = etime.trim().match(/^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/);
+  if (!m) return null;
+  const days = Number(m[1] ?? 0);
+  const hours = Number(m[2] ?? 0);
+  const mins = Number(m[3]);
+  const secs = Number(m[4]);
+  return days * 86400 + hours * 3600 + mins * 60 + secs;
+}
+
 function processes() {
   const procs = new Map();
   for (const line of run(FOOTPRINT, []).split('\n')) {
     const [pid, ppid, fp, rss, ...comm] = line.split(' ');
     if (!pid) continue;
-    procs.set(Number(pid), { pid: Number(pid), ppid: Number(ppid), fpMB: Math.round(Number(fp) / MB), rssMB: Math.round(Number(rss) / MB), comm: comm.join(' ') });
+    procs.set(Number(pid), {
+      pid: Number(pid),
+      ppid: Number(ppid),
+      fpMB: Math.round(Number(fp) / MB),
+      rssMB: Math.round(Number(rss) / MB),
+      comm: comm.join(' '),
+    });
   }
   for (const line of run('ps', ['-axo', 'pid=,etime=,command=']).split('\n')) {
     const m = line.match(/^\s*(\d+)\s+(\S+)\s+(.*)$/);
@@ -120,7 +155,7 @@ function processes() {
 }
 
 // Group = the Claude session a process descends from, else the top-level program under launchd.
-function groupOf(procs, pid, memo) {
+export function groupOf(procs, pid, memo) {
   const chain = [];
   let key = null;
   for (let p = procs.get(pid), hops = 0; p && hops < 64; p = procs.get(p.ppid), hops++) {
@@ -181,8 +216,24 @@ function attribute(procs) {
   const big = [...procs.values()]
     .filter((p) => p.fpMB >= BIG_MB)
     .sort((a, b) => b.fpMB - a.fpMB)
-    .map((p) => ({ pid: p.pid, ppid: p.ppid, mb: p.fpMB, rss: p.rssMB, age: p.age, g: memo.get(p.pid), cmd: (p.cmd ?? p.comm).slice(0, 220) }));
-  return { userFootprintMB: fpMB, procs: procs.size, claudes: claudes.size, groups: top, big };
+    .map((p) => ({
+      pid: p.pid,
+      ppid: p.ppid,
+      mb: p.fpMB,
+      rss: p.rssMB,
+      age: p.age,
+      g: memo.get(p.pid),
+      cmd: (p.cmd ?? p.comm).slice(0, 220),
+    }));
+  const { sim, emus } = simAndEmuStats(procs, memo);
+  const out = { userFootprintMB: fpMB, procs: procs.size, claudes: claudes.size, groups: top, big };
+  if (sim.n > 0) out.sim = sim;
+  if (emus.length > 0) {
+    const mb = emus.reduce((acc, e) => acc + e.mb, 0);
+    const maxAgeS = Math.max(...emus.map((e) => e.ageS ?? 0));
+    out.emu = { mb, n: emus.length, maxAgeH: Math.round((maxAgeS / 3600) * 10) / 10 };
+  }
+  return { summary: out, memo, sim, emus };
 }
 
 // Whole-machine view from top, including root daemons the helper cannot read, plus Mach port counts.
@@ -190,6 +241,13 @@ const parsePorts = (s) => {
   const m = s?.match(/^(\d+)[+-]?$/);
   return m ? Number(m[1]) : null;
 };
+
+function portsForPid(pid) {
+  if (!pid) return null;
+  const line = run('top', ['-l', '1', '-pid', String(pid), '-stats', 'pid,ports'], 4000).trim().split('\n').at(-1);
+  const m = line?.match(new RegExp(`^\\s*${pid}\\s+(\\d+[+-]?)`));
+  return m ? parsePorts(m[1]) : null;
+}
 
 function topSnapshot() {
   const out = run('top', ['-l', '1', '-n', '15', '-o', 'mem', '-stats', 'pid,mem,cmprs,ports,command'], 8000);
@@ -223,12 +281,99 @@ function topSnapshot() {
     if (pid) byPorts.push({ pid: Number(pid), ports: parsePorts(ports), mb: toMB(mem), comm: cmd.join(' ') });
   }
   let launchdPorts = byPorts.find((r) => r.pid === 1)?.ports ?? null;
-  if (launchdPorts === null) {
-    const ldLine = run('top', ['-l', '1', '-pid', '1', '-stats', 'pid,ports'], 4000).trim().split('\n').at(-1);
-    const m = ldLine?.match(/^\s*1\s+(\d+)/);
-    if (m) launchdPorts = Number(m[1]);
+  if (launchdPorts === null) launchdPorts = portsForPid(1);
+
+  const wsRow = byPorts.find((r) => r.comm === 'WindowServer') ?? rows.find((r) => r.comm === 'WindowServer') ?? null;
+  let windowServerPid = wsRow?.pid ?? null;
+  let windowServerPorts = wsRow?.ports ?? null;
+  if (windowServerPorts === null) {
+    const pidStr = run('pgrep', ['-x', 'WindowServer'], 2000).trim().split('\n')[0];
+    if (/^\d+$/.test(pidStr)) {
+      windowServerPid = Number(pidStr);
+      windowServerPorts = portsForPid(windowServerPid);
+    }
   }
-  return { phys, launchdPorts, rows, byPorts };
+  return { phys, launchdPorts, windowServerPid, windowServerPorts, rows, byPorts };
+}
+
+// --- WindowServer Mach port growth & alerting ------------------------------
+export const WS_ALERT_TIERS = [
+  { level: 'CRITICAL', limit: 200_000, cooldownMs: 10 * 60_000 },
+  { level: 'HIGH', limit: 120_000, cooldownMs: 30 * 60_000 },
+  { level: 'WARN', limit: 50_000, cooldownMs: 60 * 60_000 },
+];
+const WS_HISTORY_WINDOW_MS = 15 * 60_000;
+const WS_HISTORY_MIN_DT_MS = 45_000;
+const WS_TIER_RANK = { WARN: 1, HIGH: 2, CRITICAL: 3 };
+
+export function updateWindowServerRate(history, now, pid, ports) {
+  if (ports == null || pid == null) return null;
+  if (history.length && history.at(-1).pid !== pid) history.length = 0;
+  history.push({ at: now, pid, ports });
+  const cutoff = now - WS_HISTORY_WINDOW_MS;
+  while (history.length > 2 && history[0].at < cutoff) history.shift();
+  const base = history[0];
+  const dtMs = now - base.at;
+  if (history.length < 2 || dtMs < WS_HISTORY_MIN_DT_MS) return null;
+  return Math.round(((ports - base.ports) / (dtMs / 60_000)) * 10) / 10;
+}
+
+const HEADLESS_AUTOMATION =
+  /\/(?:Library\/Caches|\.cache)\/ms-playwright\/|chrome-headless-shell\b|Google Chrome for Testing\b|\bplaywright\b|@vitest\/browser/i;
+
+export function windowServerSuspects(procs, topSnap, groups = []) {
+  const parts = [];
+  let headlessN = 0;
+  for (const p of procs.values()) {
+    if (p.cmd && HEADLESS_AUTOMATION.test(p.cmd)) headlessN++;
+  }
+  if (headlessN > 0) parts.push(`headless-browsers:${headlessN}`);
+  for (const r of topSnap?.byPorts ?? []) {
+    if (r.pid === 1 || r.comm === 'WindowServer' || r.ports == null) continue;
+    parts.push(`${r.comm}:${r.ports}p`);
+    if (parts.length >= 4) break;
+  }
+  for (const g of groups) {
+    if (g.n >= 25 && (g.g === 'top:launchd_sim' || g.g === 'top:node' || g.g.includes('T3'))) {
+      parts.push(`${g.g.replace(/^top:/, '')}(${g.n})`);
+      if (parts.length >= 6) break;
+    }
+  }
+  return parts.join(', ') || 'none';
+}
+
+export function evaluateWindowServerAlert(state, { now, pid, ports, ratePerMin, suspects }) {
+  if (ports == null) return { level: null, warn: null, notifyText: null };
+  if (state.pid !== null && pid !== null && state.pid !== pid) {
+    state.level = null;
+    state.lastAt = 0;
+  }
+  if (pid !== null) state.pid = pid;
+
+  const tier = WS_ALERT_TIERS.find((t) => ports >= t.limit) ?? null;
+  if (!tier) {
+    state.level = null;
+    return { level: null, warn: null, notifyText: null };
+  }
+
+  const rateText = ratePerMin != null ? ` ${ratePerMin >= 0 ? '+' : ''}${ratePerMin}/min` : '';
+  const warn = `WindowServer ${tier.level} ports=${ports}${rateText} (limit ${tier.limit}) suspects=[${suspects}]`;
+  const escalated = (WS_TIER_RANK[tier.level] ?? 0) > (WS_TIER_RANK[state.level] ?? 0);
+  const cooledDown = now - state.lastAt >= tier.cooldownMs;
+
+  let notifyText = null;
+  if (escalated || cooledDown) {
+    state.level = tier.level;
+    state.lastAt = now;
+    const action =
+      tier.level === 'CRITICAL'
+        ? ' Log out and back in soon before macOS hits ~307k IPC limit.'
+        : tier.level === 'HIGH'
+          ? ' Reduce browser churn or plan a logout before 307k.'
+          : '';
+    notifyText = `WindowServer ${tier.level}: ${ports.toLocaleString()} Mach ports${rateText}. Suspects: ${suspects}.${action}`;
+  }
+  return { level: tier.level, warn, notifyText };
 }
 
 // --- Claude app stalls -----------------------------------------------------
@@ -256,7 +401,7 @@ function appStalls() {
   }
 }
 
-// --- runaway guard ---------------------------------------------------------
+// --- runaway, orphan headless browser, and mobile sim/emu guards -----------
 // One leaking test grew to 214 GB on a 128 GB Mac, and the freeze that followed made macOS kill
 // WindowServer, which logs the user out. A single process this large is a runaway, so it gets
 // SIGTERM, then SIGKILL at the next sample if it is still over the limit.
@@ -264,8 +409,24 @@ const RAM_MB = Math.round(Number(run('sysctl', ['-n', 'hw.memsize'])) / MB);
 const KILL_GB = process.env.MAC_WATCHDOG_KILL_GB;
 const KILL_MB = KILL_GB === undefined ? Math.round(RAM_MB * 0.4) : Number(KILL_GB) * 1024;
 const TERM_GRACE_MS = INTERVAL_MS / 2;
-// Apps and system programs are never signalled: Claude, Chrome and the VMs all run from app bundles.
+
+// Apps and system programs are never signalled: user apps live under /Applications or .app bundles.
+// Cached Playwright test browsers under ms-playwright/ are excluded from .app protection so runaway
+// or orphaned automation browsers cannot evade the guard.
 const PROTECTED = /\.app\/Contents\/|^\/(System|usr|bin|sbin|Library\/Apple)\//;
+const USER_APP_PREFIX = /^\/(?:System\/)?Applications\//;
+const MS_PLAYWRIGHT_CACHE = /\/(?:Library\/Caches|\.cache)\/ms-playwright\//;
+const ORPHAN_HEADLESS_BROWSER = /\/(?:Library\/Caches|\.cache)\/ms-playwright\/|\bchrome-headless-shell\b/;
+const CRASHPAD_HANDLER = /\bchrome_crashpad_handler\b/;
+export const ORPHAN_HEADLESS_MIN_AGE_S = 30 * 60;
+
+export function isProtected(cmd) {
+  if (!cmd) return true;
+  if (USER_APP_PREFIX.test(cmd)) return true;
+  if (MS_PLAYWRIGHT_CACHE.test(cmd)) return false;
+  return PROTECTED.test(cmd);
+}
+
 // macOS 27.x LoginItems.appex leaks OSLaunchdJob monitors into PID 1 launchd on every BTM change until
 // launchd exhausts its Mach IPC port table (MACH_MSG_IPC_SPACE) and the hardware watchdog panics the Mac.
 // It is a disposable user-owned Settings pane extension that respawns cleanly when System Settings opens it.
@@ -275,95 +436,368 @@ const LOGIN_ITEMS_LIMIT_PORTS = 5000;
 const USER_PORTS_LIMIT = 25_000;
 const LAUNCHD_PORTS_WARN = 25_000;
 const LAUNCHD_WARN_COOLDOWN_MS = 30 * 60_000;
+
+// Aggregate iOS Simulator (launchd_sim) and headless Android Emulator (qemu-system-* -avd) guard.
+export const SIM_WARN_MB = 25 * 1024;
+export const SIM_WARN_PROCS = 400;
+export const SIM_SHUTDOWN_MB = 35 * 1024;
+export const SIM_IDLE_GRACE_MS = 10 * 60_000;
+export const SIM_WARN_COOLDOWN_MS = 60 * 60_000;
+export const SIM_SHUTDOWN_COOLDOWN_MS = 15 * 60_000;
+
+export const EMU_WARN_AGE_S = 6 * 3600;
+export const EMU_SHUTDOWN_AGE_S = 24 * 3600;
+export const EMU_PRESSURE_SHUTDOWN_AGE_S = 2 * 3600;
+export const EMU_WARN_COOLDOWN_MS = 2 * 60 * 60_000;
+export const EMU_SHUTDOWN_COOLDOWN_MS = 15 * 60_000;
+
+const HEADLESS_ANDROID_EMU = /\bqemu-system-[^\s]+(?=.*\s-avd\s+\S+)(?=.*(?:-no-window|-headless)\b)/;
+const ACTIVE_MOBILE_CMD =
+  /\b(?:mobile-e2e|mobile:install|mobile:test|agent-device|xcodebuild|devicectl|detox|maestro|appium|wdaproxy|WebDriverAgent)\b|(?:^|\/|\s)(?:expo|metro|react-native|gradle|gradlew)(?:\s|$|\/bin\/)|\bsimctl\s+(?!shutdown\s+all\b)|\badb\s+(?:(?:-s\s+\S+\s+)?(?:install|shell|logcat|emu|instrument|push|pull|forward|reverse|wait-for-device))\b/;
+
+export function hasActiveMobileWork(procs) {
+  for (const p of procs.values()) {
+    if (!p.cmd) continue;
+    if (ACTIVE_MOBILE_CMD.test(p.cmd)) return true;
+  }
+  return false;
+}
+
+export function simAndEmuStats(procs, memo = new Map()) {
+  let simMb = 0;
+  let simN = 0;
+  const emus = [];
+  for (const p of procs.values()) {
+    const g = memo.get(p.pid) ?? groupOf(procs, p.pid, memo);
+    if (g === 'top:launchd_sim' || p.comm === 'launchd_sim') {
+      simMb += p.fpMB;
+      simN++;
+    }
+    if (p.cmd && !USER_APP_PREFIX.test(p.cmd) && HEADLESS_ANDROID_EMU.test(p.cmd)) {
+      const portMatch = p.cmd.match(/\s-port\s+(\d+)\b/);
+      const avdMatch = p.cmd.match(/\s-avd\s+(\S+)/);
+      emus.push({
+        pid: p.pid,
+        mb: p.fpMB,
+        age: p.age ?? null,
+        ageS: parseEtimeSeconds(p.age),
+        port: portMatch ? Number(portMatch[1]) : null,
+        serial: portMatch ? `emulator-${portMatch[1]}` : null,
+        avd: avdMatch ? avdMatch[1] : null,
+        cmd: p.cmd,
+      });
+    }
+  }
+  return { sim: { mb: simMb, n: simN }, emus };
+}
+
+function findAdb() {
+  const candidates = [
+    join(homedir(), 'Android/Sdk/platform-tools/adb'),
+    join(homedir(), 'Library/Android/sdk/platform-tools/adb'),
+    '/opt/homebrew/bin/adb',
+    '/usr/local/bin/adb',
+  ];
+  for (const c of candidates) if (existsSync(c)) return c;
+  const fromPath = run('which', ['adb'], 2000).trim();
+  return fromPath || null;
+}
+
+export function evaluateSimAndEmu(
+  state,
+  {
+    now,
+    sim,
+    emus,
+    mobileActive,
+    pressure,
+    allowShutdown,
+    shutdownSimulators,
+    killEmulator,
+    notifyFn,
+  },
+) {
+  const warns = [];
+  const actions = [];
+  const underPressure = pressure === 'warn' || pressure === 'critical';
+
+  if (mobileActive) {
+    state.simIdleSince = 0;
+    state.emuIdleSince = 0;
+    return { warns, actions };
+  }
+
+  // --- iOS Simulators (launchd_sim) ---
+  const simHigh = sim.mb >= SIM_WARN_MB || sim.n > SIM_WARN_PROCS;
+  if (!simHigh) {
+    state.simIdleSince = 0;
+  } else {
+    if (!state.simIdleSince) state.simIdleSince = now;
+    const idleMs = now - state.simIdleSince;
+    if (idleMs >= SIM_IDLE_GRACE_MS) {
+      const gb = (sim.mb / 1024).toFixed(1);
+      const shouldShutdown = allowShutdown && (sim.mb >= SIM_SHUTDOWN_MB || underPressure);
+      if (shouldShutdown && now - state.lastSimShutdownAt >= SIM_SHUTDOWN_COOLDOWN_MS) {
+        state.lastSimShutdownAt = now;
+        const ok = shutdownSimulators();
+        warns.push(`launchd_sim idle shutdown (${gb}G, ${sim.n} procs, pressure=${pressure}, ok=${ok})`);
+        if (ok) {
+          actions.push({
+            pid: 0,
+            signal: 'simctl-shutdown',
+            reason: 'idle-simulators',
+            mb: sim.mb,
+            procs: sim.n,
+            pressure,
+            g: 'top:launchd_sim',
+            cmd: 'xcrun simctl shutdown all',
+          });
+          notifyFn(`Shut down idle iOS Simulators (${gb} GB, ${sim.n} procs).`);
+        }
+      } else {
+        warns.push(`launchd_sim idle high (${gb}G, ${sim.n} procs)`);
+        if (now - state.lastSimWarnAt >= SIM_WARN_COOLDOWN_MS && now - state.lastSimShutdownAt >= SIM_SHUTDOWN_COOLDOWN_MS) {
+          state.lastSimWarnAt = now;
+          notifyFn(`Idle iOS Simulators using ${gb} GB (${sim.n} procs). Run xcrun simctl shutdown all if unused.`);
+        }
+      }
+    }
+  }
+
+  // --- Headless Android Emulators (qemu-system-* -avd) ---
+  const oldEmus = emus.filter((e) => e.ageS != null && e.ageS >= (underPressure ? EMU_PRESSURE_SHUTDOWN_AGE_S : EMU_WARN_AGE_S));
+  if (oldEmus.length === 0) {
+    state.emuIdleSince = 0;
+  } else {
+    if (!state.emuIdleSince) state.emuIdleSince = now;
+    const idleMs = now - state.emuIdleSince;
+    if (idleMs >= SIM_IDLE_GRACE_MS) {
+      const shutdownAge = underPressure ? EMU_PRESSURE_SHUTDOWN_AGE_S : EMU_SHUTDOWN_AGE_S;
+      const toShutdown = allowShutdown ? oldEmus.filter((e) => e.serial && e.ageS >= shutdownAge) : [];
+      if (toShutdown.length > 0 && now - state.lastEmuShutdownAt >= EMU_SHUTDOWN_COOLDOWN_MS) {
+        state.lastEmuShutdownAt = now;
+        for (const e of toShutdown) {
+          const ok = killEmulator(e.serial);
+          const gb = (e.mb / 1024).toFixed(1);
+          const ageH = Math.round(e.ageS / 3600);
+          warns.push(`android-emu idle shutdown (${e.serial} ${e.avd ?? ''} ${gb}G ${ageH}h ok=${ok})`);
+          if (ok) {
+            actions.push({
+              pid: e.pid,
+              signal: 'adb-emu-kill',
+              reason: 'idle-android-emulator',
+              mb: e.mb,
+              age: e.age,
+              avd: e.avd,
+              serial: e.serial,
+              pressure,
+              g: 'top:qemu-system-aar',
+              cmd: e.cmd.slice(0, 400),
+            });
+            notifyFn(`Shut down idle Android emulator ${e.serial} (${e.avd ?? 'avd'}, ${gb} GB, ${ageH}h old).`);
+          }
+        }
+      } else {
+        const totalGB = (oldEmus.reduce((a, e) => a + e.mb, 0) / 1024).toFixed(1);
+        const maxH = Math.round(Math.max(...oldEmus.map((e) => e.ageS)) / 3600);
+        warns.push(`android-emu idle (${oldEmus.length} emu, ${totalGB}G, maxAge=${maxH}h)`);
+        if (now - state.lastEmuWarnAt >= EMU_WARN_COOLDOWN_MS && now - state.lastEmuShutdownAt >= EMU_SHUTDOWN_COOLDOWN_MS) {
+          state.lastEmuWarnAt = now;
+          notifyFn(`${oldEmus.length} idle Android emulator(s) running up to ${maxH}h (${totalGB} GB).`);
+        }
+      }
+    }
+  }
+
+  return { warns, actions };
+}
+
 const terminated = new Map();
 let lastLaunchdWarnAt = 0;
+const wsHistory = [];
+const wsAlertState = { pid: null, level: null, lastAt: 0 };
+const mobileGuardState = {
+  simIdleSince: 0,
+  lastSimWarnAt: 0,
+  lastSimShutdownAt: 0,
+  emuIdleSince: 0,
+  lastEmuWarnAt: 0,
+  lastEmuShutdownAt: 0,
+};
 
 function notify(text) {
   run('osascript', ['-e', `display notification ${JSON.stringify(text)} with title "mac-watchdog"`]);
 }
 
-function guard(procs, topSnap) {
-  if (!(KILL_MB > 0)) return { kills: [], warn: null };
-  for (const [pid, t] of terminated) if (procs.get(pid)?.cmd !== t.cmd) terminated.delete(pid);
+function shutdownIdleSimulators() {
+  try {
+    execFileSync('/usr/bin/xcrun', ['simctl', 'shutdown', 'all'], { encoding: 'utf8', timeout: 15_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function killIdleEmulator(serial) {
+  const adb = findAdb();
+  if (!adb || !serial) return false;
+  try {
+    execFileSync(adb, ['-s', serial, 'emu', 'kill'], { encoding: 'utf8', timeout: 10_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function guard(
+  procs,
+  topSnap,
+  {
+    now = Date.now(),
+    pressure = 'normal',
+    groups = [],
+    sim = null,
+    emus = null,
+    killMB = KILL_MB,
+    selfPid = process.pid,
+    terminatedMap = terminated,
+    wsState = wsAlertState,
+    mobileState = mobileGuardState,
+    killFn = (pid, sig) => process.kill(pid, sig),
+    notifyFn = notify,
+    shutdownSimulatorsFn = shutdownIdleSimulators,
+    killEmulatorFn = killIdleEmulator,
+    getSession = (cliId) => sessionNames().get(cliId) ?? null,
+    launchdWarnRef = null,
+  } = {},
+) {
+  for (const [pid, t] of terminatedMap) if (procs.get(pid)?.cmd !== t.cmd) terminatedMap.delete(pid);
   const portsByPid = new Map();
   for (const r of topSnap?.rows ?? []) if (r.ports != null) portsByPid.set(r.pid, r.ports);
   for (const r of topSnap?.byPorts ?? []) if (r.ports != null) portsByPid.set(r.pid, r.ports);
   const kills = [];
-  for (const p of procs.values()) {
-    if (p.pid === process.pid || !p.cmd) continue;
-    const ports = portsByPid.get(p.pid) ?? null;
-    const isLoginItems = LOGIN_ITEMS_EXT.test(p.cmd);
-    let reason = null;
-    let limitMB = KILL_MB;
-    let limitPorts = null;
-    if (isLoginItems) {
-      if (p.fpMB >= LOGIN_ITEMS_LIMIT_MB || (ports !== null && ports >= LOGIN_ITEMS_LIMIT_PORTS)) {
-        reason = 'login-items-leak';
-        limitMB = LOGIN_ITEMS_LIMIT_MB;
-        limitPorts = LOGIN_ITEMS_LIMIT_PORTS;
+  const warns = [];
+
+  if (killMB > 0) {
+    for (const p of procs.values()) {
+      if (p.pid === selfPid || !p.cmd) continue;
+      const ports = portsByPid.get(p.pid) ?? null;
+      const isLoginItems = LOGIN_ITEMS_EXT.test(p.cmd);
+      let reason = null;
+      let limitMB = killMB;
+      let limitPorts = null;
+      if (isLoginItems) {
+        if (p.fpMB >= LOGIN_ITEMS_LIMIT_MB || (ports !== null && ports >= LOGIN_ITEMS_LIMIT_PORTS)) {
+          reason = 'login-items-leak';
+          limitMB = LOGIN_ITEMS_LIMIT_MB;
+          limitPorts = LOGIN_ITEMS_LIMIT_PORTS;
+        }
+      } else if (!isProtected(p.cmd)) {
+        if (p.fpMB >= killMB) {
+          reason = 'memory';
+        } else if (ports !== null && ports >= USER_PORTS_LIMIT) {
+          reason = 'mach-ports';
+          limitMB = null;
+          limitPorts = USER_PORTS_LIMIT;
+        } else if (p.ppid === 1 && ORPHAN_HEADLESS_BROWSER.test(p.cmd) && !CRASHPAD_HANDLER.test(p.cmd)) {
+          const ageS = parseEtimeSeconds(p.age);
+          if (ageS !== null && ageS >= ORPHAN_HEADLESS_MIN_AGE_S) {
+            reason = 'orphaned-headless-browser';
+            limitMB = null;
+          }
+        }
       }
-    } else if (!PROTECTED.test(p.cmd)) {
-      if (p.fpMB >= KILL_MB) {
-        reason = 'memory';
-      } else if (ports !== null && ports >= USER_PORTS_LIMIT) {
-        reason = 'mach-ports';
-        limitMB = null;
-        limitPorts = USER_PORTS_LIMIT;
+      if (!reason) continue;
+      const t = terminatedMap.get(p.pid);
+      if (t && now - t.at < TERM_GRACE_MS) continue;
+      const signal = t ? 'SIGKILL' : 'SIGTERM';
+      try {
+        killFn(p.pid, signal);
+      } catch {
+        continue;
       }
-    }
-    if (!reason) continue;
-    const t = terminated.get(p.pid);
-    if (t && Date.now() - t.at < TERM_GRACE_MS) continue;
-    const signal = t ? 'SIGKILL' : 'SIGTERM';
-    try {
-      process.kill(p.pid, signal);
-    } catch {
-      continue;
-    }
-    if (!t) terminated.set(p.pid, { at: Date.now(), cmd: p.cmd });
-    const g = groupOf(procs, p.pid, new Map());
-    const s = g.startsWith('cli:') ? sessionNames().get(g.slice(4)) : null;
-    const entry = {
-      pid: p.pid,
-      signal,
-      reason,
-      mb: p.fpMB,
-      ...(limitMB != null ? { limitMB } : {}),
-      ...(ports != null ? { ports } : {}),
-      ...(limitPorts != null ? { limitPorts } : {}),
-      ...(topSnap?.launchdPorts != null ? { launchdPorts: topSnap.launchdPorts } : {}),
-      age: p.age,
-      g,
-      title: s?.title,
-      local: s?.local,
-      cwd: s?.cwd,
-      cmd: p.cmd.slice(0, 400),
-    };
-    kills.push(entry);
-    if (!t) {
-      const detail =
-        reason === 'login-items-leak'
-          ? `Stopped leaking LoginItems (${p.fpMB} MB${ports != null ? `, ${ports} ports` : ''}) to protect launchd.`
-          : reason === 'mach-ports'
-            ? `Stopped ${p.comm} at ${ports} Mach ports${s?.title ? ` from "${s.title}"` : ''}.`
-            : `Stopped ${p.comm} at ${(p.fpMB / 1024).toFixed(0)} GB${s?.title ? ` from "${s.title}"` : ''}.`;
-      notify(`${detail} Details: ${join(LOG_DIR, 'kills.jsonl')}`);
+      if (!t) terminatedMap.set(p.pid, { at: now, cmd: p.cmd });
+      const g = groupOf(procs, p.pid, new Map());
+      const s = g.startsWith('cli:') ? getSession(g.slice(4)) : null;
+      const entry = {
+        pid: p.pid,
+        signal,
+        reason,
+        mb: p.fpMB,
+        ...(limitMB != null ? { limitMB } : {}),
+        ...(ports != null ? { ports } : {}),
+        ...(limitPorts != null ? { limitPorts } : {}),
+        ...(topSnap?.launchdPorts != null ? { launchdPorts: topSnap.launchdPorts } : {}),
+        ...(topSnap?.windowServerPorts != null ? { windowServerPorts: topSnap.windowServerPorts } : {}),
+        age: p.age,
+        g,
+        title: s?.title,
+        local: s?.local,
+        cwd: s?.cwd,
+        cmd: p.cmd.slice(0, 400),
+      };
+      kills.push(entry);
+      if (!t) {
+        const detail =
+          reason === 'login-items-leak'
+            ? `Stopped leaking LoginItems (${p.fpMB} MB${ports != null ? `, ${ports} ports` : ''}) to protect launchd.`
+            : reason === 'mach-ports'
+              ? `Stopped ${p.comm} at ${ports} Mach ports${s?.title ? ` from "${s.title}"` : ''}.`
+              : reason === 'orphaned-headless-browser'
+                ? `Stopped orphaned headless browser ${p.comm} (ppid=1, age ${p.age}).`
+                : `Stopped ${p.comm} at ${(p.fpMB / 1024).toFixed(0)} GB${s?.title ? ` from "${s.title}"` : ''}.`;
+        notifyFn(`${detail} Details: ${join(LOG_DIR, 'kills.jsonl')}`);
+      }
     }
   }
-  let warn = null;
+
   if (topSnap?.launchdPorts != null && topSnap.launchdPorts >= LAUNCHD_PORTS_WARN) {
     const topHolder = (topSnap.byPorts ?? []).find((r) => r.pid !== 1);
-    warn = `launchd ports=${topSnap.launchdPorts} (limit ${LAUNCHD_PORTS_WARN})${topHolder ? ` top=${topHolder.comm}:${topHolder.ports}` : ''}`;
-    if (Date.now() - lastLaunchdWarnAt >= LAUNCHD_WARN_COOLDOWN_MS) {
-      lastLaunchdWarnAt = Date.now();
-      notify(`launchd holds ${topSnap.launchdPorts} Mach ports (baseline ~5k). Top: ${topHolder ? `${topHolder.comm} (${topHolder.ports})` : 'unknown'}.`);
+    warns.push(
+      `launchd ports=${topSnap.launchdPorts} (limit ${LAUNCHD_PORTS_WARN})${topHolder ? ` top=${topHolder.comm}:${topHolder.ports}` : ''}`,
+    );
+    const lastAt = launchdWarnRef ? launchdWarnRef.at : lastLaunchdWarnAt;
+    if (now - lastAt >= LAUNCHD_WARN_COOLDOWN_MS) {
+      if (launchdWarnRef) launchdWarnRef.at = now;
+      else lastLaunchdWarnAt = now;
+      notifyFn(
+        `launchd holds ${topSnap.launchdPorts} Mach ports (baseline ~5k). Top: ${topHolder ? `${topHolder.comm} (${topHolder.ports})` : 'unknown'}.`,
+      );
     }
   }
-  return { kills, warn };
+
+  if (topSnap?.windowServerPorts != null) {
+    const suspects = windowServerSuspects(procs, topSnap, groups);
+    const wsRes = evaluateWindowServerAlert(wsState, {
+      now,
+      pid: topSnap.windowServerPid ?? null,
+      ports: topSnap.windowServerPorts,
+      ratePerMin: topSnap.windowServerRatePerMin ?? null,
+      suspects,
+    });
+    if (wsRes.warn) warns.push(wsRes.warn);
+    if (wsRes.notifyText) notifyFn(wsRes.notifyText);
+  }
+
+  const resolvedMobile = sim && emus ? { sim, emus } : simAndEmuStats(procs);
+  const mobileRes = evaluateSimAndEmu(mobileState, {
+    now,
+    sim: resolvedMobile.sim,
+    emus: resolvedMobile.emus,
+    mobileActive: hasActiveMobileWork(procs),
+    pressure,
+    allowShutdown: killMB > 0,
+    shutdownSimulators: shutdownSimulatorsFn,
+    killEmulator: killEmulatorFn,
+    notifyFn,
+  });
+  warns.push(...mobileRes.warns);
+  kills.push(...mobileRes.actions);
+
+  return { kills, warn: warns.length ? warns.join(' ; ') : null };
 }
 
 // --- loop ------------------------------------------------------------------
-mkdirSync(LOG_DIR, { recursive: true });
 let day = '';
 function logPath(now) {
   const d = now.toISOString().slice(0, 10);
@@ -387,16 +821,31 @@ function sample() {
   if (prev) {
     const secs = (started - prev.at) / 1000;
     rec.gapS = Math.round(secs * 10) / 10; // well over 10 means this logger itself was starved
-    for (const k of RATE_KEYS) if (vm[k] !== undefined && prev.vm[k] !== undefined) rec[`${k}MBps`] = Math.round((((vm[k] - prev.vm[k]) * PAGE) / MB / secs) * 10) / 10;
+    for (const k of RATE_KEYS) {
+      if (vm[k] !== undefined && prev.vm[k] !== undefined) {
+        rec[`${k}MBps`] = Math.round((((vm[k] - prev.vm[k]) * PAGE) / MB / secs) * 10) / 10;
+      }
+    }
   }
   rec.freeMB = Math.round((vm.freePages * PAGE) / MB);
   rec.compressedMB = Math.round((vm.cmpStored * PAGE) / MB);
   rec.compressorMB = Math.round((vm.cmpOccupied * PAGE) / MB);
   const procs = processes();
-  Object.assign(rec, attribute(procs));
+  const { summary, sim, emus } = attribute(procs);
+  Object.assign(rec, summary);
   const topSnap = tick % TOP_EVERY === 0 ? topSnapshot() : null;
-  if (topSnap) rec.top = topSnap;
-  const { kills, warn } = guard(procs, topSnap);
+  if (topSnap) {
+    const rate = updateWindowServerRate(wsHistory, started, topSnap.windowServerPid, topSnap.windowServerPorts);
+    if (rate !== null) topSnap.windowServerRatePerMin = rate;
+    rec.top = topSnap;
+  }
+  const { kills, warn } = guard(procs, topSnap, {
+    now: started,
+    pressure: rec.pressure,
+    groups: summary.groups,
+    sim,
+    emus,
+  });
   if (kills.length) {
     rec.kills = kills;
     appendFileSync(join(LOG_DIR, 'kills.jsonl'), kills.map((k) => `${JSON.stringify({ t: rec.t, ...k })}\n`).join(''));
@@ -411,5 +860,17 @@ function sample() {
   setTimeout(sample, Math.max(1000, INTERVAL_MS - (Date.now() - started)));
 }
 
-appStalls(); // start at the current end of the app log
-sample();
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    return fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+  }
+}
+
+if (isMain()) {
+  mkdirSync(LOG_DIR, { recursive: true });
+  appStalls(); // start at the current end of the app log
+  sample();
+}

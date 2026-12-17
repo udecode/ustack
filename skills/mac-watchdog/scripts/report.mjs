@@ -51,15 +51,30 @@ for (const r of recs) {
   if (r.app) for (const l of r.app) console.log(`    app: ${l}`);
   if (r.warn) console.log(`    warn: ${r.warn}`);
   for (const k of r.kills ?? []) {
-    const why = k.reason === 'mach-ports' ? `${k.ports} ports over ${k.limitPorts}` : k.reason === 'login-items-leak' ? `${k.mb}M${k.ports != null ? `/${k.ports}p` : ''} (login-items-leak)` : `${gb(k.mb)} over ${gb(k.limitMB)}`;
+    const why =
+      k.reason === 'mach-ports'
+        ? `${k.ports} ports over ${k.limitPorts}`
+        : k.reason === 'login-items-leak'
+          ? `${k.mb}M${k.ports != null ? `/${k.ports}p` : ''} (login-items-leak)`
+          : k.reason === 'orphaned-headless-browser'
+            ? `orphaned headless browser age=${k.age ?? '?'} ${k.mb}M`
+            : k.reason === 'idle-simulators'
+              ? `idle simulators ${gb(k.mb)} (${k.procs ?? '?'} procs, ${k.pressure ?? '?'})`
+              : k.reason === 'idle-android-emulator'
+                ? `idle emulator ${k.serial ?? ''} ${gb(k.mb)} age=${k.age ?? '?'}`
+                : `${gb(k.mb)} over ${gb(k.limitMB)}`;
     console.log(`    kill: ${k.signal} pid=${k.pid} ${why} ${k.title ?? k.g} ${k.cmd.slice(0, 120)}`);
   }
   if (detail) {
     for (const g of r.groups) console.log(`    group ${gb(g.mb).padStart(6)} n=${String(g.n).padStart(3)} ${label(g)} (${g.local ?? g.g}) biggest=${g.biggest}`);
     for (const b of r.big) console.log(`    big   ${gb(b.mb).padStart(6)} pid=${b.pid} age=${b.age} ${b.g} ${b.cmd.slice(0, 120)}`);
+    if (r.sim) console.log(`    sim   ${gb(r.sim.mb)} n=${r.sim.n}`);
+    if (r.emu) console.log(`    emu   ${gb(r.emu.mb)} n=${r.emu.n} maxAge=${r.emu.maxAgeH}h`);
     if (r.top) {
       const ld = r.top.launchdPorts != null ? ` launchdPorts=${r.top.launchdPorts}` : '';
-      console.log(`    top   ${r.top.phys}${ld}`);
+      const wsRate = r.top.windowServerRatePerMin != null ? ` (${r.top.windowServerRatePerMin >= 0 ? '+' : ''}${r.top.windowServerRatePerMin}/m)` : '';
+      const ws = r.top.windowServerPorts != null ? ` wsPorts=${r.top.windowServerPorts}${wsRate}` : '';
+      console.log(`    top   ${r.top.phys}${ld}${ws}`);
       for (const t of r.top.rows.slice(0, 6)) console.log(`    top   ${gb(t.mb).padStart(6)} +cmprs ${gb(t.cmprsMB)}${t.ports != null ? ` ports=${t.ports}` : ''} pid=${t.pid} ${t.comm}`);
       if (r.top.byPorts?.length) console.log(`    ports ${r.top.byPorts.slice(0, 5).map((p) => `${p.comm}:${p.ports}`).join(' | ')}`);
     }

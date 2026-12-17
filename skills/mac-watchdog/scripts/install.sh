@@ -35,7 +35,8 @@ if [[ -n $other ]]; then
   exit 1
 fi
 
-NODE=$(command -v node) || { print -u2 "node is not on PATH"; exit 1; }
+NODE_RAW=$(command -v node) || { print -u2 "node is not on PATH"; exit 1; }
+NODE=$(realpath "$NODE_RAW" 2>/dev/null || print -r -- "$NODE_RAW")
 command -v cc >/dev/null || { print -u2 "cc is missing: run xcode-select --install, then this again"; exit 1; }
 
 mkdir -p "$DEST" "$LOGS" "${PLIST:h}"
