@@ -134,6 +134,7 @@ test('audit detects user skills, standalone installed copy without sync-pstack, 
     agents: '# App\n\nRead CODING_STANDARDS.md and docs/guide.md. Vendor skills (rate-limiter-flexible) are references.\n',
     files: {
       '.agents/pstack.json': '{ "tag": "v9.9.9" }\n',
+      '.agents/pstack/rules/tests.md': `# Tests\n\n${block}\n`,
       'CODING_STANDARDS.md': 'Use `$cross-review` for a hand-off.\n',
       'docs/guide.md': 'See [the lanes](../only-rule-rel/lanes.md).\n',
       '.agents/rules/a.mdc': `# A\n\n${duplicates}\n`,
