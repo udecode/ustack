@@ -24,7 +24,7 @@
 | Skill | Purpose |
 | --- | --- |
 | [loop](skills/loop/SKILL.md) | Run a lightweight persistent goal loop via T3 Workflows (worker -> deterministic goalCmd -> finish-line "Nothing forgot / Is that best?" challenge, delegating code reviews and landing to pstack). Use for /loop, persistent mode, "go all phases without pause", or multi-turn goals with a clear check command. |
-| [pandora](skills/pandora/SKILL.md) | Run Pandora's Box v10 via T3 Workflows (Redesign-from-First-Principles loop with verifyCmd build/UX gate, durable landing verification, stop-after-round control, 5-round plateau stop, and milestone 3-model review + Blind Challenger). |
+| [pandora](skills/pandora/SKILL.md) | Run Pandora's Box v10 via T3 Workflows (first-principles loop, verifyCmd gate, durable land checks, stop-after-round, 5-round plateau pause, 3-model review + Blind Challenger). |
 | [passwords](skills/passwords/SKILL.md) | Set up unattended 1Password access on a Mac or sign in to websites and apps without repeated human approvals. Use for new-device setup, passwords, authenticator codes, email or SMS verification, passkey alternatives, and blocked logins. |
 | [redo](skills/redo/SKILL.md) | Redo a prior pstack run at a higher effort or stronger model, treating its plan as a draft and rerunning only units below target. Use for \"redo <plan, page or PR>\" or a Babysit levels failure. |
 | [start](skills/start/SKILL.md) | Launch one or more standalone top-level T3 Code worktree threads (`t3_thread_launch` / `create_threads`) from a short prompt or the current chat's agreed plan. Use for /start, /start <task>, or spinning off independent work. |
