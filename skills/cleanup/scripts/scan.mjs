@@ -458,14 +458,36 @@ function main(argv) {
   const sessions = sessionsFile ? JSON.parse(readFileSync(sessionsFile, 'utf8')) : [];
   const cleanLandedOnly = argv.includes('--clean-landed-only');
   const many = argv.includes('--repos');
-  const results = (many ? checkoutsIn(resolve(value('--repos'))) : [repo]).map((each) =>
-    argv.includes('--delete')
-      ? deleteSafe({ repo: each, sessions, cleanLandedOnly })
-      : scan({ repo: each, sessions, sizes: !argv.includes('--no-sizes'), worktreesOnly: cleanLandedOnly })
-  );
+  const targets = many ? checkoutsIn(resolve(value('--repos'))) : [repo];
+  const results = [];
+  let failed = false;
+  for (const each of targets) {
+    try {
+      results.push(
+        argv.includes('--delete')
+          ? deleteSafe({ repo: each, sessions, cleanLandedOnly })
+          : scan({ repo: each, sessions, sizes: !argv.includes('--no-sizes'), worktreesOnly: cleanLandedOnly })
+      );
+    } catch (error) {
+      if (!many) throw error;
+      failed = true;
+      const message = String(error?.message ?? error).trim() || String(error);
+      console.error(`scan.mjs: failed for ${each}: ${message}`);
+      results.push({ error: message, items: [], main: each });
+    }
+  }
   if (argv.includes('--json')) console.log(JSON.stringify(many ? results : results[0], null, 2));
-  else console.log(results.map((result) => (many ? `## ${result.main}\n${render(result)}` : render(result))).join('\n\n'));
-  return 0;
+  else {
+    console.log(
+      results
+        .map((result) => {
+          const body = result.error ? `ERROR  ${result.error}` : render(result);
+          return many ? `## ${result.main}\n${body}` : body;
+        })
+        .join('\n\n')
+    );
+  }
+  return failed ? 1 : 0;
 }
 
 // exitCode instead of exit, so a long report piped elsewhere finishes writing.

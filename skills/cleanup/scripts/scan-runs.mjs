@@ -1,5 +1,7 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 import {
   HOUR,
@@ -23,6 +25,78 @@ const TIMESTAMPED_RUN = /^\d{4}-\d{2}-\d{2}T\d{2}[:-]\d{2}/u;
 const DAY_PREFIX = /^(\d{4}-\d{2}-\d{2})/u;
 const DAY_SEGMENT = /(?:^|\/)(\d{4}-\d{2}-\d{2})(?:\/|$)/u;
 const LOCAL_CI_RUN_KINDS = new Set(['red', 'flake', 'passed', 'green', 'broken']);
+const CITED_CHUNK_BYTES = 4 * 1024 * 1024;
+
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+
+function flushCitedText(text, limit, overlap, pushUnique, final) {
+  let pending = text;
+  while (pending.length > limit) {
+    const nl = pending.lastIndexOf('\n', limit);
+    if (nl > overlap) {
+      pushUnique(pending.slice(0, nl));
+      pending = pending.slice(nl + 1);
+    } else {
+      pushUnique(pending.slice(0, limit));
+      pending = pending.slice(limit - overlap);
+    }
+  }
+  if (final && pending) {
+    pushUnique(pending);
+    return '';
+  }
+  return pending;
+}
+
+// Content-deduped bounded chunks preserve exact substring matching without
+// concatenating duplicate worktree logs into one V8-limit-exceeding string.
+function collectCitedChunks(paths, extraTexts, maxChunkBytes = CITED_CHUNK_BYTES) {
+  const limit = Math.max(64, maxChunkBytes);
+  const overlap = Math.min(4096, Math.floor(limit / 4));
+  const seen = new Set();
+  const chunks = [];
+  const pushUnique = (chunk) => {
+    if (!chunk) return;
+    const hash = sha256(chunk);
+    if (seen.has(hash)) return;
+    seen.add(hash);
+    chunks.push(chunk);
+  };
+  for (const path of paths) {
+    try {
+      const stat = statSync(path);
+      if (!stat.isFile() || stat.size === 0) continue;
+      if (stat.size <= limit) {
+        const buf = readFileSync(path);
+        if (buf.length === 0) continue;
+        if (buf.length <= limit) {
+          const hash = sha256(buf);
+          if (!seen.has(hash)) {
+            seen.add(hash);
+            chunks.push(buf.toString('utf8'));
+          }
+        } else {
+          flushCitedText(buf.toString('utf8'), limit, overlap, pushUnique, true);
+        }
+        continue;
+      }
+      const fd = openSync(path, 'r');
+      try {
+        const buf = Buffer.allocUnsafe(limit);
+        const decoder = new StringDecoder('utf8');
+        let pending = '';
+        for (let n = readSync(fd, buf, 0, limit, null); n > 0; n = readSync(fd, buf, 0, limit, null)) {
+          pending = flushCitedText(pending + decoder.write(buf.subarray(0, n)), limit, overlap, pushUnique, false);
+        }
+        flushCitedText(pending + decoder.end(), limit, overlap, pushUnique, true);
+      } finally {
+        closeSync(fd);
+      }
+    } catch {}
+  }
+  for (const text of extraTexts) flushCitedText(text, limit, overlap, pushUnique, true);
+  return chunks;
+}
 
 const ignoresTmp = (main) => {
   try {
@@ -222,7 +296,7 @@ function activeCeoCited(main) {
       if (active.length > 0) chunks.push(JSON.stringify(active));
     } catch {}
   }
-  return chunks.join('\n');
+  return chunks;
 }
 
 const isActiveLedgerFile = (entry, fullPath, now) =>
@@ -238,7 +312,7 @@ const isActiveLedgerFile = (entry, fullPath, now) =>
 // (such as local-ci/ or pandora-measure/) are judged per child run so rolling
 // directories expire old runs without touching loose sibling files or active
 // evidence.
-export function runFolders(main, now, extraCheckouts = []) {
+export function runFolders(main, now, extraCheckouts = [], { maxChunkBytes = CITED_CHUNK_BYTES } = {}) {
   const root = runRoot(main);
   const companion = companionOf(main);
   const checkouts = [];
@@ -259,6 +333,16 @@ export function runFolders(main, now, extraCheckouts = []) {
   const mainTracked = root ? trackedArtifactRoots(main, root, companion) : new Set();
   for (const checkout of checkouts) {
     const isMain = checkout === main;
+    if (root) {
+      const plans = join(checkout, dirname(root));
+      try {
+        for (const name of readdirSync(plans)) {
+          if (!name.endsWith('.decisions.tsv')) continue;
+          const logPath = join(plans, name);
+          if (now - (statOrNull(logPath)?.mtimeMs ?? 0) < WEEK * HOUR) decisionLogs.push(logPath);
+        }
+      } catch {}
+    }
     const roots = [root, isMain && mainIgnoresTmp ? '.tmp' : null].filter(
       (each) => each && existsSync(join(checkout, each))
     );
@@ -271,14 +355,6 @@ export function runFolders(main, now, extraCheckouts = []) {
         if (seenArtifactDirs.has(realDir)) continue;
         seenArtifactDirs.add(realDir);
         artifactDirs.push(baseDir);
-        const plans = join(checkout, dirname(root));
-        try {
-          for (const name of readdirSync(plans)) {
-            if (!name.endsWith('.decisions.tsv')) continue;
-            const logPath = join(plans, name);
-            if (now - (statOrNull(logPath)?.mtimeMs ?? 0) < WEEK * HOUR) decisionLogs.push(logPath);
-          }
-        } catch {}
       }
       let dirEntries;
       try {
@@ -304,18 +380,9 @@ export function runFolders(main, now, extraCheckouts = []) {
     }
   }
   if (!root || artifactDirs.length === 0) {
-    return { artifactDirs, cited: '', entries, localCi: null, main, root };
+    return { artifactDirs, cited: [], entries, localCi: null, main, root };
   }
-  const cited = [...activeLedgers, ...decisionLogs]
-    .map((path) => {
-      try {
-        return readFileSync(path, 'utf8');
-      } catch {
-        return '';
-      }
-    })
-    .concat(activeCeoCited(main))
-    .join('\n');
+  const cited = collectCitedChunks([...activeLedgers, ...decisionLogs], activeCeoCited(main), maxChunkBytes);
   return { artifactDirs, cited, entries, localCi: localCiProtected(main), main, root };
 }
 
@@ -327,7 +394,7 @@ function isLocalCiDay(entry, run) {
 
 function isCitedRun(entry, run) {
   const rel = relative(entry.checkout, entry.path);
-  if (run.cited.includes(rel)) return true;
+  if (run.cited.some((chunk) => chunk.includes(rel))) return true;
   const { localCi } = run;
   if (!localCi) return false;
   if (localCi.paths.some((ref) => ref.includes(rel))) return true;

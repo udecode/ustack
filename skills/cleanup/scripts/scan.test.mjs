@@ -133,6 +133,31 @@ test('scan respects agent folders/branches, --repos discovery, submodules, neste
   git(join(repos, 'with'), 'worktree', 'add', '-q', '-b', 'w', join(repos, 'with-w'));
   const out = execFileSync('node', [SCAN, '--repos', repos, '--no-sizes'], { cwd: repos, encoding: 'utf8' });
   assert.ok(out.includes(`## ${join(repos, 'with')}\n`) && out.includes(join(repos, 'with-w')) && !out.includes(join(repos, 'without')));
+
+  // --repos isolates a failing repo, still processes subsequent repos, reports the error, and exits nonzero.
+  const isoRepos = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-repos-iso-')));
+  for (const name of ['a-broken', 'z-good']) {
+    mkdirSync(join(isoRepos, name));
+    git(join(isoRepos, name), 'init', '-q', '-b', 'next');
+    git(join(isoRepos, name), '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'base');
+    git(join(isoRepos, name), 'worktree', 'add', '-q', '-b', `${name}-w`, join(isoRepos, `${name}-w`));
+  }
+  writeFileSync(join(isoRepos, 'a-broken', '.git', 'worktrees', 'a-broken-w', 'index'), 'corrupt-index');
+  const isoText = spawnSync(process.execPath, [SCAN, '--repos', isoRepos, '--no-sizes'], { cwd: isoRepos, encoding: 'utf8' });
+  assert.equal(isoText.status, 1);
+  assert.ok(isoText.stderr.includes(join(isoRepos, 'a-broken')), isoText.stderr);
+  assert.ok(isoText.stdout.includes(`## ${join(isoRepos, 'a-broken')}\nERROR  `), isoText.stdout);
+  assert.ok(isoText.stdout.includes(`## ${join(isoRepos, 'z-good')}\n`) && isoText.stdout.includes(join(isoRepos, 'z-good-w')), isoText.stdout);
+
+  const isoJson = spawnSync(process.execPath, [SCAN, '--repos', isoRepos, '--no-sizes', '--json'], { cwd: isoRepos, encoding: 'utf8' });
+  assert.equal(isoJson.status, 1);
+  assert.ok(isoJson.stderr.includes(join(isoRepos, 'a-broken')), isoJson.stderr);
+  const parsed = JSON.parse(isoJson.stdout);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].main, join(isoRepos, 'a-broken'));
+  assert.ok(typeof parsed[0].error === 'string' && parsed[0].error.length > 0);
+  assert.equal(parsed[1].main, join(isoRepos, 'z-good'));
+  assert.ok(parsed[1].items.some((item) => item.path === join(isoRepos, 'z-good-w')));
 });
 
 test('--landed verifies checkout parity, concurrent patches, staged/duplicate/case/symlink/build-log hazards, and pstack artifacts/squashes', () => {

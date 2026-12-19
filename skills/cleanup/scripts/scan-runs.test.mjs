@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { age, ageTree, fixture, git, pstackFixture, realLsof } from './scan-test-support.mjs';
+import { runFacts, runFolders } from './scan-runs.mjs';
 import { deleteSafe, scan } from './scan.mjs';
 
 test('run folders strip after 1 day and expire after 3 unless cited; loose files, stale ledgers, CEO refs, and budget eviction behave safely; ignored .tmp expires safely while keeping unpushed/stashed/broken clones', () => {
@@ -365,4 +366,70 @@ test('artifact retention spans kept worktrees, expands ISO-timestamped run conta
       existsSync(trackedDir) &&
       existsSync(mainTrackedInWt)
   );
+});
+
+test('content-deduped bounded cited chunks collapse duplicate worktree logs while protecting descendants, loose files, dated children, .tmp, boundary-straddling refs, and divergent edits', () => {
+  const f = pstackFixture();
+  const wt2 = join(f.root, 'wt2');
+  git(f.main, 'worktree', 'add', '-q', '-b', 'wt2', wt2);
+  const sessions = [...f.sessions, { cwd: wt2, isArchived: false, title: 'wt2' }];
+  const runs = join(f.main, 'docs', 'plans', 'artifacts');
+  const tmpDir = join(f.main, '.tmp');
+  writeFileSync(join(f.main, '.git', 'info', 'exclude'), '.tmp/\n');
+
+  const mkAged = (dir, file) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, file), 'evidence\n');
+    ageTree(dir, 4);
+    return dir;
+  };
+  const descendantRun = mkAged(join(runs, 'descendant-run'), 'proof.log');
+  const boundaryRun = mkAged(join(runs, 'boundary-straddle-run'), 'proof.log');
+  const datedDay = mkAged(join(runs, 'local-ci', '2026-11-18'), 'ci.log');
+  const tmpCopy = mkAged(join(tmpDir, 'cited-copy'), 'result.json');
+  const wt2Only = mkAged(join(runs, 'wt2-only'), 'proof.log');
+  const uncited = mkAged(join(runs, 'uncited-run'), 'proof.log');
+  const looseCited = join(runs, 'loose-cited.html');
+  writeFileSync(looseCited, '<html>keep</html>\n');
+  age(looseCited, 4);
+
+  // Single long line places the boundary-straddle-run path across the 256-char chunk split.
+  const longLine = `${'x'.repeat(240)}docs/plans/artifacts/boundary-straddle-run/proof.log${'y'.repeat(120)}`;
+  const sharedLog = [
+    `row1\tdocs/plans/artifacts/descendant-run/proof.log`,
+    `row2\tdocs/plans/artifacts/loose-cited.html`,
+    `row3\tdocs/plans/artifacts/local-ci/2026-11-18/ci.log`,
+    `row4\t.tmp/cited-copy/result.json`,
+    longLine,
+  ].join('\n');
+  for (const checkout of [f.main, f.open, wt2]) {
+    mkdirSync(join(checkout, 'docs', 'plans'), { recursive: true });
+    writeFileSync(join(checkout, 'docs', 'plans', 'shared.decisions.tsv'), sharedLog);
+  }
+
+  const now = Date.now();
+  const singleChunks = runFolders(f.main, now, [], { maxChunkBytes: 256 }).cited;
+  const dupedRun = runFolders(f.main, now, [f.open, wt2], { maxChunkBytes: 256 });
+  assert.ok(Array.isArray(dupedRun.cited) && dupedRun.cited.length > 1, 'large log splits into multiple bounded chunks');
+  assert.equal(dupedRun.cited.length, singleChunks.length, 'identical logs across worktrees dedupe to one copy');
+  assert.ok(dupedRun.cited.every((chunk) => chunk.length <= 256), 'every chunk stays within maxChunkBytes');
+  const ctx = { cwds: [], now, worktrees: [] };
+  assert.equal(runFacts({ checkout: f.main, path: boundaryRun }, ctx, dupedRun).cited, true, 'citation straddling chunk boundary stays protected');
+
+  // Divergent edits with the same filename in a second worktree must both be scanned.
+  writeFileSync(join(f.open, 'docs', 'plans', 'divergent.decisions.tsv'), 'row\tother-unrelated\n');
+  writeFileSync(join(wt2, 'docs', 'plans', 'divergent.decisions.tsv'), 'row\tdocs/plans/artifacts/wt2-only/proof.log\n');
+
+  const runMap = Object.fromEntries(
+    scan({ repo: f.main, sessions, sizes: false })
+      .items.filter((i) => i.kind === 'run')
+      .map((i) => [i.path, `${i.verdict} ${i.action ?? ''}`.trim()])
+  );
+  assert.deepEqual(runMap, { [uncited]: 'safe expire' });
+
+  deleteSafe({ repo: f.main, sessions });
+  assert.ok(!existsSync(uncited), 'uncited run expires');
+  for (const kept of [descendantRun, boundaryRun, datedDay, tmpCopy, wt2Only, looseCited]) {
+    assert.ok(existsSync(kept), `expected ${kept} to remain protected`);
+  }
 });
