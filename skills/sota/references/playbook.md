@@ -28,6 +28,9 @@ for sym in <suspected_legacy_symbols>; do
   cnt=$(rg -l "\b${sym}\b" apps private-apps packages --glob '!<origin-pkg>/**' 2>/dev/null | wc -l | tr -d ' ')
   printf "%-32s %4s external files\n" "$sym" "$cnt"
 done
+
+# 4. Single-file monolith & intra-package ghost-bridge hunt (>3k LOC files + duplicate layer filenames)
+find packages/*/src -type f \( -name '*.ts' -o -name '*.tsx' \) ! -name '*.test.*' ! -name '*.spec.*' -exec wc -l {} + | sort -rn | head -n 30
 ```
 
 ## 2. Raw-source saturation research contract
@@ -43,21 +46,22 @@ Never stop at the first peer finding or rely on web-search summaries. For non-tr
   - `sota-architecture-master-synthesis.md`: maps every winning `adopt_w1`/`adopt_w2`/`adopt_next` insight directly onto wave interfaces and flags any low-confidence or assumption-sensitive calls explicitly.
 - **Stop condition (true saturation + pushback):** Minimum `4` rounds (deep corpus rounds plus at least one explicit `saturation_hunt` round that both hunts for missed sources AND stress-tests prior rejections/assumptions, confirming `newTierSOrACount === 0`, `reopenedVerdicts === 0`, and `openLeadsRemaining === 0`), verified by a deterministic script plus an independent blind `@xhigh` challenger trying to break both completeness and prior verdicts.
 
-## 3. Bridge and bloat taxonomy (what to hunt)
+## 3. Bridge, monolith, and anti-cowardice taxonomy (what to hunt)
 
 1. **Dual-engine hydration bridge:** A lean kernel wired to a legacy monolith via global registries (`attachLegacy*`, `installFull*`, `isLean*` dispatch).
 2. **Dual runtime / dual renderer:** A fast native controller coexisting with a legacy reconciliation tree behind prop-triggered fallbacks (`renderLeaf`, legacy slots, compat modes).
-3. **Cross-package mirror bridge:** Package B wraps Package A via private internal channels, duplicates compilers, and re-exports mirror subpaths. Cure: one package with unidirectional internal layers enforced by import-DAG lint.
-4. **Heavy-by-default coupling:** Niche enterprise/multi-user machinery (collab rebase, wire envelopes, migration layers) loaded on every minimal local boot instead of opt-in subpaths.
+3. **Cross-package mirror bridge and intra-package ghost bridge:** Package B wraps Package A via private internal channels, duplicates compilers, and re-exports mirror subpaths, OR a prior package merge left duplicate internal layers inside one package (e.g. `framework/` duplicating `core/schema.ts`, `core/input-rules.ts`, `core/editor-api.ts`, or `view-stages/registry-*` translating old component props). Cure: one canonical layer per concern enforced by import-DAG lint.
+4. **Heavy-by-default coupling and method-bag tax:** Niche machinery or giant runtime method bags (`editor.read.*`, `tx.*`, `editor.api.*`) attached to one object so every consumer pays for unused methods across every plugin. Prefer pure tree-shakeable functions plus one uniform command/facet override registry when optimizing for AI-agent ergonomics, override capability, and small all-usage bundles.
 5. **Inherited wrong mechanism:** Emulating platform/browser physics in JS instead of splitting native vs engine ownership cleanly (e.g. intercept-everything input handlers growing thousands of browser guards).
-6. **Folder-relocation shell game:** Hitting a LOC cap by moving files into excluded directories (`framework/`, `view-stages/`) or hiding bundle weight behind dynamic `import()` chunks or benchmark-only entrypoints.
-7. **Defensive test lock-in:** Unit tests asserting old internal bridge shapes or old-physics DOM quirks that block deletion.
+6. **Bundle-shifting and folder-relocation shell games (strictly banned):** Hitting a minimal bundle cap by pushing or duplicating abstraction weight into plugins or consumer entries so real multi-plugin apps get heavier, moving files into excluded directories (`framework/`, `view-stages/`), or hiding bundle weight behind dynamic `import()` chunks or benchmark-only entrypoints.
+7. **Feature monoliths (`>3k LOC` single files):** Giant single-file feature barrels (`authored/index.ts`, `table/index.ts`, `pagination/index.ts`, `comments/index.ts`) that inflate real multi-plugin bundles and exhaust agent context windows even when the minimal kernel is small.
+8. **Codemod avoidance and defensive test lock-in:** Rejecting a cleaner, more tree-shakeable, more agent-ergonomic shape just because it requires a multi-thousand-site mechanical codemod or rewrites coupled old-physics tests. Mechanical codemods are cheap for agents; wrong abstractions and duplicate layers compound forever.
 
 ## 4. Shift-Left pre-land gates and anti-stagnation waves
 
 Encode all four gates into the wave verifier **before** Wave 1 edits code:
 
-1. **Honest total-closure and inclusive LOC gate:** Single-file `splitting: false` gzip caps on every real consumer entrypoint (not only minimal harnesses), `0` lazy chunks, `0` runtime dynamic `import()` cheats, and inclusive LOC counting every moved/wrapper directory.
+1. **Honest all-usage total-closure and inclusive LOC gate:** Single-file `splitting: false` gzip caps on BOTH minimal AND real multi-plugin consumer entrypoints (never shrinking minimal at the expense of real plugin apps), `0` lazy chunks, `0` runtime dynamic `import()` cheats, and inclusive LOC counting every moved/wrapper directory.
 2. **Fast cross-browser / platform failure-cluster canary:** Run the targeted specs covering top real platform failure clusters (e.g. WebKit + Firefox + mobile) pre-land on every wave instead of waiting for closeout.
 3. **Fast 1-round runtime perf canary:** Run a quick 1-round perf smoke on key workloads pre-land on every wave so speed regressions fail immediately, keeping the heavy multi-round idle-CPU benchmark once at publish.
 4. **Full async-CI failure slice pre-land:** Every suite that can revert trunk post-land runs blocking before landing.
