@@ -328,7 +328,7 @@ Saved commit patch file (read directly, do not edit any files): \`${args.patchPa
 
 CODE CORRECTNESS REVIEW PROTOCOL:
 1. Call \`orchestrator_capabilities\`, then fan out TWO read-only code correctness review seats in parallel via \`delegate_task\` (passing the commit SHA, patch path, goal, and allowed doors):
-   - Seat 2 (Codex): \`codex\` / \`gpt-6.3-astra\` (\`reasoningEffort: "xhigh"\`)
+   - Seat 2 (Codex): \`codex\` / \`gpt-6.3-astra\` (\`reasoningEffort: "high"\`)
    - Seat 3 (Claude): \`claudeAgent\` / \`claude-fable-5-2\` (\`effort: "high"\`)
    End your turn without submitting output while waiting for those two delegates; submit only after both seats return.
 2. Run your own independent lead review in parallel while those two seats run, checking:

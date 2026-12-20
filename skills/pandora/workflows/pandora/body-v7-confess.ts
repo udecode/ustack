@@ -370,6 +370,7 @@ export function runV7ConfessPhase(args: {
                 { cwd: init.projectRoot }
               );
             }
+            const resolvedWorker = resolveAntigravityModel(ctx.workerModel);
             const startArgs = [
               'thread',
               'start',
@@ -380,11 +381,11 @@ export function runV7ConfessPhase(args: {
               '--branch',
               state.currentBranch,
               '--provider',
-              resolveAntigravityModel(ctx.workerModel).instanceId,
+              resolvedWorker.instanceId,
               '--model',
-              ctx.workerModel.model,
+              resolvedWorker.model,
             ];
-            for (const opt of ctx.workerModel.options ?? []) {
+            for (const opt of resolvedWorker.options ?? []) {
               startArgs.push('--option', `${opt.id}=${String(opt.value)}`);
             }
             startArgs.push('--json', init.projectRoot, '-');

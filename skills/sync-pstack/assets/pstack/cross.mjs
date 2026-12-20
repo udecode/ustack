@@ -162,7 +162,8 @@ const scratchBrief = (project, browser, prompt) =>
 // killed and abandoned at the deadline.
 export async function ask(runtime, prompt, { cwd = process.cwd(), effortRoot = cwd, timeout, idle = IDLE_SECONDS, model = MODELS[runtime], effort, hooks = false, userConfig = false, readDirs = [], bypass = false, reach = false, offline = false } = {}) {
   const max = maxEffort(effortRoot);
-  effort = capEffort(effort ?? max, max);
+  const cap = runtime === 'codex' ? (max ? capEffort('high', max) : 'high') : max;
+  effort = effort || max ? capEffort(effort ?? cap, cap) : undefined;
   const managed = runtime === 'codex' && !bypass && !reach && managedCodexConfig();
   if (managed) return { runtime, ok: false, text: `${managed} would still load over the command line; refusing to run` };
   const scratch = reach;

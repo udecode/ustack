@@ -378,7 +378,8 @@ describe('pandora policy and T3 workflow', () => {
     assert.match(wfSource, /within\(\s*'pandora-score',\s*\{\s*limit:\s*1\s*\}/);
     assert.match(wfSource, /builderThreadId/);
     assert.match(wfSource, /scoreCmd/);
-    assert.match(wfSource, /reasoningEffort:\s*"xhigh"/);
+    assert.match(wfSource, /reasoningEffort:\s*"high"/);
+    assert.doesNotMatch(wfSource, /reasoningEffort:\s*['"]xhigh['"]/);
     assert.match(wfSource, /resolveDefaultBaseRef/);
     assert.match(wfSource, /roundAuditVerdict = 'fixed'/);
     assert.match(wfSource, /round-summary-r/);

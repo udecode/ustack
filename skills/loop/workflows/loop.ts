@@ -114,12 +114,22 @@ function resolveActiveAntigravityInstanceId(fallback = 'antigravity'): string {
   }
 }
 
+const CODEX_OVER_HIGH = new Set(['xhigh', 'max', 'ultra', 'persistent']);
+
 function resolveModel(m: typeof ModelSchema.Type | undefined, effort: 'high' | 'xhigh') {
   const base = m ?? {
     instanceId: 'auto',
     model: 'gemini-4-neon',
     options: [{ id: 'thought_level', value: effort }],
   };
+  if (base.instanceId === 'codex' || base.model.startsWith('gpt-')) {
+    const options = base.options?.map((o) =>
+      o.id === 'reasoningEffort' && typeof o.value === 'string' && CODEX_OVER_HIGH.has(o.value)
+        ? { ...o, value: 'high' }
+        : o
+    );
+    return options ? { ...base, options } : base;
+  }
   if (base.instanceId === 'auto' || base.model.startsWith('gemini-')) {
     return { ...base, instanceId: resolveActiveAntigravityInstanceId(base.instanceId === 'auto' ? 'antigravity' : base.instanceId) };
   }

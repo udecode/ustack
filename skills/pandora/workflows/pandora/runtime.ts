@@ -24,7 +24,7 @@ export const DEFAULT_LIGHT_MODEL = {
 export const DEFAULT_CHALLENGER_MODEL = {
   instanceId: 'codex',
   model: 'gpt-6.3-astra',
-  options: [{ id: 'reasoningEffort', value: 'xhigh' }],
+  options: [{ id: 'reasoningEffort', value: 'high' }],
 };
 
 export const FALLBACK_CHALLENGER_MODEL = {
@@ -152,9 +152,19 @@ export function resolveActiveAntigravityInstanceId(fallback = 'antigravity'): st
   return fallback;
 }
 
-export function resolveAntigravityModel<T extends { instanceId: string; model: string }>(
-  model: T
-): T {
+const CODEX_OVER_HIGH = new Set(['xhigh', 'max', 'ultra', 'persistent']);
+
+export function resolveAntigravityModel<
+  T extends { instanceId: string; model: string; options?: ReadonlyArray<{ id: string; value: string | boolean }> }
+>(model: T): T {
+  if (model.instanceId === 'codex' || model.model.startsWith('gpt-')) {
+    const options = model.options?.map((o) =>
+      o.id === 'reasoningEffort' && typeof o.value === 'string' && CODEX_OVER_HIGH.has(o.value)
+        ? { ...o, value: 'high' }
+        : o
+    );
+    return options ? ({ ...model, options } as T) : model;
+  }
   const pool = loadAntigravityPool();
   const isAuto = !model.instanceId || model.instanceId === 'auto';
   const isCoolingAg =
