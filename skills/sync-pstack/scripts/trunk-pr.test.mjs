@@ -195,3 +195,39 @@ test('land --dry runs config landChecks without committing and enforces 55m dead
   assert.equal(deadline.status, 1);
   assert.match(deadline.stderr, /land\.mjs --dry stopped .* at 55 minutes into the run/u);
 });
+
+test('land --dry passes proposed message via PSTACK_LAND_MESSAGE_FILE even over a stale local commit, and real land unsets it', () => {
+  const fixture = trunk();
+  const { dir, clone, message } = fixture;
+  git(clone, 'config', 'pstack.delivery', 'push');
+  const seenDry = join(dir, 'seen-dry');
+  const seenReal = join(dir, 'seen-real');
+  const config = JSON.parse(readFileSync(join(clone, '.agents/pstack.json'), 'utf8'));
+  config.landChecks = [
+    `node -e 'const fs=require("node:fs"); const f=process.env.PSTACK_LAND_MESSAGE_FILE; fs.writeFileSync(${JSON.stringify(seenDry)}, f ? fs.readFileSync(f, "utf8") : "");'`,
+  ];
+  writeFileSync(join(clone, '.agents/pstack.json'), JSON.stringify(config));
+  writeFileSync(join(clone, 'c.txt'), 'one\n');
+
+  const proposed = 'feat(a): proposed dry message\n\nTeam: Plain summary.';
+  const firstDry = helper('land.mjs', clone, ['--message', message(proposed), '--dry']);
+  assert.equal(firstDry.status, 0, firstDry.stderr);
+  assert.equal(readFileSync(seenDry, 'utf8'), `${proposed}\n`);
+
+  // Commit a stale local message, then pass a different proposed message to --dry.
+  git(clone, 'add', 'c.txt');
+  git(clone, 'commit', '-m', 'feat(a): stale local commit\n\nTeam: StaleMessageSymbol.');
+  const corrected = 'feat(a): corrected message\n\nTeam: Corrected plain summary.';
+  const secondDry = helper('land.mjs', clone, ['--message', message(corrected), '--dry']);
+  assert.equal(secondDry.status, 0, secondDry.stderr);
+  assert.equal(readFileSync(seenDry, 'utf8'), `${corrected}\n`);
+
+  // Real land unsets PSTACK_LAND_MESSAGE_FILE even when present in the caller environment.
+  config.landChecks = [
+    `node -e 'const fs=require("node:fs"); fs.writeFileSync(${JSON.stringify(seenReal)}, process.env.PSTACK_LAND_MESSAGE_FILE ?? "UNSET");'`,
+  ];
+  writeFileSync(join(clone, '.agents/pstack.json'), JSON.stringify(config));
+  const realLand = helper('land.mjs', clone, ['--message', message(corrected)], { PSTACK_LAND_MESSAGE_FILE: '/tmp/stale-env-msg' });
+  assert.equal(realLand.status, 0, realLand.stderr);
+  assert.equal(readFileSync(seenReal, 'utf8'), 'UNSET');
+});

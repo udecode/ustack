@@ -16,7 +16,7 @@
 // and runs checks in their own process group with PSTACK_LAND_CHECK=1.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,6 +76,7 @@ const must = (...args) => {
   return run.stdout.trim();
 };
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+const tempFile = (name, text) => { const file = join(mkdtempSync(join(tmpdir(), 'land-')), name); if (text !== undefined) writeFileSync(file, text); return file; };
 
 // GitHub sometimes declines a push with GH006 and no reason, then accepts a push of the same change later, sometimes more than an hour later.
 function declinedWithoutReason(stderr) {
@@ -354,7 +355,7 @@ const rebuilt = new Set();
 
 function worktreeTree(prefix = [], add = '--all') {
   const run = (args, env) => spawnSync('git', [...prefix, ...args], { encoding: 'utf8', env });
-  const index = join(mkdtempSync(join(tmpdir(), 'land-')), 'index');
+  const index = tempFile('index');
   copyFileSync(run(['rev-parse', '--git-path', 'index']).stdout.trim(), index);
   const env = { ...process.env, GIT_INDEX_FILE: index };
   if (run(['add', add], env).status !== 0) fail(`git add ${add} into a scratch index failed while rebuilding the generated paths`);
@@ -477,9 +478,7 @@ async function pushCompanion(lead, publicLanded, pushPublic) {
     const body = rest.join('\n').replace(/^Lands-With:.*$\n?/gmu, '').trim();
     const stamped = `${subject}\n\n${trailers(body, null, lead)}\nLands-With: ${sha}`;
     if (stamped === text) return;
-    const file = join(mkdtempSync(join(tmpdir(), 'land-')), 'message');
-    writeFileSync(file, `${stamped}\n`);
-    cmust('commit', '--quiet', '--amend', '--only', '--file', file);
+    cmust('commit', '--quiet', '--amend', '--only', '--file', tempFile('message', `${stamped}\n`));
   };
   const initial = cmust('log', '-1', '--format=%B');
   let pairedWith = publicLanded ? must('rev-parse', 'HEAD') : pairedPublic(initial, initial.split('\n')[0]);
@@ -596,12 +595,8 @@ const sectionUntilNextHeading = (body, name) =>
 const missingSections = (body) => PR_SECTIONS.filter((name) => sectionUntilNextHeading(withoutHtmlComments(body), name).trim() === '');
 
 // The PR body file: the changed dated plan's Markdown (minus YAML frontmatter) when one plan changed, else the commit body.
-function prBody(plan, body) {
-  const file = join(mkdtempSync(join(tmpdir(), 'land-')), 'body');
-  const content = hasPlan(plan) ? readFileSync(plan, 'utf8').replace(/^---\n[\s\S]*?\n---\n?/u, '').trim() : body;
-  writeFileSync(file, `${content}\n`);
-  return file;
-}
+const prBody = (plan, body) =>
+  tempFile('body', `${hasPlan(plan) ? readFileSync(plan, 'utf8').replace(/^---\n[\s\S]*?\n---\n?/u, '').trim() : body}\n`);
 
 function refuseEarly({ body }, plan) {
   const missing = mode === 'pr' && !hasPlan(plan) ? missingSections(body) : [];
@@ -639,8 +634,7 @@ function squash({ subject, body }) {
     must('reset', '--quiet', '--soft', head);
     if (pair) cmust('reset', '--quiet', '--soft', sideHead);
   };
-  const file = join(mkdtempSync(join(tmpdir(), 'land-')), 'message');
-  writeFileSync(file, `${subject}\n\n${trailers(body, plan, lead)}\n`);
+  const file = tempFile('message', `${subject}\n\n${trailers(body, plan, lead)}\n`);
   const commit = (prefix) => spawnSync('git', [...prefix, 'commit', '--quiet', '--file', file], { stdio: 'inherit' }).status === 0;
   const failed = own.length > 0 && !commit([]) ? [] : theirs.length > 0 && !commit(side) ? side : null;
   if (failed) {
@@ -677,12 +671,17 @@ if (dry) {
   ];
   if (paths.length === 0) fail(`nothing to land: the task changes nothing against ${target}`);
   refuseEarly(message, planOf(paths));
+  const dryMessageFile = tempFile('message', `${message.subject}${message.body ? `\n\n${message.body}` : ''}\n`);
   const failed = [];
   for (const command of landChecks) {
-    const run = await runCheck(command, { asLanding: false });
-    if (run.stopped) fail(`land.mjs --dry stopped ${command} at ${DEADLINE / 60_000} minutes into the run; nothing was committed`);
+    const run = await runCheck(command, { asLanding: false, messageFile: dryMessageFile });
+    if (run.stopped) {
+      rmSync(dirname(dryMessageFile), { force: true, recursive: true });
+      fail(`land.mjs --dry stopped ${command} at ${DEADLINE / 60_000} minutes into the run; nothing was committed`);
+    }
     if (run.status !== 0) failed.push(command);
   }
+  rmSync(dirname(dryMessageFile), { force: true, recursive: true });
   if (failed.length > 0) fail(`land checks failed on the working tree, and nothing was committed:\n${failed.map((command) => `  ${command}`).join('\n')}`);
   console.log("land.mjs --dry: the message and the config's landChecks pass; nothing was committed.");
   process.exit(0);
@@ -703,7 +702,7 @@ const stamp = () =>
   });
 
 // The check gets a process group of its own, so the deadline stops every step it started. A signal to land.mjs passes on to that group, then ends land.mjs as it would have, so the run log counts the run as stopped.
-function runCheck(command, { asLanding = true } = {}) {
+function runCheck(command, { asLanding = true, messageFile: dryMessageFile = null } = {}) {
   if (elapsed() >= DEADLINE) return Promise.resolve({ stopped: true });
   return new Promise((resolve) => {
     const env = { ...process.env };
@@ -713,6 +712,8 @@ function runCheck(command, { asLanding = true } = {}) {
     } else {
       delete env[LAND_CHECK];
     }
+    if (dryMessageFile) env.PSTACK_LAND_MESSAGE_FILE = dryMessageFile;
+    else delete env.PSTACK_LAND_MESSAGE_FILE;
     const child = spawn(command, { shell: true, stdio: ['ignore', 'inherit', 'inherit'], detached: true, env });
     const killGroup = (signal) => {
       try {
