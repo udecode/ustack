@@ -73,6 +73,14 @@ Audit property, differential, and formal invariant checkers with `node <skill>/s
 - For security/ACL boundaries, verify denied vs real-absent observational equivalence, cumulative revocation across epochs, and policy-merge monotonicity (merged policies never weaken a stricter layer).
 - Investigate every surviving mutant (missed history, unobserved driver, weak model/checker, or proven equivalent behavior); never silently waive a gap.
 
+## Pass 6: Pareto speed loop
+
+Continuously cut wall time on unit tests, E2E suites, lint, typecheck, and builds without weakening coverage:
+
+- Rank checks by daily compute cost (`p50 * dailyRuns`, e.g. via the repo's Pareto speed ledger or `events.jsonl`) and attack the top uncooled bottleneck one round at a time.
+- Gate every speedup on four ground-truth invariants: exact test-count parity (`executed >= baseline`, `skipped <= baseline`), `3/3` mutant recall (`oracle-gaps.mjs`), zero missed historical reds, and quiet-CPU alternating A/B timing with bootstrap 95% CI lower bound `>= 15%`.
+- Enforce diminishing-returns stops: put a step on cooldown after `2` plateau rounds and pause the campaign after `3` consecutive loop plateaus until new compute pressure or a runtime/tooling upgrade reopens it.
+
 ## Full mode and validation
 
 In `/check-audit full`, run the scanner, write an area ledger in the run directory (files, line counts, timings, failure counts, state), and process one area per batch, highest leverage first. Ask the owner before changing hooks, `landChecks`, or blocking CI policy unless explicitly authorized.
