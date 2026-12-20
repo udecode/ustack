@@ -745,26 +745,26 @@ function runCheck(command, { asLanding = true, messageFile: dryMessageFile = nul
   });
 }
 
+let checkTimings = [];
 async function check(rebased = false) {
   rmSync(record, { force: true });
+  checkTimings = [];
   const changed = [
     ...nul(must('diff', '-z', '--name-only', '--diff-filter=d', fetched.own, 'HEAD')),
     ...(landing.theirs ? nul(cmust('diff', '-z', '--name-only', '--diff-filter=d', fetched.theirs, 'HEAD')) : []),
   ];
   if (lintFix && changed.length > 0) {
+    const tLint = Date.now();
     const run = spawnSync(`${lintFix} ${changed.map(quote).join(' ')}`, { shell: true, stdio: 'inherit' });
+    checkTimings.push({ command: lintFix, durationMs: Date.now() - tLint });
     if (run.status !== 0) fail(`${lintFix} failed on the changed files; fix them and run land.mjs again`);
-    if (landing.own && dirty()) {
-      must('add', '--all');
-      must('commit', '--quiet', '--amend', '--no-edit');
-    }
-    if (landing.theirs && sideDirty()) {
-      cmust('add', '--update');
-      cmust('commit', '--quiet', '--amend', '--no-edit');
-    }
+    if (landing.own && dirty()) { must('add', '--all'); must('commit', '--quiet', '--amend', '--no-edit'); }
+    if (landing.theirs && sideDirty()) { cmust('add', '--update'); cmust('commit', '--quiet', '--amend', '--no-edit'); }
   }
   for (const command of checks) {
+    const tCheck = Date.now();
     const run = await runCheck(command);
+    checkTimings.push({ command, durationMs: Date.now() - tCheck });
     if (run.stopped) fail(`land.mjs stopped ${command} at ${DEADLINE / 60_000} minutes into the run. ${RECHECK_LOCAL}`, EX_TEMPFAIL);
     if (run.status === 0) continue;
     const late = await lateCompanionHalf();
@@ -808,7 +808,7 @@ if (mode === 'push') {
   const logLanding = (sha, privateSha) => {
     try {
       const log = join(common, 'pstack-landings.jsonl');
-      appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), branch, sha, worktree: basename(process.cwd()), privateSha })}\n`);
+      appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), branch, sha, worktree: basename(process.cwd()), privateSha, durationMs: elapsed(), checks: checkTimings })}\n`);
       if (statSync(log).size > 2 * 1024 * 1024) {
         writeFileSync(log, `${readFileSync(log, 'utf8').trimEnd().split('\n').slice(-2000).join('\n')}\n`);
       }

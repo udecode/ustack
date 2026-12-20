@@ -34,14 +34,14 @@ done
 
 Never stop at the first peer finding or rely on web-search summaries. For non-trivial pivots, run a read-only multi-round loop (e.g. via `$loop` with an `@xhigh` blind challenger) writing to an ignored run directory (`docs/plans/artifacts/<slug>/sota-research/`):
 
-- **Raw primary sources only:** Pull fresh peer repos (`git pull --ff-only`), curl raw author essays/specs/changelogs, query live issue trackers (`gh` / Forgejo API), and inspect actual source lines.
-- **Cover all 5 angles:** (1) #1 direct peer and its latest commits/issues/essays, (2) systems-engine peers in neighboring languages/domains, (3) state/sync/data-model papers, (4) active platform/browser/runtime specs and interop blockers, (5) top perf/DOM/runtime peers.
-- **Ledgers:**
+- **Raw primary sources only:** Pull fresh peer repos (`git pull --ff-only`), curl raw author essays/specs/changelogs, query live issue trackers (`gh` / Forgejo API) plus top-upvoted developer-pain threads and forums (`discuss.*`, RFCs), and inspect actual source lines.
+- **Cover all 5 angles:** (1) #1 direct peer and its latest commits/issues/essays/forum pain points, (2) systems-engine peers in neighboring languages/domains, (3) state/sync/data-model papers, (4) active platform/browser/runtime specs and interop blockers, (5) top perf/DOM/runtime peers and their top user complaints (perf, bundle, IME, DX).
+- **Revisable decision memory (never 100% trust prior judgements):**
   - `research-state.json`: tracks rounds, corpora (`status: "exhausted"` + verified saved raw files on disk), `newTierSOrACount`, and `openLeadsRemaining`.
-  - `insights-ledger.tsv`: `id\tround\tcorpus\tsource\tmechanism\tlocal_file_line\timpact_tier\tverdict\tcitation_or_proof`.
-  - `rejected-or-traps.md`: tempting mechanisms investigated and rejected with proof (prevents future agents re-proposing dead ends).
-  - `sota-architecture-master-synthesis.md`: maps every winning `adopt_w1`/`adopt_w2`/`adopt_next` insight directly onto wave interfaces.
-- **Stop condition (true saturation):** Minimum `4` rounds (deep corpus rounds plus at least one explicit `saturation_hunt` round confirming `newTierSOrACount === 0` and `openLeadsRemaining === 0`), verified by a deterministic script plus an independent blind `@xhigh` challenger trying to find any missed insight.
+  - `insights-ledger.tsv`: `id\tround\tcorpus\tsource\tmechanism\tlocal_file_line\timpact_tier\tverdict\tconfidence\treopen_trigger\tcitation_or_proof`.
+  - `rejected-or-traps.md`: every rejected mechanism records the evidence, its hidden `assumptions`, and the exact `reopen_trigger` (what browser ship, benchmark delta, or premise change would flip the verdict). Stored verdicts preserve legwork so agents do not start blind, while remaining **100% open to pushback** on any later round or run.
+  - `sota-architecture-master-synthesis.md`: maps every winning `adopt_w1`/`adopt_w2`/`adopt_next` insight directly onto wave interfaces and flags any low-confidence or assumption-sensitive calls explicitly.
+- **Stop condition (true saturation + pushback):** Minimum `4` rounds (deep corpus rounds plus at least one explicit `saturation_hunt` round that both hunts for missed sources AND stress-tests prior rejections/assumptions, confirming `newTierSOrACount === 0`, `reopenedVerdicts === 0`, and `openLeadsRemaining === 0`), verified by a deterministic script plus an independent blind `@xhigh` challenger trying to break both completeness and prior verdicts.
 
 ## 3. Bridge and bloat taxonomy (what to hunt)
 
