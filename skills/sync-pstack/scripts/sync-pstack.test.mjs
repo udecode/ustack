@@ -140,7 +140,7 @@ test('switching delivery to trunk and back swaps shared-checkout files for landi
   const pstack = (name) => join(root, '.agents/pstack', name);
   const sharedCheckout = ['codex-build.md', 'rules/close.md', 'rules/codex.md'];
   const landing = ['guard.mjs', 'land.mjs', 'setup.mjs', 'rules/land.md'];
-  const everywhere = ['cross.mjs', 'lead.mjs', 'proof.mjs', 'status.mjs', 'checkout.mjs', 'rules/autopilot.md', 'rules/git.md', 'rules/panel.md', 'rules/pages.md', 'rules/title.md'];
+  const everywhere = ['cross.mjs', 'lead.mjs', 'proof.mjs', 'status.mjs', 'checkout.mjs', 'rules/autopilot.md', 'rules/git.md', 'rules/panel.md', 'rules/pages.md', 'rules/shift-left.md', 'rules/title.md'];
   const deliver = (delivery) => {
     writeFileSync(join(root, '.agents/pstack.json'), `${JSON.stringify({ ...readJson(root, '.agents/pstack.json'), delivery }, null, 2)}\n`);
     const res = cli('apply', root);

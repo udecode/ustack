@@ -1,19 +1,19 @@
 <!-- # Shared block template. sync-pstack renders it into each project's AGENTS.md; the grammar is in the skill's SKILL.md. -->
 ## How work runs
 
-- `poteto-mode` (`pstack@pstack-claude` `{{tag}}`) routes multi-file, design, and unexplained-bug work into playbooks; questions, 1-file changes, and known-line edits run directly and verify on the real artifact.
+- `poteto-mode` (`pstack@pstack-claude` `{{tag}}`) routes multi-file, design, and unexplained-bug work into playbooks; questions, 1-file, and known-line edits run directly and verify live.
 <!-- if projectPlaybooks -->
 - Project playbooks (`.agents/playbooks/`, check via `check-playbooks.mjs`):
 {{projectPlaybooks}}
 <!-- end -->
 - Missing `pstack:*` skills: ask user to install `pstack@pstack-claude` `{{tag}}`.
 <!-- # relies ../hooks/session-start-context.md "User instructions (CLAUDE.md, AGENTS.md, direct requests) take precedence." -->
-- Precedence: latest user correction > project rules > this block > pstack. Never hand-edit this block (rendered by `sync-pstack` from `udecode/ustack`).
+- Precedence: latest user correction > project rules > this block > pstack. Never hand-edit this block (managed by `sync-pstack`).
 <!-- # adds -->
-- **Orchestration and effort.** T3 Antigravity leads on `gemini-4-neon @high` (`xhigh` only for `strongest judgment`); Claude on `opus` (`@.claude/pstack-models.md`); Codex on `gpt-6.3-astra`. Never call `define_subagent`; route `>= 5`-file exploration/logs to `gemini-4-hydrogen @medium` (`@low` small lookups). Read `.agents/pstack/rules/orchestration.md` before delegating.
+- **Orchestration and effort.** T3 Antigravity leads on `gemini-4-neon @high` (`xhigh` only for `strongest judgment`); Claude on `opus` (`@.claude/pstack-models.md`); Codex on `gpt-6.3-astra`. Never call `define_subagent`. Read `.agents/pstack/rules/orchestration.md` before delegating.
 <!-- if maxEffort -->
 <!-- # adds -->
-- **Effort cap.** Max `{{maxEffort}}` (`maxEffort` in `.agents/pstack.json`, enforced by `cross.mjs`).
+- **Effort cap.** Max `{{maxEffort}}` (`.agents/pstack.json`, enforced by `cross.mjs`).
 <!-- end -->
 <!-- if glossary -->
 - Use the words in `{{glossary}}`.
@@ -77,11 +77,11 @@
 <!-- if delivery=trunk -->
 <!-- if proof -->
 <!-- # relies poteto-mode/playbooks/multi-phase-plan.md "Each live box drives the real surface through the driver skill" -->
-- **Proof.** `{{proof}}` is pstack's driver skill; bugs repro and verify through it.
+- **Proof.** `{{proof}}` is the driver skill; repro/verify bugs through it.
 <!-- end -->
 <!-- end -->
 <!-- # adds -->
-- **Calls.** Batch parallel tool calls; read `< 5` files directly, route `>= 5`-file lookups/logs to `gemini-4-hydrogen @medium`. Started sessions read `.agents/pstack/rules/linked.md`.
+- **Calls.** Batch parallel tool calls; read `< 5` files directly, route `>= 5`-file lookups/logs to `gemini-4-hydrogen @medium` (`@low` small lookups). Started sessions read `.agents/pstack/rules/linked.md`.
 <!-- if delivery!=trunk -->
 <!-- # adds -->
 - **Codex workers.** Read `.agents/pstack/rules/codex.md` before Codex worker runs.
@@ -109,7 +109,7 @@
 <!-- # overrides architect/SKILL.md "For a large or contested design, run the **arena** skill instead of sketching alone." -->
 <!-- # relies poteto-mode/playbooks/bug-fix.md "Skip those skills and step 3's `architect`, even across a function boundary, only when all of these hold:" -->
 <!-- # relies principle-attack-the-premise/SKILL.md "Write the premise down and test it directly before you write another fix that assumes it." -->
-- **Panel review.** Run panels/arenas/`architect` for reviews below, contested designs, or user request (skip for prose-only edits). Read `.agents/pstack/rules/panel.md` first.
+- **Panel review.** Run panels/arenas/`architect` for reviews below, contested designs, or user asks (skip prose-only edits). Read `.agents/pstack/rules/panel.md` first.
 <!-- if reviewList -->
   Reviews:
 {{reviewList}}
@@ -118,15 +118,17 @@
   Reviews: none.
 <!-- end -->
 <!-- # overrides poteto-mode/SKILL.md "Reversible work and external actions" -->
-- **Messages and shared resources.** "Can we X?" gets a proposal, not action. Read `.agents/pstack/rules/messages.md` before external messages or access grants.
+- **Messages and shared resources.** "Can we X?" gets a proposal. Read `.agents/pstack/rules/messages.md` before external messages or access grants.
+<!-- # adds -->
+- **Shift Left.** Front-load SOTA research, architecture, and budget/invariant math before multi-wave builds; encode recurring failures as fast pre-land gates (`.agents/pstack/rules/shift-left.md`).
 <!-- # overrides poteto-mode/playbooks/babysit.md "dismiss noise with a concrete disproof" -->
 <!-- section tests -->
 <!-- # overrides poteto-mode/playbooks/bug-fix.md "Stage the commits so the failing repro lands before the fix in git history." -->
-- **Tests.** Read `.agents/pstack/rules/tests.md` before writing, changing, or cutting tests.
+- **Tests.** Read `.agents/pstack/rules/tests.md` before editing tests.
 <!-- end -->
 <!-- section browser -->
 <!-- # adds -->
-- **Browser drives.** Read `.agents/pstack/rules/browser.md` before typing or checking frames/clipboard/undo.
+- **Browser drives.** Read `.agents/pstack/rules/browser.md` before typing or frame/clipboard/undo checks.
 <!-- end -->
 <!-- section plans -->
 <!-- # overrides show-me-your-work/SKILL.md "Use the helper `scripts/log.sh" -->
@@ -136,7 +138,7 @@
 <!-- # overrides poteto-mode/playbooks/multi-phase-plan.md "Hand back the plan path and stop." -->
 <!-- # overrides poteto-mode/playbooks/multi-phase-plan.md "Write the plan file. Open with what changes" -->
 <!-- # overrides poteto-mode/playbooks/pause-safely.md "Commit uncommitted edits as one clear `wip:` commit on the current branch so nothing is lost." -->
-- **Plans, runs and hand-backs.** Plans and logs default to git-ignored `{{plans}}/artifacts/<slug>/` (dated plan only for `api-plan` or owner ask). Read `.agents/pstack/rules/pages.md`.
+- **Plans, runs and hand-backs.** Plans/logs default to git-ignored `{{plans}}/artifacts/<slug>/` (dated only for `api-plan` or owner ask). Read `.agents/pstack/rules/pages.md`.
 <!-- # overrides poteto-mode/playbooks/prototype.md "let the user pick directions before building" -->
 <!-- # overrides poteto-mode/playbooks/worktree-cleanup.md "`wip`, `hidden`, `autostash`, `untracked`, `ignored`, `reflog`, locked, and in-use pause" -->
 <!-- # overrides poteto-mode/SKILL.md "Fall back to the role's line or default, then the calling skill's fallback, then the closest valid slug of the same family, then omit `model`." -->
@@ -166,7 +168,7 @@
 <!-- # overrides show-me-your-work/SKILL.md "spawn a subagent on a model from another family" -->
 <!-- # overrides show-me-your-work/SKILL.md "Every reply for a run that produced a trail ends with" -->
 <!-- # overrides poteto-mode/SKILL.md "keep an uncommitted `todo.md` Markdown checklist in the work dir, next to the decision trail" -->
-- **Todo list and close.** Reread all user messages before final reply; finish or skip every ask (no `.todo.md`).
+- **Todo list and close.** Reread user messages before final reply; finish/skip every ask (no `.todo.md`).
 <!-- if delivery!=trunk -->
   Read `.agents/pstack/rules/close.md` before closing planned work.
 <!-- end -->
@@ -176,7 +178,7 @@
 <!-- # relies bro/SKILL.md "like one human talking to another" -->
 <!-- # relies unslop/SKILL.md "Rule numbers are stable ids that other skills cite." -->
 <!-- # overrides poteto-mode/SKILL.md "Docs, PR descriptions, commit messages → **technical-writing**, on top of **unslop**." -->
-- **Writing.** Read `.agents/pstack/rules/writing.md` before first reply and after compaction (`deslop` + inline `no-comments` on code, `unslop` on long-form).
+- **Writing.** Read `.agents/pstack/rules/writing.md` before first reply and compaction (`deslop` + inline `no-comments` on code, `unslop` on long-form).
 <!-- section commits -->
 <!-- if delivery!=trunk -->
 <!-- # overrides poteto-mode/playbooks/opening-a-pr.md "Body: a one-minute briefing under 40 lines with these `##` headings in order" -->
@@ -190,7 +192,7 @@
 <!-- # overrides poteto-mode/references/merge-safety.md "A queue or automatic request may outlive its admission revision." -->
 - **Auto-merge.** Arm `gh pr merge <url> --auto` on every PR opened anywhere.
 <!-- # overrides poteto-mode/SKILL.md "In your reply, name each principle that shaped a decision" -->
-- **Principles.** Name a pstack principle in replies only when it explains a non-obvious choice.
+- **Principles.** Name a pstack principle only when it explains a non-obvious choice.
 <!-- # adds -->
 - **Blocked.** Max 2 informed attempts or 10m on unclear tool/access failures, then repair, ask once under Needs you, or continue.
 <!-- # overrides reflect/SKILL.md "prints the first path whose opening typed prompt carries the fragment" -->
@@ -198,4 +200,4 @@
 <!-- # overrides reflect/SKILL.md "After approval, copy the skill folder there and edit the copy." -->
 <!-- # overrides reflect/SKILL.md "Never open a PR or push." -->
 <!-- # overrides correct/SKILL.md "fix the most frequent classes now, one commit each" -->
-- **Improve the workflow mid-task.** Fix blocking helpers immediately in a separate commit; `/pstack:reflect` only when asked (`.agents/pstack/rules/reflect.md`).
+- **Improve the workflow mid-task.** Fix blocking helpers in a separate commit; `/pstack:reflect` only when asked (`.agents/pstack/rules/reflect.md`).
