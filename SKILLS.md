@@ -10,7 +10,7 @@
 | [skill-audit](skills/skill-audit/SKILL.md) | Audit custom skills, playbooks, AGENTS.md rules, coding/vision docs, sync-pstack assets, and pstack overrides for drift, overlap, dead routes, size bloat, and routing bloated coding prose to pstack:no-prose. |
 | [check-audit](skills/check-audit/SKILL.md) | Audit tests, landing speed, Local CI reliability, check tiers, verification hooks, and tooling scripts to cut bloat, flakes, and dead gates while keeping E2E, public boundary, and invariant coverage intact. |
 | [retro](skills/retro/SKILL.md) | Run an out-of-the-loop third-eye factory, codebase, or shipped-product audit (dynamic fact/dogfooding miners, Neon xhigh + cross-model judges, retro self-audit, interactive dashboard, and post-fix convergence loop) to catch bloat, missing gates, live UX/install breaks, and bold 50%+ cuts auto-/ceo misses. Use manually for /retro, /retro product, /factory-audit, "how is the queue / progress going? hhf", or "are we over-engineering?". |
-| [zero-bridge](skills/zero-bridge/SKILL.md) | Audit and cut dirty bridges, dual engines, compat shims, and coupled test lock-in via a zero-legacy redesign. Use for /zero-bridge, bridge audits, package merges, breaking redesigns, or defensive optimization. |
+| [sota](skills/sota/SKILL.md) | Run an inward+outward SOTA architecture pivot: cut dirty bridges and legacy bloat, exhaust raw-source peer/spec research to saturation, lock a multi-model /architect blueprint, and encode Shift-Left pre-land gates for direct-to-trunk waves. Use for /sota, /zero-bridge, SOTA pivots, bridge audits, package merges, or breaking first-principles redesigns. |
 
 ## Communication (2)
 
@@ -71,10 +71,10 @@ These skills remain installed when a tool is absent; an unavailable live action 
 - **pstack-pulse:** macOS with launchd and the Keychain, Node.js 22+ and sqlite3; an ActivitySmith account and key; Tailscale Funnel for the session list.
 - **retro:** Node.js 22+ and Git; optional sibling skill-audit/check-audit scanners, T3 CLI, and launchctl.
 - **skill-audit:** Node.js 22+.
+- **sota:** Git, ripgrep, and curl (plus T3 Code workflows for saturation research loops and multi-model panels).
 - **start:** A T3 Code session with the t3-code MCP tools (`t3_thread_launch` and `create_threads`, directly or via `acp-mcp-call`).
 - **sync-pstack:** Node.js 22+ and Git; the Claude Code and Codex CLIs for plugin pins and smoke tests.
 - **video-transcripts:** ffmpeg, ffprobe, curl, and jq.
-- **zero-bridge:** Git and ripgrep.
 
 ## Deliberate boundaries
 
