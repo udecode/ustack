@@ -30,7 +30,15 @@ const PayloadSchema = Schema.Struct({
   maxChallenges: Schema.optional(Schema.Number),
   peers: Schema.optional(Schema.Array(Schema.String)),
   model: Schema.optional(ModelSchema),
+  planEachRound: Schema.optional(Schema.Boolean),
+  planModel: Schema.optional(ModelSchema),
   challengeModel: Schema.optional(ModelSchema),
+});
+
+const PlanSchema = Schema.Struct({
+  done: Schema.Boolean,
+  summary: Schema.String,
+  plan: Schema.String,
 });
 
 const ChallengeSchema = Schema.Struct({
@@ -808,12 +816,27 @@ export default workflow(
     const baseRef = payload.baseRef?.trim() || 'origin/main';
     const branch = payload.branch?.trim() || `loop/${slug}`;
     const runDir = resolve(payload.runDir?.trim() || resolve(projectRoot, 'docs/plans/artifacts', `loop-${slug}`));
+    const planEachRound = Boolean(payload.planEachRound);
     const maxChallenges = payload.maxChallenges ?? 2;
     let maxIterations = payload.maxIterations ?? 100;
     let worktreePath = payload.worktreePath?.trim() || '';
     let workerThread = payload.workerThreadId ? { threadId: payload.workerThreadId } : undefined;
     let feedback = '';
     let challengePass = 0;
+
+    const resolveWorktreeFromThread = (stepLabel: string, threadId: string) =>
+      step(stepLabel, { returns: MetaSchema }, Effect.tryPromise(async () => {
+        const shown = await execAsync('t3', ['thread', 'show', '--json', '--messages', '1', threadId], projectRoot, 30_000);
+        if (shown.exitCode === 0) {
+          try {
+            const parsed = JSON.parse(shown.stdout) as { thread?: { worktreePath?: string; branch?: string } };
+            if (parsed.thread?.worktreePath) return { worktreePath: parsed.thread.worktreePath, branch: parsed.thread.branch || branch };
+          } catch {}
+        }
+        const byBranch = await resolveWorktreeByBranch(projectRoot, branch);
+        if (byBranch) return { worktreePath: byBranch, branch };
+        return { worktreePath: projectRoot, branch };
+      }));
 
     yield* title(`🔁 Loop: ${slug}`);
     yield* tags(['loop', slug]);
@@ -827,94 +850,147 @@ export default workflow(
       maxIterations = stopNow.max;
       if (stopNow.stop) return { status: 'stopped_by_owner', iterations: iter - 1, challenges: challengePass, worktreePath };
 
-      const brief = iter === 1
-        ? [
-            `Persistent goal loop (${slug}). Keep working across all phases without pausing for optional check-ins until the full goal is met and verified.`,
-            `Follow pstack normally for reviews, verification, and landing.`,
-            `Goal:\n${payload.goal}`,
-            payload.goalCmd ? `Verification gate (must exit 0): \`${payload.goalCmd}\`` : '',
-            payload.peers?.length ? `Reference peers to beat or learn from: ${payload.peers.join(', ')}` : '',
-            `Commit cleanly on \`${branch}\` (and land if requested in the goal) before finishing your turn.`,
-          ].filter(Boolean).join('\n\n')
-        : [
-            `Loop iteration ${iter}/${maxIterations}. Do not stop until the remaining issues are fixed and verified:`,
-            feedback,
-          ].join('\n\n');
+      let roundPlan: typeof PlanSchema.Type | null = null;
+      if (planEachRound) {
+        if (!worktreePath) {
+          const existingWt = yield* Effect.tryPromise(() => resolveWorktreeByBranch(projectRoot, branch));
+          if (existingWt && existsSync(existingWt)) worktreePath = existingWt;
+        }
+        const planBrief = [
+          `Fresh-eye round ${iter}/${maxIterations} diagnosis and plan for goal (${slug}):\n${payload.goal}`,
+          payload.goalCmd ? `Verification gate (must exit 0): \`${payload.goalCmd}\`` : '',
+          payload.peers?.length ? `Reference peers to beat or learn from: ${payload.peers.join(', ')}` : '',
+          feedback ? `Context from prior round:\n${feedback}` : '',
+          `Inspect live repo state (\`git status\`, recent commits on \`${baseRef}\`, live telemetry/scanners/timings).`,
+          `Return \`done: true\` with an empty \`plan\` ONLY when the full goal is met or saturated.`,
+          `Otherwise return \`done: false\`, a 1-line \`summary\`, and a concrete execution \`plan\` for the single highest-leverage next slice (exact files, root cause, implementation steps, verification gate, and commit/landing instructions) for the \`high\` execution worker to carry out without re-deciding strategy.`,
+        ].filter(Boolean).join('\n\n');
 
-      const stepName = `worker-${iter}`;
-      let turn: { thread: { threadId: string }; value: string };
-      if (workerThread !== undefined) {
-        turn = yield* agent(stepName, { thread: workerThread, brief, timeout: '4 hours' });
-      } else {
-        const recovered = yield* Effect.tryPromise(() =>
-          recoverLoopWorker({
-            branch,
-            model: payload.model,
-            projectRoot,
-            runId: run?.id,
-            stepName,
-            worktreePath,
-          })
-        );
-        if (recovered.threadId) {
-          turn = yield* agent(stepName, {
-            thread: { threadId: recovered.threadId },
-            brief: buildWorkerRetryBrief(branch, payload.goalCmd),
-            timeout: '4 hours',
-          });
-        } else {
-          const effectiveWorktreePath = recovered.worktreePath || worktreePath;
-          turn = yield* agent(stepName, {
-            project: projectRoot,
-            brief,
-            model: resolveModel(payload.model, 'high'),
-            workspace: effectiveWorktreePath
-              ? { type: 'existing_worktree', worktreePath: effectiveWorktreePath }
-              : { type: 'worktree', baseRef, startFromOrigin: true, branch },
-            runtimeMode: 'full-access',
-            title: `🔁 ${slug}`,
-            timeout: '4 hours',
-          });
+        const planned = yield* agent.try(`plan-${iter}`, {
+          project: projectRoot,
+          workspace: worktreePath
+            ? { type: 'existing_worktree', worktreePath }
+            : { type: 'worktree', baseRef, startFromOrigin: true, branch },
+          model: resolveModel(payload.planModel ?? payload.challengeModel, 'xhigh'),
+          runtimeMode: 'full-access',
+          title: `🧠 loop-plan ${slug} #${iter}`,
+          returns: PlanSchema,
+          timeout: '25 minutes',
+          brief: planBrief,
+        });
+
+        if (!worktreePath && planned.outcome === 'done' && (planned as { thread?: { threadId?: string } }).thread?.threadId) {
+          const meta = yield* resolveWorktreeFromThread(
+            `resolve-plan-wt-${iter}`,
+            (planned as { thread: { threadId: string } }).thread.threadId
+          );
+          worktreePath = meta.worktreePath;
+        }
+        if (!worktreePath) {
+          const byBranch = yield* Effect.tryPromise(() => resolveWorktreeByBranch(projectRoot, branch));
+          if (byBranch && existsSync(byBranch)) worktreePath = byBranch;
+        }
+
+        if (planned.outcome === 'done') {
+          roundPlan = planned.value;
+          yield* step(`save-plan-${iter}`, { returns: Schema.Void }, Effect.sync(() => {
+            writeFileSync(resolve(runDir, `plan-${iter}.json`), `${JSON.stringify(planned.value, null, 2)}\n`);
+          }));
         }
       }
 
-      if (!workerThread) workerThread = turn.thread;
+      const skipWorker = Boolean(roundPlan?.done);
+      if (!skipWorker) {
+        const brief = roundPlan
+          ? [
+              `Loop iteration ${iter}/${maxIterations} (${slug}). Execute this verified xhigh plan completely, run its required checks, and commit/land cleanly on \`${branch}\` (or \`${baseRef}\` if specified in the goal).`,
+              `Summary: ${roundPlan.summary}`,
+              `Plan:\n${roundPlan.plan}`,
+              payload.goalCmd ? `Verification gate (must exit 0): \`${payload.goalCmd}\`` : '',
+            ].filter(Boolean).join('\n\n')
+          : iter === 1
+            ? [
+                `Persistent goal loop (${slug}). Keep working across all phases without pausing for optional check-ins until the full goal is met and verified.`,
+                `Follow pstack normally for reviews, verification, and landing.`,
+                `Goal:\n${payload.goal}`,
+                payload.goalCmd ? `Verification gate (must exit 0): \`${payload.goalCmd}\`` : '',
+                payload.peers?.length ? `Reference peers to beat or learn from: ${payload.peers.join(', ')}` : '',
+                `Commit cleanly on \`${branch}\` (and land if requested in the goal) before finishing your turn.`,
+              ].filter(Boolean).join('\n\n')
+            : [
+                `Loop iteration ${iter}/${maxIterations}. Do not stop until the remaining issues are fixed and verified:`,
+                feedback,
+              ].join('\n\n');
 
-      if (!worktreePath) {
-        const meta = yield* step(`resolve-wt-${iter}`, { returns: MetaSchema }, Effect.tryPromise(async () => {
-          const shown = await execAsync('t3', ['thread', 'show', '--json', '--messages', '1', workerThread!.threadId], projectRoot, 30_000);
-          if (shown.exitCode === 0) {
-            try {
-              const parsed = JSON.parse(shown.stdout) as { thread?: { worktreePath?: string; branch?: string } };
-              if (parsed.thread?.worktreePath) return { worktreePath: parsed.thread.worktreePath, branch: parsed.thread.branch || branch };
-            } catch {}
+        const stepName = `worker-${iter}`;
+        let turn: { thread: { threadId: string }; value: string };
+        if (workerThread !== undefined) {
+          turn = yield* agent(stepName, { thread: workerThread, brief, timeout: '4 hours' });
+        } else {
+          const recovered = yield* Effect.tryPromise(() =>
+            recoverLoopWorker({
+              branch,
+              model: payload.model,
+              projectRoot,
+              runId: run?.id,
+              stepName,
+              worktreePath,
+            })
+          );
+          if (recovered.threadId) {
+            turn = yield* agent(stepName, {
+              thread: { threadId: recovered.threadId },
+              brief: buildWorkerRetryBrief(branch, payload.goalCmd),
+              timeout: '4 hours',
+            });
+          } else {
+            const effectiveWorktreePath = recovered.worktreePath || worktreePath;
+            turn = yield* agent(stepName, {
+              project: projectRoot,
+              brief,
+              model: resolveModel(payload.model, 'high'),
+              workspace: effectiveWorktreePath
+                ? { type: 'existing_worktree', worktreePath: effectiveWorktreePath }
+                : { type: 'worktree', baseRef, startFromOrigin: true, branch },
+              runtimeMode: 'full-access',
+              title: `🔁 ${slug}`,
+              timeout: '4 hours',
+            });
           }
-          const byBranch = await resolveWorktreeByBranch(projectRoot, branch);
-          if (byBranch) return { worktreePath: byBranch, branch };
-          return { worktreePath: projectRoot, branch };
-        }));
-        worktreePath = meta.worktreePath;
+        }
+
+        if (!workerThread) workerThread = turn.thread;
+
+        if (!worktreePath) {
+          const meta = yield* resolveWorktreeFromThread(`resolve-wt-${iter}`, workerThread.threadId);
+          worktreePath = meta.worktreePath;
+        }
+
+        yield* step(
+          `wait-bg-${iter}`,
+          { returns: Schema.Void },
+          Effect.tryPromise(() => waitForActiveWorktreeJobs(worktreePath, { goalCmd: payload.goalCmd }))
+        );
       }
 
-      yield* step(
-        `wait-bg-${iter}`,
-        { returns: Schema.Void },
-        Effect.tryPromise(() => waitForActiveWorktreeJobs(worktreePath, { goalCmd: payload.goalCmd }))
-      );
-
       if (payload.goalCmd) {
-        const check = yield* step(`goal-check-${iter}`, { returns: ShellResultSchema }, Effect.tryPromise(() => runShell(payload.goalCmd!, worktreePath)));
+        const check = yield* step(`goal-check-${iter}`, { returns: ShellResultSchema }, Effect.tryPromise(() => runShell(payload.goalCmd!, worktreePath || projectRoot)));
         if (check.exitCode !== 0) {
           feedback = `\`${payload.goalCmd}\` failed (exit ${check.exitCode}):\n\`\`\`\n${check.output}\n\`\`\``;
           continue;
         }
       }
 
+      if (planEachRound && roundPlan && !roundPlan.done) {
+        feedback = `Completed round ${iter}: ${roundPlan.summary}. Re-read fresh live state and plan the next highest-leverage slice, or return done=true if saturated.`;
+        continue;
+      }
+
       if (challengePass < maxChallenges) {
         challengePass += 1;
         const challenge = yield* agent.try(`challenge-${challengePass}`, {
           project: projectRoot,
-          workspace: { type: 'existing_worktree', worktreePath },
+          workspace: { type: 'existing_worktree', worktreePath: worktreePath || projectRoot },
           model: resolveModel(payload.challengeModel, 'xhigh'),
           runtimeMode: 'full-access',
           title: `🔍 loop-check ${slug} #${challengePass}`,

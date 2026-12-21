@@ -507,3 +507,94 @@ VALUES
     }
   });
 });
+
+describe('loop planEachRound (xhigh plan -> high execute)', () => {
+  it('plans each round with xhigh, executes with high, and stops when planner returns done=true', async () => {
+    const { root, t3Home } = makeTempEnv();
+    const repo = join(root, 'repo');
+    const wt = join(root, 'wt-plan');
+    const runDir = join(root, 'run-dir');
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    const prevT3Home = process.env.T3CODE_HOME;
+    process.env.T3CODE_HOME = t3Home;
+
+    try {
+      const events = [];
+      const result = await runWorkflowGenerator(
+        loopWorkflow(
+          {
+            baseRef: 'origin/next',
+            branch: 'loop/plan-test',
+            goal: 'Saturate CI speedups',
+            maxChallenges: 1,
+            maxIterations: 5,
+            planEachRound: true,
+            project: repo,
+            runDir,
+            slug: 'plan-test',
+            worktreePath: wt,
+          },
+          { id: 'run-plan-each-round' }
+        ),
+        {
+          onAgentTry: async (name, opts) => {
+            events.push({
+              effort: opts.model?.options?.find((o) => o.id === 'thought_level')?.value,
+              kind: 'try',
+              name,
+            });
+            if (name === 'plan-1') {
+              return {
+                outcome: 'done',
+                value: {
+                  done: false,
+                  plan: 'Fix check.mjs read/write locks and land via land.mjs.',
+                  summary: 'Slice 1: read/write dist locks',
+                },
+              };
+            }
+            if (name === 'plan-2') {
+              return {
+                outcome: 'done',
+                value: {
+                  done: true,
+                  plan: '',
+                  summary: 'All remaining checks plateaued.',
+                },
+              };
+            }
+            return {
+              outcome: 'done',
+              value: { done: true, findings: [], summary: 'Verified saturated.' },
+            };
+          },
+          onAgent: async (name, opts) => {
+            events.push({
+              brief: opts.brief,
+              effort: opts.model?.options?.find((o) => o.id === 'thought_level')?.value,
+              kind: 'agent',
+              name,
+            });
+            return { thread: { threadId: 'workflow:high-worker' }, value: 'landed' };
+          },
+        }
+      );
+
+      assert.equal(result.status, 'goal_met');
+      assert.equal(result.iterations, 2);
+      assert.equal(result.challenges, 1);
+      assert.deepEqual(
+        events.map((e) => `${e.name}:${e.effort}`),
+        ['plan-1:xhigh', 'worker-1:high', 'plan-2:xhigh', 'challenge-1:xhigh']
+      );
+      assert.match(events[1].brief, /Fix check\.mjs read\/write locks/);
+      assert.equal(existsSync(join(runDir, 'plan-1.json')), true);
+      assert.equal(existsSync(join(runDir, 'plan-2.json')), true);
+    } finally {
+      if (prevT3Home === undefined) delete process.env.T3CODE_HOME;
+      else process.env.T3CODE_HOME = prevT3Home;
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+});

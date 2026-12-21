@@ -77,9 +77,11 @@ Audit property, differential, and formal invariant checkers with `node <skill>/s
 
 Continuously cut wall time on unit tests, E2E suites, lint, typecheck, and builds without weakening coverage:
 
-- Rank checks by daily compute cost (`p50 * dailyRuns`, e.g. via the repo's Pareto speed ledger or `events.jsonl`) and attack the top uncooled bottleneck one round at a time.
-- Gate every speedup on four ground-truth invariants: exact test-count parity (`executed >= baseline`, `skipped <= baseline`), `3/3` mutant recall (`oracle-gaps.mjs`), zero missed historical reds, and quiet-CPU alternating A/B timing with bootstrap 95% CI lower bound `>= 15%`.
-- Enforce diminishing-returns stops: put a step on cooldown after `2` plateau rounds and pause the campaign after `3` consecutive loop plateaus until new compute pressure or a runtime/tooling upgrade reopens it.
+- **System-wide multipliers first:** Before single-step tuning, audit cross-step serialization (exclusive folder locks held by read-only consumers), host-wide temp or cache taxes (bloated `$TMPDIR`, disabled persistent build caches in worktrees), and dev-vs-prod E2E server boot.
+- **Model split (`xhigh` plan -> `high` execute):** Diagnose and plan each check with `gemini-4-neon @xhigh`, then execute, verify, and land the concrete plan with `gemini-4-neon @high`. For multi-round saturation across Passes 1 to 6, run `/loop` with `planEachRound: true` (`planModel` defaults to `xhigh`, worker stays `high`). In standalone runs on `high`, delegate per-check diagnosis to an `xhigh` subagent.
+- **Post-win Pareto ranking:** Rank checks by daily compute cost (`p50 * dailyRuns`, e.g. via the repo's Pareto speed ledger or `events.jsonl`), ignoring pre-win samples after a step lands a verified speedup so stale multi-day averages never re-select freshly sped-up checks.
+- **Ground-truth gates:** Gate every speedup on exact test-count parity (`executed >= baseline`, `skipped <= baseline`), `3/3` mutant recall (`oracle-gaps.mjs`), zero missed historical reds, and quiet-CPU alternating A/B timing with bootstrap 95% CI lower bound `>= 15%`.
+- **Saturation stops:** Put a step on 14-day cooldown after `2` plateau rounds and stop the campaign after `3` consecutive loop plateaus until new compute pressure or a runtime/tooling upgrade reopens it.
 
 ## Full mode and validation
 
