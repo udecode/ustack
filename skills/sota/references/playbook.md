@@ -57,15 +57,20 @@ Never stop at the first peer finding or rely on web-search summaries. For non-tr
 7. **Feature monoliths (`>3k LOC` single files):** Giant single-file feature barrels (`authored/index.ts`, `table/index.ts`, `pagination/index.ts`, `comments/index.ts`) that inflate real multi-plugin bundles and exhaust agent context windows even when the minimal kernel is small.
 8. **Codemod avoidance and defensive test lock-in:** Rejecting a cleaner, more tree-shakeable, more agent-ergonomic shape just because it requires a multi-thousand-site mechanical codemod or rewrites coupled old-physics tests. Mechanical codemods are cheap for agents; wrong abstractions and duplicate layers compound forever.
 
-## 4. Shift-Left pre-land gates and anti-stagnation waves
+## 4. Shift-Left anti-cheat gates and one-concern waves
 
-Encode all four gates into the wave verifier **before** Wave 1 edits code:
+Encode these mechanical gates into the wave verifier **before** Wave 1 edits code (never rely on prose bans alone):
 
-1. **Honest all-usage total-closure and inclusive LOC gate:** Single-file `splitting: false` gzip caps on BOTH minimal AND real multi-plugin consumer entrypoints (never shrinking minimal at the expense of real plugin apps), `0` lazy chunks, `0` runtime dynamic `import()` cheats, and inclusive LOC counting every moved/wrapper directory.
-2. **Fast cross-browser / platform failure-cluster canary:** Run the targeted specs covering top real platform failure clusters (e.g. WebKit + Firefox + mobile) pre-land on every wave instead of waiting for closeout.
-3. **Fast 1-round runtime perf canary:** Run a quick 1-round perf smoke on key workloads pre-land on every wave so speed regressions fail immediately, keeping the heavy multi-round idle-CPU benchmark once at publish.
-4. **Full async-CI failure slice pre-land:** Every suite that can revert trunk post-land runs blocking before landing.
-5. **Direct-to-trunk waves with hard 2-round stop:** Land every wave straight onto trunk (`land.mjs` / PR). Never park a multi-week mega-branch. If a wave misses a budget after 2 fix rounds, land only green slices, lock ratchets at real achieved numbers, and report exact remaining arithmetic.
+1. **Non-gameable all-usage total-closure, metafile X-ray, and complement LOC gate:** Single-file `splitting: false` gzip caps on BOTH minimal AND real multi-plugin consumer entrypoints, `0` lazy chunks, `0` runtime dynamic `import()` cheats, mandatory top-15 module metafile byte dump on every wave, and whole-tree/complement substrate LOC (counting ALL of `packages/<pkg>/src/**` minus an explicit frozen list of unrelated feature domains so moving files into new `subpaths/*` dirs can never shrink substrate LOC).
+2. **Mechanical anti-shell-game gates:**
+   - Ban mutable Layer 0/1 service-locator singletons (`service-registry`, `register*Factory`, `ensureFull*`) that silently bypass tree-shaking and break direct core/root callers at runtime.
+   - Require `callers > 0` in live production code AND same-wave deletion of the replaced layer for every new replacement primitive (zero 0-caller stubs).
+   - Run a **2-symbol marginal-cost probe** (`import { a, b } from './verbs'` `<= X KiB`) so merging granular modules into giant monoliths fails immediately.
+   - Gate monolith splits on sub-unit marginal bundle bytes and max function closure size, never fake whole-repo LOC drop targets during file splits.
+3. **Fast cross-browser / platform failure-cluster canary:** Run the targeted specs covering top real platform failure clusters (e.g. WebKit + Firefox + mobile) pre-land on every wave instead of waiting for closeout.
+4. **Runtime perf canary + mid-pivot peer speed check + hillclimb:** Run a 1-round perf smoke pre-land on every wave, a targeted 5-to-10-min solo peer runtime check after major structural cuts, and a dedicated runtime-perf hillclimb pass before locking final ratchets whenever any lane is `>1.25x` behind the #1 peer (saving the full multi-suite `--docs` run for final publish).
+5. **Full async-CI failure slice pre-land:** Every suite that can revert trunk post-land runs blocking before landing.
+6. **One-concern waves + challenge-before-land:** Keep each wave to one primary architectural concern — never combine a multi-thousand-callsite AST codemod with aggressive bundle/LOC diet caps in one loop. Workers commit to their wave branch only (never run `land.mjs` before challenge); only after local gates AND blind `@xhigh` challenge (`done: true`) + live metafile X-ray pass does the branch land directly onto trunk (`land.mjs` / PR), with a hard 2-round stop per wave and automatic supervisor wake on `challenge.done === false`.
 
 ## 5. Commercial and product guardrail
 
