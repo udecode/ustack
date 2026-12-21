@@ -76,7 +76,19 @@ const must = (...args) => {
   return run.stdout.trim();
 };
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
-const tempFile = (name, text) => { const file = join(mkdtempSync(join(tmpdir(), 'land-')), name); if (text !== undefined) writeFileSync(file, text); return file; };
+const tempDirs = [];
+process.once('exit', () => {
+  for (const dir of tempDirs) {
+    try { rmSync(dir, { force: true, recursive: true }); } catch {}
+  }
+});
+const tempFile = (name, text) => {
+  const dir = mkdtempSync(join(tmpdir(), 'land-'));
+  tempDirs.push(dir);
+  const file = join(dir, name);
+  if (text !== undefined) writeFileSync(file, text);
+  return file;
+};
 
 // GitHub sometimes declines a push with GH006 and no reason, then accepts a push of the same change later, sometimes more than an hour later.
 function declinedWithoutReason(stderr) {
@@ -120,6 +132,7 @@ const fresh = freshEnv.find((assignment) => {
 if (!branch) fail('.agents/pstack.json names no branch');
 const pair = companion?.dir && existsSync(companion.dir) ? companion : null;
 const delivery = git('config', '--get', 'pstack.delivery').stdout.trim();
+const afterPr = git('config', '--get', 'pstack.afterPr').stdout.trim();
 const mode = delivery === 'push' || (pair && delivery === '') ? 'push' : 'pr';
 const forked = mode === 'pr' && git('remote', 'get-url', 'upstream').status === 0;
 const canonical = forked ? 'upstream' : 'origin';
@@ -599,13 +612,8 @@ const prBody = (plan, body) =>
   tempFile('body', `${hasPlan(plan) ? readFileSync(plan, 'utf8').replace(/^---\n[\s\S]*?\n---\n?/u, '').trim() : body}\n`);
 
 function refuseEarly({ body }, plan) {
-  const missing = mode === 'pr' && !hasPlan(plan) ? missingSections(body) : [];
-  if (missing.length > 0) {
-    fail(
-      `a PR whose body is the commit body needs ${missing.map((name) => `a \`## ${name}\` section`).join(' and ')} with text; ` +
-        'add the missing text to the message and run land.mjs again with --message, or change exactly one dated plan so its Markdown becomes the body'
-    );
-  }
+  const missing = mode === 'pr' && !afterPr && !hasPlan(plan) ? missingSections(body) : [];
+  if (missing.length > 0) fail(`a PR whose body is the commit body needs ${missing.map((name) => `a \`## ${name}\` section`).join(' and ')} with text; add the missing text to the message and run land.mjs again with --message, or change exactly one dated plan so its Markdown becomes the body`);
 }
 
 // Squashes the task into one commit in each repository that it changes; a companion-only task leaves HEAD at its base here.
@@ -803,17 +811,24 @@ if (fresh) {
   await check();
 }
 
+const logLanding = (sha, privateSha) => {
+  try {
+    const log = join(common, 'pstack-landings.jsonl');
+    appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), branch, sha, worktree: basename(process.cwd()), privateSha, durationMs: elapsed(), checks: checkTimings })}\n`);
+    if (statSync(log).size > 2 * 1024 * 1024) writeFileSync(log, `${readFileSync(log, 'utf8').trimEnd().split('\n').slice(-2000).join('\n')}\n`);
+  } catch {}
+};
+
+const runPostLand = () => {
+  const scanScript = join(dirname(common), '.agents', 'skills', 'cleanup', 'scripts', 'scan.mjs');
+  if (existsSync(scanScript)) try { spawn(process.execPath, [scanScript, '--drain', '--repo', dirname(common)], { cwd: dirname(common), detached: true, stdio: 'ignore' }).unref(); } catch {}
+  for (const command of Array.isArray(postLand) ? postLand : []) {
+    if (typeof command === 'string' && command.trim()) try { spawn('sh', ['-c', command], { cwd: process.cwd(), detached: true, stdio: 'ignore' }).unref(); } catch {}
+  }
+};
+
 if (mode === 'push') {
   const keptLocal = `The squashed commit stays local and land.mjs recorded it, so run land.mjs again with the same --check options and no --message; it skips the checks unless origin/${branch} has moved since this run last rebased onto it.`;
-  const logLanding = (sha, privateSha) => {
-    try {
-      const log = join(common, 'pstack-landings.jsonl');
-      appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), branch, sha, worktree: basename(process.cwd()), privateSha, durationMs: elapsed(), checks: checkTimings })}\n`);
-      if (statSync(log).size > 2 * 1024 * 1024) {
-        writeFileSync(log, `${readFileSync(log, 'utf8').trimEnd().split('\n').slice(-2000).join('\n')}\n`);
-      }
-    } catch {}
-  };
   const pushPublic = async () => {
     while (landing.own) {
       if (pair && (await companionMoved())) { await retry(`${pair.dir}'s origin/${branch}`); continue; }
@@ -836,31 +851,27 @@ if (mode === 'push') {
   };
   const pushesPublic = await pushPublic();
   if (landing.theirs) logLanding(null, await pushCompanion(lead, pushesPublic, pushPublic));
-  const scanScript = join(dirname(common), '.agents', 'skills', 'cleanup', 'scripts', 'scan.mjs');
-  if (existsSync(scanScript)) try { spawn(process.execPath, [scanScript, '--drain', '--repo', dirname(common)], { cwd: dirname(common), detached: true, stdio: 'ignore' }).unref(); } catch {}
-  for (const command of Array.isArray(postLand) ? postLand : []) {
-    if (typeof command !== 'string' || !command.trim()) continue;
-    try { spawn('sh', ['-c', command], { cwd: process.cwd(), detached: true, stdio: 'ignore' }).unref(); } catch {}
-  }
+  runPostLand();
 } else {
   const slug = message.subject.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 50);
   const topic = current && current !== branch ? current : `land/${slug}`;
   // Rendered before the push, because its links name HEAD, which is the commit pushed next, and a refusal then leaves nothing pushed.
   const body = prBody(plan, message.body);
   const pushed = git('push', '--quiet', 'origin', `HEAD:refs/heads/${topic}`);
-  if (pushed.status !== 0 && !forked && /denied|\b403\b/iu.test(pushed.stderr)) {
-    fail('this clone cannot push to origin: fork the repository, point origin at the fork, add the canonical repository as `upstream`, then run land.mjs again');
-  }
-  if (pushed.status !== 0) {
-    fail(`git push origin HEAD:${topic} failed, and land.mjs never forces: ${pushed.stderr.trim()}\nPush follow-up commits to the open PR yourself, or land from a new branch.`);
-  }
+  if (pushed.status !== 0 && !forked && /denied|\b403\b/iu.test(pushed.stderr)) fail('this clone cannot push to origin: fork the repository, point origin at the fork, add the canonical repository as `upstream`, then run land.mjs again');
+  if (pushed.status !== 0) fail(`git push origin HEAD:${topic} failed, and land.mjs never forces: ${pushed.stderr.trim()}\nPush follow-up commits to the open PR yourself, or land from a new branch.`);
   const head = forked ? `${repo('origin')[0]}:${topic}` : topic;
   const into = forked ? ['--repo', repo('upstream').join('/')] : [];
   const pr = spawnSync('gh', ['pr', 'create', '--base', branch, '--head', head, '--title', message.subject, '--body-file', body, ...into], { encoding: 'utf8' });
   if (pr.status !== 0) fail(`gh pr create failed after pushing ${topic}: ${`${pr.stderr}${pr.stdout}`.trim()}`);
   const url = pr.stdout.trim();
   console.log(`Pushed ${topic} and opened a PR into ${branch}: ${url}`);
-  console.log(armAutoMerge((forked ? repo('upstream') : repo('origin')).join('/'), url));
+  if (afterPr) {
+    const hooked = spawnSync(afterPr, [url], { encoding: 'utf8', stdio: 'inherit' });
+    if (hooked.status !== 0) fail(`pstack.afterPr (${afterPr}) failed for ${url} (exit ${hooked.status ?? 'signal'}); the PR stays open.`);
+    logLanding(must('rev-parse', 'HEAD'), null);
+    runPostLand();
+  } else console.log(armAutoMerge((forked ? repo('upstream') : repo('origin')).join('/'), url));
 }
 
 // Every PR land.mjs opens gets auto-merge, so a green, approved PR never waits on a maintainer to press merge (owner's word, 2026-11-12).
