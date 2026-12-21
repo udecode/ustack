@@ -807,10 +807,8 @@ export async function waitForActiveWorktreeJobs(
   }
 }
 
-export default workflow(
-  'loop',
-  { version: 1, payload: PayloadSchema },
-  Effect.fn(function* (payload: typeof PayloadSchema.Type, run?: { readonly id?: string }) {
+function makeLoopBody() {
+  return Effect.fn(function* (payload: typeof PayloadSchema.Type, run?: { readonly id?: string }) {
     const projectRoot = resolve(payload.project);
     const slug = payload.slug?.trim() || slugify(payload.goal);
     const baseRef = payload.baseRef?.trim() || 'origin/main';
@@ -1019,5 +1017,9 @@ export default workflow(
     }
 
     return { status: 'max_iterations_reached', iterations: maxIterations, challenges: challengePass, worktreePath };
-  })
-);
+  });
+}
+
+workflow('loop', { version: 1, payload: PayloadSchema }, makeLoopBody());
+
+export default workflow('loop', { version: 2, payload: PayloadSchema }, makeLoopBody());
