@@ -179,7 +179,7 @@ function activeCeoCited(main) {
   let gitCommon = null;
   try { gitCommon = commonDir(main); } catch {}
   const chunks = [];
-  for (const queuePath of [...(gitCommon ? [join(gitCommon, 'ceo-queue.json')] : []), join(main, 'docs/plans/topics/agent-ceo-queue.json')]) {
+  for (const queuePath of [...(gitCommon ? [join(gitCommon, 'ceo-queue.json'), join(gitCommon, 'agent-ceo-queue.json')] : []), join(main, 'docs/plans/topics/agent-ceo-queue.json')]) {
     if (!existsSync(queuePath)) continue;
     try {
       const data = JSON.parse(readFileSync(queuePath, 'utf8'));

@@ -92,6 +92,31 @@ export function agyTranscriptFor(env, sessionId) {
   return null;
 }
 
+function parseAgyTranscript(sessionId, path, now, { maxIdleMs = null, skipSubagent = true } = {}) {
+  const stat = statSync(path);
+  if (stat.size === 0) return null;
+  if (maxIdleMs !== null && now - stat.mtimeMs > maxIdleMs) return null;
+  const head = readSlice(path, 65_536, false);
+  if (skipSubagent && head.includes('You are running as a subagent') && !head.includes('"USER_EXPLICIT"')) return null;
+  const cwd = detachString(
+    head.match(/Command Working Directory:\s*(\/[^\n\\"]+)/u)?.[1]?.trim() ??
+    head.match(/Active Workspaces:(?:\\n|\n)\s*-\s*(\/[^\n\\"]+)/u)?.[1]?.trim() ??
+    head.match(/"cwd":"(\/[^"]+)"/u)?.[1] ?? null,
+  );
+  let title = '';
+  for (const line of head.split('\n')) {
+    const typed = typedText(parsed(line) ?? {});
+    if (typed) { title = detachString(typed.replace(/\s+/gu, ' ').slice(0, 80)) ?? ''; break; }
+  }
+  return { sessionId, title, cwd, isRunning: now - stat.mtimeMs < 5 * 60_000, lastActivityAt: new Date(stat.mtimeMs).toISOString(), transcript: path };
+}
+
+export function agySessionFor(env, sessionId, now) {
+  const path = agyTranscriptFor(env, sessionId);
+  if (!path) return null;
+  return parseAgyTranscript(sessionId, path, now, { maxIdleMs: null, skipSubagent: false });
+}
+
 export function agySessions(env, now, { maxIdleHours } = {}) {
   const limitHours = maxIdleHours ?? Number(env.PSTACK_DOCTOR_AGY_MAX_IDLE_HOURS ?? DEFAULT_AGY_MAX_IDLE_HOURS);
   const maxIdleMs = Number.isFinite(limitHours) && limitHours > 0 ? limitHours * 3_600_000 : null;
@@ -101,22 +126,8 @@ export function agySessions(env, now, { maxIdleHours } = {}) {
       if (!e.isDirectory()) continue;
       const path = join(brain, e.name, '.system_generated', 'logs', 'transcript.jsonl');
       if (!existsSync(path)) continue;
-      const stat = statSync(path);
-      if (stat.size === 0) continue;
-      if (maxIdleMs !== null && now - stat.mtimeMs > maxIdleMs) continue;
-      const head = readSlice(path, 65_536, false);
-      if (head.includes('You are running as a subagent') && !head.includes('"USER_EXPLICIT"')) continue;
-      const cwd = detachString(
-        head.match(/Command Working Directory:\s*(\/[^\n\\"]+)/u)?.[1]?.trim() ??
-        head.match(/Active Workspaces:(?:\\n|\n)\s*-\s*(\/[^\n\\"]+)/u)?.[1]?.trim() ??
-        head.match(/"cwd":"(\/[^"]+)"/u)?.[1] ?? null,
-      );
-      let title = '';
-      for (const line of head.split('\n')) {
-        const typed = typedText(parsed(line) ?? {});
-        if (typed) { title = detachString(typed.replace(/\s+/gu, ' ').slice(0, 80)) ?? ''; break; }
-      }
-      found.push({ sessionId: e.name, title, cwd, isRunning: now - stat.mtimeMs < 5 * 60_000, lastActivityAt: new Date(stat.mtimeMs).toISOString(), transcript: path });
+      const session = parseAgyTranscript(e.name, path, now, { maxIdleMs, skipSubagent: true });
+      if (session) found.push(session);
     }
   }
   return found;

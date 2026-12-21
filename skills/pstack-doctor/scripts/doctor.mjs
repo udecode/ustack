@@ -14,7 +14,7 @@ import {
   titledPlan, topicWithChains, unsaidAnswers,
 } from './doctor-plans.mjs';
 import {
-  agySessions, agyTranscriptFor, firstTimestamp, flagOf, home, lastTypedAt, newestOf, parsed,
+  agySessionFor, agySessions, firstTimestamp, flagOf, home, lastTypedAt, newestOf, parsed,
   pulseEntries, pulseState, readJson, readSlice, sessionOf, transcript, transcriptOf,
 } from './doctor-transcript.mjs';
 
@@ -209,8 +209,8 @@ export async function facts(args, env) {
   if (onlySelf) {
     for (const id of self) {
       if (known.has(id)) continue;
-      const p = agyTranscriptFor(env, id);
-      if (p) { known.add(id); sessions.push({ sessionId: id, title: '', cwd: null, isRunning: true, lastActivityAt: new Date(now).toISOString(), transcript: p }); }
+      const s = agySessionFor(env, id, now);
+      if (s) { known.add(id); sessions.push(s); }
     }
   } else {
     for (const e of agySessions(env, now)) if (!known.has(e.sessionId)) { known.add(e.sessionId); sessions.push(e); }

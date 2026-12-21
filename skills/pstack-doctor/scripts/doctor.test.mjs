@@ -453,4 +453,22 @@ test('agySessions skips stale transcripts past maxIdleHours while transcript loo
   assert.deepEqual(found.map((s) => s.sessionId), ['conv-fresh']);
   const staleTail = transcript(['conv-stale', '--last', '5'], env);
   assert.match(staleTail, /user: stale work/u);
+
+  const repo = join(home, 'self-repo');
+  gitInit(repo, 'init');
+  writeFileSync(join(repo, 'a.txt'), 'clean\n');
+  execFileSync('git', ['-C', repo, 'add', 'a.txt']);
+  execFileSync('git', ['-C', repo, '-c', 'user.email=d@e.com', '-c', 'user.name=d', 'commit', '-q', '-m', 'add a']);
+  writeFileSync(join(repo, 'a.txt'), 'modified\n');
+  const selfDir = join(brain, 'conv-self-meta', '.system_generated', 'logs');
+  mkdirSync(selfDir, { recursive: true });
+  writeFileSync(join(selfDir, 'transcript.jsonl'), [
+    JSON.stringify({ step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: iso(2), content: `Command Working Directory: ${repo}` }),
+    JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: iso(1), content: '<USER_REQUEST>\ncheck self cwd\n</USER_REQUEST>' }),
+  ].join('\n') + '\n');
+  const selfFacts = JSON.parse(await facts(['--self', '--json', '--no-record'], { ...env, PSTACK_DOCTOR_HOME: join(home, 'doctor'), ANTIGRAVITY_CONVERSATION_ID: 'conv-self-meta' }));
+  assert.equal(selfFacts.length, 1);
+  assert.equal(selfFacts[0].cwd, repo);
+  assert.equal(selfFacts[0].title, 'check self cwd');
+  assert.equal(selfFacts[0].dirty, 1);
 });
