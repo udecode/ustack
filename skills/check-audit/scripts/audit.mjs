@@ -244,11 +244,17 @@ function scanLandingAndChecks(root) {
     checkFile = 'tooling/scripts/check/steps.mjs';
     checkText = splitFiles.map((n) => readFileSync(path.join(splitDir, n), 'utf-8')).join('\n');
   } else {
-    for (const c of ['tooling/scripts/check.mjs', 'scripts/check.mjs']) {
+    for (const c of ['tooling/scripts/check.mjs', 'scripts/check.mjs', 'scripts/run-checks.ts']) {
       if (existsSync(path.join(root, c))) { checkFile = c; checkText = readFileSync(path.join(root, c), 'utf-8'); break; }
     }
   }
-  const landSteps = checkText ? (checkText.match(/\bland:\s*true\b/gu) ?? []).length : 0;
+  let landSteps = checkText ? (checkText.match(/\bland:\s*true\b/gu) ?? []).length : 0;
+  if (landSteps === 0 && checkFile === 'scripts/run-checks.ts') {
+    const pkg = readJson(path.join(root, 'package.json'));
+    const checkLand = typeof pkg?.scripts?.['check:land'] === 'string' ? pkg.scripts['check:land'] : '';
+    const match = checkLand.match(/scripts\/run-checks\.ts\s+(.+)$/u);
+    if (match) landSteps = match[1].trim().split(/\s+/u).filter((tok) => tok && !tok.startsWith('--')).length;
+  }
   const auditSteps = checkText ? (checkText.match(/\baudit:\s*true\b|\boptIn:\s*['"]--audit['"]/gu) ?? []).length : 0;
   const heavyLandSteps = checkText ? extractHeavyLandSteps(checkText) : [];
 

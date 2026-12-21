@@ -63,10 +63,13 @@ export function collectCheckAuditOnly(targetRoot) {
 }
 
 export function collectCodeHealth(targetRoot, days, { runner = runCmd, timeoutMs = 90_000 } = {}) {
-  const plateHealth = path.join(targetRoot, 'tooling/scripts/ceo/health-snapshot.mjs');
+  const healthScript = [
+    path.join(targetRoot, 'tooling/scripts/ceo/health-snapshot.mjs'),
+    path.join(targetRoot, 'scripts/health-snapshot.mjs'),
+  ].find(existsSync);
   let healthError = null;
-  if (existsSync(plateHealth)) {
-    const res = runner(process.execPath, [plateHealth, '--days', String(Math.max(days, 14)), '--json'], { cwd: targetRoot, timeout: timeoutMs });
+  if (healthScript) {
+    const res = runner(process.execPath, [healthScript, '--days', String(Math.max(days, 14)), '--json'], { cwd: targetRoot, timeout: timeoutMs });
     if (res.ok && res.stdout) {
       const p = parseJsonSafe(res.stdout);
       if (p?.signals) {

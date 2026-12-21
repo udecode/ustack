@@ -97,3 +97,15 @@ test('auditRepo resolves extensionless relative imports and root configs without
     );
   } finally { rmSync(root, { force: true, recursive: true }); }
 });
+
+test('auditRepo detects scripts/run-checks.ts and counts check:land steps from package.json', () => {
+  const root = makeRepo('check-audit-ellie-', {
+    'package.json': { scripts: { 'check:land': 'bun scripts/run-checks.ts typecheck check:prod-guard check:land-speed' } },
+    'scripts/run-checks.ts': 'export const STEP_READS = {};\n',
+  });
+  try {
+    const r = auditRepo(root);
+    assert.equal(r.landing.checkFile, 'scripts/run-checks.ts');
+    assert.equal(r.landing.landSteps, 3);
+  } finally { rmSync(root, { force: true, recursive: true }); }
+});

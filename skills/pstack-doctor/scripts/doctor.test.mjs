@@ -433,3 +433,24 @@ test('firstTimestamp and agySessions detach regex slices so large transcript cor
   assert.equal(out.sample.start, '2026-12-01T00:01:00Z');
   assert.equal(out.sample.cwd, `${home}/repo`);
 });
+
+test('agySessions skips stale transcripts past maxIdleHours while transcript lookup finds them directly', async () => {
+  const { utimesSync } = await import('node:fs');
+  const { agySessions } = await import('./doctor-transcript.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'doctor-stale-')), brain = join(home, '.gemini', 'antigravity', 'brain');
+  const freshDir = join(brain, 'conv-fresh', '.system_generated', 'logs');
+  const staleDir = join(brain, 'conv-stale', '.system_generated', 'logs');
+  mkdirSync(freshDir, { recursive: true });
+  mkdirSync(staleDir, { recursive: true });
+  const freshFile = join(freshDir, 'transcript.jsonl');
+  const staleFile = join(staleDir, 'transcript.jsonl');
+  writeFileSync(freshFile, `${JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: iso(1), content: '<USER_REQUEST>\nfresh work\n</USER_REQUEST>' })}\n`);
+  writeFileSync(staleFile, `${JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: iso(200), content: '<USER_REQUEST>\nstale work\n</USER_REQUEST>' })}\n`);
+  const oldSec = (Date.now() - 10 * 86_400_000) / 1000;
+  utimesSync(staleFile, oldSec, oldSec);
+  const env = { HOME: home, PSTACK_PULSE_HOME: join(home, 'no-pulse') };
+  const found = agySessions(env, Date.now());
+  assert.deepEqual(found.map((s) => s.sessionId), ['conv-fresh']);
+  const staleTail = transcript(['conv-stale', '--last', '5'], env);
+  assert.match(staleTail, /user: stale work/u);
+});

@@ -14,7 +14,7 @@ import {
   titledPlan, topicWithChains, unsaidAnswers,
 } from './doctor-plans.mjs';
 import {
-  agySessions, firstTimestamp, flagOf, home, lastTypedAt, newestOf, parsed,
+  agySessions, agyTranscriptFor, firstTimestamp, flagOf, home, lastTypedAt, newestOf, parsed,
   pulseEntries, pulseState, readJson, readSlice, sessionOf, transcript, transcriptOf,
 } from './doctor-transcript.mjs';
 
@@ -153,6 +153,7 @@ export function sinceLast(facts, before) {
 }
 
 const isCandidate = (f, minHours) => f.ageHours >= minHours || f.flags.some((flag) => /^(failed|needs you|worktree gone)/u.test(flag));
+const needsExamine = (f, minHours) => isCandidate(f, minHours) && (f.working || Boolean(f.planPath) || f.flags.length > 0);
 
 const summaryOf = (f) => {
   const box = f.plan ? `, ${f.plan.ticked}/${f.plan.ticked + f.plan.open} boxes` : '';
@@ -200,16 +201,24 @@ export async function facts(args, env) {
     known.add(e.host ?? e.id);
     sessions.push({ sessionId: e.host ?? e.id, title: e.title, cwd: e.cwd, isRunning: e.state === 'working', lastActivityAt: e.lastHookAt });
   }
-  for (const e of agySessions(env, now)) if (!known.has(e.sessionId)) { known.add(e.sessionId); sessions.push(e); }
-  if (!sessions.length) throw new Error('no sessions: pass --sessions <file>, run pstack-pulse, or have Antigravity transcripts present');
   const onlySelf = args.includes('--self');
   const minHours = onlySelf ? 0 : Number(flag('--min-hours') ?? 24);
   if (!Number.isFinite(minHours)) throw new Error(`--min-hours ${flag('--min-hours')} is no number`);
   const self = [env.CLAUDE_CODE_HOST_SESSION_ID, env.CLAUDE_CODE_SESSION_ID, env.CODEX_SESSION_ID, env.ANTIGRAVITY_CONVERSATION_ID, env.T3_THREAD_ID].filter(Boolean);
   if (onlySelf && !self.length) throw new Error('--self needs CLAUDE_CODE_HOST_SESSION_ID, CLAUDE_CODE_SESSION_ID, CODEX_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID or T3_THREAD_ID to name the session running the doctor');
+  if (onlySelf) {
+    for (const id of self) {
+      if (known.has(id)) continue;
+      const p = agyTranscriptFor(env, id);
+      if (p) { known.add(id); sessions.push({ sessionId: id, title: '', cwd: null, isRunning: true, lastActivityAt: new Date(now).toISOString(), transcript: p }); }
+    }
+  } else {
+    for (const e of agySessions(env, now)) if (!known.has(e.sessionId)) { known.add(e.sessionId); sessions.push(e); }
+  }
+  if (!sessions.length) throw new Error('no sessions: pass --sessions <file>, run pstack-pulse, or have Antigravity transcripts present');
   const glances = sessions.map((s) => glanceOf(s, { pulse, now, env })).filter((g) => g.ids.some((id) => self.includes(id)) === onlySelf);
   const cache = { now, landingLogs: {}, topicLogs: {}, cwdCache: { repo: {}, status: {}, unlanded: {} } };
-  const all = await mapBounded(glances, EXAMINE_CONCURRENCY, (g) => (isCandidate(g, minHours) ? examine(g, cache) : g));
+  const all = await mapBounded(glances, EXAMINE_CONCURRENCY, (g) => (onlySelf || needsExamine(g, minHours) ? examine(g, cache) : g));
   if (onlySelf && !all.length) throw new Error(`no session named ${self.join(' or ')}: pass --sessions <file> or run pstack-pulse`);
   const historyPath = join(doctorHome(env), 'history.jsonl');
   const out = args.includes('--json') ? JSON.stringify(all, null, 2) : report(all, { minHours, previous: lastRecords(historyPath), detail: onlySelf });

@@ -81,7 +81,20 @@ function agyBrainRoots(env) {
   return roots;
 }
 
-export function agySessions(env, now) {
+const DEFAULT_AGY_MAX_IDLE_HOURS = 72;
+
+export function agyTranscriptFor(env, sessionId) {
+  if (!sessionId) return null;
+  for (const brain of agyBrainRoots(env)) {
+    const path = join(brain, sessionId, '.system_generated', 'logs', 'transcript.jsonl');
+    if (existsSync(path)) return path;
+  }
+  return null;
+}
+
+export function agySessions(env, now, { maxIdleHours } = {}) {
+  const limitHours = maxIdleHours ?? Number(env.PSTACK_DOCTOR_AGY_MAX_IDLE_HOURS ?? DEFAULT_AGY_MAX_IDLE_HOURS);
+  const maxIdleMs = Number.isFinite(limitHours) && limitHours > 0 ? limitHours * 3_600_000 : null;
   const found = [];
   for (const brain of agyBrainRoots(env)) {
     for (const e of readdirSync(brain, { withFileTypes: true })) {
@@ -90,6 +103,7 @@ export function agySessions(env, now) {
       if (!existsSync(path)) continue;
       const stat = statSync(path);
       if (stat.size === 0) continue;
+      if (maxIdleMs !== null && now - stat.mtimeMs > maxIdleMs) continue;
       const head = readSlice(path, 65_536, false);
       if (head.includes('You are running as a subagent') && !head.includes('"USER_EXPLICIT"')) continue;
       const cwd = detachString(
@@ -155,7 +169,7 @@ export function transcript(args, env) {
   const last = Number(flagOf(args, '--last') ?? 60);
   const paths = target.endsWith('.jsonl')
     ? [target]
-    : [...pulseEntries(readJson(pulseState(env)), target).map((e) => e.transcript), ...agySessions(env, Date.now()).filter((e) => e.sessionId === target).map((e) => e.transcript)]
+    : [...pulseEntries(readJson(pulseState(env)), target).map((e) => e.transcript), agyTranscriptFor(env, target)]
         .filter((p) => p && existsSync(p));
   if (!paths.length) throw new Error(`no transcript for ${target}: pulse and Antigravity have no entry for it, so pass the transcript path`);
   const newest = newestOf(paths);
