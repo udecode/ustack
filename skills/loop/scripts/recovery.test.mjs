@@ -597,4 +597,69 @@ describe('loop planEachRound (xhigh plan -> high execute)', () => {
       rmSync(root, { force: true, recursive: true });
     }
   });
+
+  it('resumes the high worker when a turn exits with uncommitted worktree edits instead of calling plan-2 early', async () => {
+    const { root, t3Home } = makeTempEnv();
+    const repo = join(root, 'repo');
+    const runDir = join(root, 'run-dir');
+    mkdirSync(repo, { recursive: true });
+    const prevT3Home = process.env.T3CODE_HOME;
+    process.env.T3CODE_HOME = t3Home;
+
+    try {
+      execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'ignore' });
+      writeFileSync(join(repo, 'README.md'), 'init\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: repo, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
+
+      const calls = [];
+      const result = await runWorkflowGenerator(
+        loopWorkflow(
+          {
+            baseRef: 'main',
+            branch: 'loop/dirty-resume',
+            goal: 'Land clean slices',
+            maxChallenges: 0,
+            maxIterations: 4,
+            planEachRound: true,
+            project: repo,
+            runDir,
+            slug: 'dirty-resume',
+            worktreePath: repo,
+          },
+          { id: 'run-dirty-resume' }
+        ),
+        {
+          onAgentTry: async (name) => {
+            calls.push(name);
+            if (name === 'plan-1') {
+              return { outcome: 'done', value: { done: false, plan: 'Edit README', summary: 'Slice 1' } };
+            }
+            return { outcome: 'done', value: { done: true, plan: '', summary: 'Done' } };
+          },
+          onAgent: async (name) => {
+            calls.push(name);
+            if (name === 'worker-1') {
+              // Simulate early exit while waiting on a background test (tree still dirty).
+              writeFileSync(join(repo, 'README.md'), 'edited\n');
+            } else if (name === 'worker-1-resume-1') {
+              // Worker finishes verifying and commits cleanly.
+              execFileSync('git', ['add', 'README.md'], { cwd: repo, stdio: 'ignore' });
+              execFileSync('git', ['commit', '-m', 'slice 1'], { cwd: repo, stdio: 'ignore' });
+            }
+            return { thread: { threadId: 'workflow:dirty-worker' }, value: 'ok' };
+          },
+        }
+      );
+
+      assert.equal(result.status, 'goal_met');
+      assert.deepEqual(calls, ['plan-1', 'worker-1', 'worker-1-resume-1', 'plan-2']);
+    } finally {
+      if (prevT3Home === undefined) delete process.env.T3CODE_HOME;
+      else process.env.T3CODE_HOME = prevT3Home;
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
 });

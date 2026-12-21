@@ -277,6 +277,31 @@ function resolveSqliteBin(): string {
   return existsSync('/usr/bin/sqlite3') ? '/usr/bin/sqlite3' : 'sqlite3';
 }
 
+export async function checkDirtyWorktree(
+  cwd: string,
+  execFn: ExecFn = execAsync
+): Promise<{ dirty: boolean; summary: string }> {
+  const pub = await execFn('git', ['status', '--porcelain'], cwd, 15_000);
+  const lines = pub.exitCode === 0 ? pub.stdout.trim().split('\n').filter(Boolean) : [];
+  if (existsSync(resolve(cwd, '.git-private'))) {
+    const priv = await execFn(
+      'git',
+      ['--git-dir=.git-private', '--work-tree=.', 'status', '--porcelain'],
+      cwd,
+      15_000
+    );
+    if (priv.exitCode === 0) {
+      for (const line of priv.stdout.trim().split('\n').filter(Boolean)) {
+        lines.push(`[private] ${line}`);
+      }
+    }
+  }
+  return {
+    dirty: lines.length > 0,
+    summary: lines.slice(0, 25).join('\n'),
+  };
+}
+
 export async function resolveWorktreeByBranch(
   projectRoot: string,
   branch: string,
@@ -849,7 +874,17 @@ function makeLoopBody() {
       if (stopNow.stop) return { status: 'stopped_by_owner', iterations: iter - 1, challenges: challengePass, worktreePath };
 
       let roundPlan: typeof PlanSchema.Type | null = null;
-      if (planEachRound) {
+      let resumeDirtyOnStart = '';
+      if (planEachRound && iter === 1 && workerThread && worktreePath) {
+        const preDirty = yield* step(
+          'check-dirty-start',
+          { returns: Schema.Struct({ dirty: Schema.Boolean, summary: Schema.String }) },
+          Effect.tryPromise(() => checkDirtyWorktree(worktreePath))
+        );
+        if (preDirty.dirty) resumeDirtyOnStart = preDirty.summary;
+      }
+
+      if (planEachRound && !resumeDirtyOnStart) {
         if (!worktreePath) {
           const existingWt = yield* Effect.tryPromise(() => resolveWorktreeByBranch(projectRoot, branch));
           if (existingWt && existsSync(existingWt)) worktreePath = existingWt;
@@ -899,9 +934,16 @@ function makeLoopBody() {
 
       const skipWorker = Boolean(roundPlan?.done);
       if (!skipWorker) {
-        const brief = roundPlan
+        const brief = resumeDirtyOnStart
+          ? [
+              `Your worktree still has uncommitted edits from the in-progress round:\n\`\`\`\n${resumeDirtyOnStart}\n\`\`\``,
+              `Finish verifying (unit tests, mutant recall, A/B verification, Pareto recording) and landing this round cleanly onto \`${baseRef}\` until \`git status\` (public and private) is clean.`,
+              `Do NOT end your turn while waiting on a background check; stay until every check and landing command finishes.`,
+            ].join('\n\n')
+          : roundPlan
           ? [
               `Loop iteration ${iter}/${maxIterations} (${slug}). Execute this verified xhigh plan completely, run its required checks, and commit/land cleanly on \`${branch}\` (or \`${baseRef}\` if specified in the goal).`,
+              `Do NOT end your turn while waiting on a background test or landing task; confirm every check and \`land.mjs\` finished and \`git status\` is clean before replying.`,
               `Summary: ${roundPlan.summary}`,
               `Plan:\n${roundPlan.plan}`,
               payload.goalCmd ? `Verification gate (must exit 0): \`${payload.goalCmd}\`` : '',
@@ -969,6 +1011,32 @@ function makeLoopBody() {
           { returns: Schema.Void },
           Effect.tryPromise(() => waitForActiveWorktreeJobs(worktreePath, { goalCmd: payload.goalCmd }))
         );
+
+        if (planEachRound && workerThread && worktreePath) {
+          for (let hop = 1; hop <= 5; hop += 1) {
+            const dirtyState = yield* step(
+              `dirty-check-${iter}-${hop}`,
+              { returns: Schema.Struct({ dirty: Schema.Boolean, summary: Schema.String }) },
+              Effect.tryPromise(() => checkDirtyWorktree(worktreePath))
+            );
+            if (!dirtyState.dirty) break;
+            const resumeBrief = [
+              `Your previous turn ended while the worktree still has uncommitted changes from round ${iter}${roundPlan?.summary ? ` (${roundPlan.summary})` : ''}:`,
+              `\`\`\`\n${dirtyState.summary}\n\`\`\``,
+              `Do NOT end your turn while waiting on a background task. Inspect the finished check output, complete verification/fixes, and commit/land (or cleanly revert if plateaued) until \`git status\` is clean.`,
+            ].join('\n\n');
+            yield* agent(`worker-${iter}-resume-${hop}`, {
+              thread: workerThread,
+              brief: resumeBrief,
+              timeout: '4 hours',
+            });
+            yield* step(
+              `wait-bg-${iter}-resume-${hop}`,
+              { returns: Schema.Void },
+              Effect.tryPromise(() => waitForActiveWorktreeJobs(worktreePath, { goalCmd: payload.goalCmd }))
+            );
+          }
+        }
       }
 
       if (payload.goalCmd) {
@@ -979,8 +1047,9 @@ function makeLoopBody() {
         }
       }
 
-      if (planEachRound && roundPlan && !roundPlan.done) {
-        feedback = `Completed round ${iter}: ${roundPlan.summary}. Re-read fresh live state and plan the next highest-leverage slice, or return done=true if saturated.`;
+      if (planEachRound && (resumeDirtyOnStart || (roundPlan && !roundPlan.done))) {
+        const summaryLabel = roundPlan?.summary ?? 'in-progress round resumed and settled';
+        feedback = `Completed round ${iter}: ${summaryLabel}. Re-read fresh live state and plan the next highest-leverage slice, or return done=true if saturated.`;
         continue;
       }
 
@@ -1022,4 +1091,6 @@ function makeLoopBody() {
 
 workflow('loop', { version: 1, payload: PayloadSchema }, makeLoopBody());
 
-export default workflow('loop', { version: 2, payload: PayloadSchema }, makeLoopBody());
+workflow('loop', { version: 2, payload: PayloadSchema }, makeLoopBody());
+
+export default workflow('loop', { version: 3, payload: PayloadSchema }, makeLoopBody());
