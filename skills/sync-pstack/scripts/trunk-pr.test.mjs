@@ -231,3 +231,30 @@ test('land --dry passes proposed message via PSTACK_LAND_MESSAGE_FILE even over 
   assert.equal(realLand.status, 0, realLand.stderr);
   assert.equal(readFileSync(seenReal, 'utf8'), 'UNSET');
 });
+
+test('land runs local pstack.afterPr hook instead of auto-merge, skips PR body gate, and fails when hook exits non-zero', () => {
+  const { dir, clone, message } = trunk();
+  const gh = stubGh(dir);
+  const seen = join(dir, 'after-pr-url');
+  const hook = join(dir, 'after-pr.sh');
+  writeFileSync(hook, `#!/bin/sh\necho "$1" > ${JSON.stringify(seen)}\n`, { mode: 0o755 });
+  git(clone, 'config', 'pstack.delivery', 'pr');
+  git(clone, 'config', 'pstack.afterPr', hook);
+  writeFileSync(join(clone, 'a.txt'), 'two\n');
+
+  const ok = helper('land.mjs', clone, ['--message', message(GOOD)], gh);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(readFileSync(seen, 'utf8').trim(), 'https://example.test/pull/7');
+  assert.equal(existsSync(join(dir, 'gh-merge')), false);
+  const landingLog = readFileSync(join(clone, '.git', 'pstack-landings.jsonl'), 'utf8').trim().split('\n');
+  assert.equal(JSON.parse(landingLog.at(-1)).sha, git(clone, 'rev-parse', 'HEAD'));
+
+  const badHook = join(dir, 'after-pr-fail.sh');
+  writeFileSync(badHook, '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+  git(clone, 'config', 'pstack.afterPr', badHook);
+  git(clone, 'switch', '--quiet', '-c', 'task-fail', 'origin/next');
+  writeFileSync(join(clone, 'a.txt'), 'three\n');
+  const failed = helper('land.mjs', clone, ['--message', message(GOOD)], gh);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /pstack\.afterPr .* failed for https:\/\/example\.test\/pull\/7 \(exit 2\); the PR stays open/);
+});
