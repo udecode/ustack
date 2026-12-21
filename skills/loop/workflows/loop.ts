@@ -86,29 +86,136 @@ function slugify(input: string): string {
   return input.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'goal';
 }
 
-function resolveActiveAntigravityInstanceId(fallback = 'antigravity'): string {
+function readJsonFileSafe<T>(filePath: string): T | null {
   try {
-    const home = process.env.T3CODE_HOME || resolve(homedir(), '.t3');
-    const cooldownPath = resolve(home, 'userdata', 'antigravity-quota-state.json');
-    const settingsPath = resolve(home, 'userdata', 'settings.json');
-    const settings = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
-    const cooldown = existsSync(cooldownPath) ? JSON.parse(readFileSync(cooldownPath, 'utf8')) : {};
-    const now = Date.now();
-    const cooling = new Set<string>();
-    for (const [id, entry] of Object.entries((cooldown?.instances ?? {}) as Record<string, { resetAtMs?: number }>)) {
-      if (typeof entry?.resetAtMs === 'number' && entry.resetAtMs > now) cooling.add(id);
+    if (!existsSync(filePath)) return null;
+    return JSON.parse(readFileSync(filePath, 'utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+export type AntigravityPoolOptions = {
+  homeDir?: string;
+  t3Home?: string;
+  nowMs?: number;
+};
+
+export function loadAntigravityPool(opts: AntigravityPoolOptions = {}): {
+  activeInstanceId: string | null;
+  coolingDown: Set<string>;
+  defaultInstanceId: string | null;
+  enabledIds: Set<string>;
+  manualOnly: Set<string>;
+  orderedEnabled: Array<{ displayName: string; instanceId: string }>;
+} {
+  const home = opts.homeDir || homedir();
+  const t3Home = opts.t3Home || process.env.T3CODE_HOME || resolve(home, '.t3');
+  const settings = readJsonFileSafe<{
+    defaultModelSelection?: { instanceId?: string };
+    providerInstances?: Record<
+      string,
+      { displayName?: string; driver?: string; enabled?: boolean; provider?: string }
+    >;
+  }>(resolve(t3Home, 'userdata', 'settings.json'));
+  const cooldownState = readJsonFileSafe<{
+    activeInstanceId?: string;
+    cooldowns?: Record<string, { untilMs?: number }>;
+  }>(resolve(home, 'Library', 'Caches', 'zstack', 'aswap-cooldowns.json'));
+  const config = readJsonFileSafe<{ manualOnly?: string[] }>(
+    resolve(home, 'Library', 'Caches', 'zstack', 'aswap-config.json')
+  );
+
+  const nowMs = opts.nowMs ?? Date.now();
+  const coolingDown = new Set<string>();
+  for (const [id, entry] of Object.entries(cooldownState?.cooldowns ?? {})) {
+    if (typeof entry?.untilMs === 'number' && entry.untilMs > nowMs) {
+      coolingDown.add(id);
     }
-    const rawInstances = (settings?.providerInstances ?? {}) as Record<string, { driver?: string; enabled?: boolean }>;
-    const instances = Object.entries(rawInstances)
-      .filter(([, cfg]) => cfg?.driver === 'antigravity' && cfg.enabled !== false)
-      .map(([id]) => id);
-    const active = typeof cooldown?.activeInstanceId === 'string' ? cooldown.activeInstanceId : null;
-    if (active && instances.includes(active) && !cooling.has(active)) return active;
-    const def = typeof settings?.defaultModelSelection?.instanceId === 'string' ? settings.defaultModelSelection.instanceId : null;
-    if (def && instances.includes(def) && !cooling.has(def)) return def;
-    const ready = instances.find((id) => !cooling.has(id));
-    if (ready) return ready;
-    return def ?? instances[0] ?? fallback;
+  }
+
+  const manualLabels = new Set(
+    (config?.manualOnly ?? [])
+      .map((s) => String(s ?? '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const orderedEnabled: Array<{ displayName: string; instanceId: string }> = [];
+  const enabledIds = new Set<string>();
+  const manualOnly = new Set<string>();
+
+  for (const [instanceId, cfg] of Object.entries(settings?.providerInstances ?? {})) {
+    const driver = cfg?.driver ?? cfg?.provider ?? null;
+    if (driver !== 'antigravity' || cfg?.enabled === false) continue;
+    const displayName = String(cfg?.displayName ?? instanceId);
+    orderedEnabled.push({ displayName, instanceId });
+    enabledIds.add(instanceId);
+    if (
+      manualLabels.has(instanceId.toLowerCase()) ||
+      manualLabels.has(displayName.toLowerCase())
+    ) {
+      manualOnly.add(instanceId);
+    }
+  }
+
+  const rawDefault = settings?.defaultModelSelection?.instanceId?.trim() || null;
+  const defaultInstanceId = rawDefault && enabledIds.has(rawDefault) ? rawDefault : null;
+  const rawActive = cooldownState?.activeInstanceId?.trim() || null;
+  const activeInstanceId = rawActive && enabledIds.has(rawActive) ? rawActive : null;
+
+  return {
+    activeInstanceId,
+    coolingDown,
+    defaultInstanceId,
+    enabledIds,
+    manualOnly,
+    orderedEnabled,
+  };
+}
+
+export function resolveActiveAntigravityInstanceId(
+  fallback = 'antigravity',
+  opts: AntigravityPoolOptions = {}
+): string {
+  try {
+    const pool = loadAntigravityPool(opts);
+    const readyAuto = pool.orderedEnabled.filter(
+      (inst) => !pool.manualOnly.has(inst.instanceId) && !pool.coolingDown.has(inst.instanceId)
+    );
+    const readyManual = pool.orderedEnabled.filter(
+      (inst) => pool.manualOnly.has(inst.instanceId) && !pool.coolingDown.has(inst.instanceId)
+    );
+
+    if (
+      pool.activeInstanceId &&
+      readyAuto.some((inst) => inst.instanceId === pool.activeInstanceId)
+    ) {
+      return pool.activeInstanceId;
+    }
+    if (
+      pool.defaultInstanceId &&
+      readyAuto.some((inst) => inst.instanceId === pool.defaultInstanceId)
+    ) {
+      return pool.defaultInstanceId;
+    }
+    if (readyAuto.length > 0) return readyAuto[0].instanceId;
+
+    if (
+      pool.activeInstanceId &&
+      readyManual.some((inst) => inst.instanceId === pool.activeInstanceId)
+    ) {
+      return pool.activeInstanceId;
+    }
+    if (
+      pool.defaultInstanceId &&
+      readyManual.some((inst) => inst.instanceId === pool.defaultInstanceId)
+    ) {
+      return pool.defaultInstanceId;
+    }
+    if (readyManual.length > 0) return readyManual[0].instanceId;
+
+    if (pool.defaultInstanceId) return pool.defaultInstanceId;
+    if (pool.orderedEnabled.length > 0) return pool.orderedEnabled[0].instanceId;
+    return fallback;
   } catch {
     return fallback;
   }
@@ -116,7 +223,11 @@ function resolveActiveAntigravityInstanceId(fallback = 'antigravity'): string {
 
 const CODEX_OVER_HIGH = new Set(['xhigh', 'max', 'ultra', 'persistent']);
 
-function resolveModel(m: typeof ModelSchema.Type | undefined, effort: 'high' | 'xhigh') {
+export function resolveModel(
+  m: typeof ModelSchema.Type | undefined,
+  effort: 'high' | 'xhigh',
+  opts: AntigravityPoolOptions = {}
+) {
   const base = m ?? {
     instanceId: 'auto',
     model: 'gemini-4-neon',
@@ -130,10 +241,258 @@ function resolveModel(m: typeof ModelSchema.Type | undefined, effort: 'high' | '
     );
     return options ? { ...base, options } : base;
   }
-  if (base.instanceId === 'auto' || base.model.startsWith('gemini-')) {
-    return { ...base, instanceId: resolveActiveAntigravityInstanceId(base.instanceId === 'auto' ? 'antigravity' : base.instanceId) };
+  const pool = loadAntigravityPool(opts);
+  const isAuto = !base.instanceId || base.instanceId === 'auto';
+  const isCoolingAg =
+    pool.enabledIds.has(base.instanceId) && pool.coolingDown.has(base.instanceId);
+  const isUnknownGemini =
+    !pool.enabledIds.has(base.instanceId) && base.model.startsWith('gemini-');
+  if (isAuto || isCoolingAg || isUnknownGemini) {
+    return {
+      ...base,
+      instanceId: resolveActiveAntigravityInstanceId(
+        isAuto ? 'antigravity' : base.instanceId,
+        opts
+      ),
+    };
   }
   return base;
+}
+
+type ExecFn = (cmd: string, args: string[], cwd?: string, timeoutMs?: number) => Promise<ExecOut>;
+
+function sqlQuote(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function resolveSqliteBin(): string {
+  return existsSync('/usr/bin/sqlite3') ? '/usr/bin/sqlite3' : 'sqlite3';
+}
+
+export async function resolveWorktreeByBranch(
+  projectRoot: string,
+  branch: string,
+  execFn: ExecFn = execAsync
+): Promise<string | null> {
+  const res = await execFn('git', ['worktree', 'list', '--porcelain'], projectRoot, 15_000);
+  if (res.exitCode !== 0 || !res.stdout) return null;
+  let currentPath: string | null = null;
+  for (const line of res.stdout.split('\n')) {
+    if (line.startsWith('worktree ')) {
+      currentPath = line.slice('worktree '.length).trim();
+    } else if (line.trim() === `branch refs/heads/${branch}` && currentPath) {
+      return currentPath;
+    } else if (line.trim() === '') {
+      currentPath = null;
+    }
+  }
+  return null;
+}
+
+export type PriorWorkflowThread = {
+  threadId: string;
+  providerInstanceId: string | null;
+  worktreePath: string;
+  branch: string | null;
+  modelSelection: {
+    instanceId?: string;
+    model?: string;
+    options?: Array<{ id: string; value: string | boolean }>;
+  } | null;
+};
+
+async function querySqliteJson<T>(
+  dbPath: string,
+  sql: string,
+  execFn: ExecFn = execAsync
+): Promise<T[]> {
+  if (!existsSync(dbPath)) return [];
+  const res = await execFn(resolveSqliteBin(), ['-readonly', '-json', dbPath, sql], undefined, 10_000);
+  if (res.exitCode !== 0 || !res.stdout.trim()) return [];
+  try {
+    const parsed = JSON.parse(res.stdout.trim());
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function isWorkflowStepCompleted(args: {
+  runId?: string;
+  stepName: string;
+  t3Home?: string;
+  execFn?: ExecFn;
+}): Promise<boolean> {
+  if (!args.runId) return false;
+  const t3Home = args.t3Home || process.env.T3CODE_HOME || resolve(homedir(), '.t3');
+  const dbPath = resolve(t3Home, 'userdata', 'statev2.sqlite');
+  const rows = await querySqliteJson<{ status?: string }>(
+    dbPath,
+    `SELECT status FROM workflow_steps WHERE run_id = ${sqlQuote(args.runId)} AND name = ${sqlQuote(args.stepName)} LIMIT 1;`,
+    args.execFn
+  );
+  return rows[0]?.status === 'completed';
+}
+
+export async function findWorkflowStepThread(args: {
+  runId?: string;
+  stepName: string;
+  t3Home?: string;
+  execFn?: ExecFn;
+  pathExists?: (p: string) => boolean;
+}): Promise<PriorWorkflowThread | null> {
+  if (!args.runId) return null;
+  const t3Home = args.t3Home || process.env.T3CODE_HOME || resolve(homedir(), '.t3');
+  const dbPath = resolve(t3Home, 'userdata', 'statev2.sqlite');
+  const pathExists = args.pathExists ?? existsSync;
+  const sql = `
+SELECT
+  thread_id AS threadId,
+  provider_instance_id AS providerInstanceId,
+  json_extract(payload_json, '$.worktreePath') AS worktreePath,
+  json_extract(payload_json, '$.branch') AS branch,
+  json_extract(payload_json, '$.modelSelection') AS modelSelectionJson
+FROM orchestration_v2_projection_threads
+WHERE deleted_at IS NULL
+  AND archived_at IS NULL
+  AND json_valid(payload_json)
+  AND json_extract(payload_json, '$.workflowRun.runId') = ${sqlQuote(args.runId)}
+  AND json_extract(payload_json, '$.workflowRun.step') = ${sqlQuote(args.stepName)}
+  AND json_extract(payload_json, '$.lineage.parentThreadId') IS NULL
+  AND json_extract(payload_json, '$.lineage.relationshipToParent') IS NULL
+  AND json_extract(payload_json, '$.lineage.workflowStep') = 1
+  AND json_type(payload_json, '$.delegatedFrom') IS NOT 'object'
+  AND json_extract(payload_json, '$.worktreePath') IS NOT NULL
+  AND json_extract(payload_json, '$.worktreePath') <> ''
+ORDER BY created_at ASC
+LIMIT 5;
+`;
+  const rows = await querySqliteJson<{
+    threadId?: string;
+    providerInstanceId?: string | null;
+    worktreePath?: string;
+    branch?: string | null;
+    modelSelectionJson?: string | null;
+  }>(dbPath, sql, args.execFn);
+
+  for (const row of rows) {
+    if (!row.threadId || !row.worktreePath || !pathExists(row.worktreePath)) continue;
+    let modelSelection: PriorWorkflowThread['modelSelection'] = null;
+    if (typeof row.modelSelectionJson === 'string' && row.modelSelectionJson.trim()) {
+      try {
+        modelSelection = JSON.parse(row.modelSelectionJson);
+      } catch {}
+    }
+    return {
+      threadId: row.threadId,
+      providerInstanceId: row.providerInstanceId || modelSelection?.instanceId || null,
+      worktreePath: row.worktreePath,
+      branch: row.branch ?? null,
+      modelSelection,
+    };
+  }
+  return null;
+}
+
+export function buildWorkerRetryBrief(branch: string, goalCmd?: string): string {
+  return [
+    `Continue from where your previous turn stopped in this worktree.`,
+    `Inspect \`git status\` and your existing progress, finish any remaining goal work, and commit cleanly on \`${branch}\`.`,
+    goalCmd ? `Verification gate (must exit 0): \`${goalCmd}\`` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+export async function recoverLoopWorker(args: {
+  runId?: string;
+  stepName: string;
+  projectRoot: string;
+  branch: string;
+  worktreePath?: string;
+  model?: typeof ModelSchema.Type;
+  homeDir?: string;
+  t3Home?: string;
+  nowMs?: number;
+  execFn?: ExecFn;
+  pathExists?: (p: string) => boolean;
+}): Promise<{
+  threadId: string | null;
+  worktreePath: string | null;
+  reconfiguredTo: string | null;
+}> {
+  const execFn = args.execFn ?? execAsync;
+  const pathExists = args.pathExists ?? existsSync;
+  const poolOpts: AntigravityPoolOptions = {
+    homeDir: args.homeDir,
+    t3Home: args.t3Home,
+    nowMs: args.nowMs,
+  };
+  try {
+    if (
+      await isWorkflowStepCompleted({
+        runId: args.runId,
+        stepName: args.stepName,
+        t3Home: args.t3Home,
+        execFn,
+      })
+    ) {
+      return { threadId: null, worktreePath: args.worktreePath || null, reconfiguredTo: null };
+    }
+
+    const prior = await findWorkflowStepThread({
+      runId: args.runId,
+      stepName: args.stepName,
+      t3Home: args.t3Home,
+      execFn,
+      pathExists,
+    });
+    if (prior) {
+      let reconfiguredTo: string | null = null;
+      const pool = loadAntigravityPool(poolOpts);
+      const currentInstance = prior.providerInstanceId;
+      if (currentInstance && pool.enabledIds.has(currentInstance) && pool.coolingDown.has(currentInstance)) {
+        const target = resolveActiveAntigravityInstanceId(currentInstance, poolOpts);
+        if (target && target !== currentInstance && !pool.coolingDown.has(target)) {
+          const fallbackModel = resolveModel(args.model, 'high', poolOpts);
+          const modelSlug = prior.modelSelection?.model || fallbackModel.model;
+          const options = prior.modelSelection?.options ?? fallbackModel.options ?? [];
+          const configureArgs = [
+            'thread',
+            'configure',
+            '--provider',
+            target,
+            '--model',
+            modelSlug,
+          ];
+          for (const opt of options) {
+            configureArgs.push('--option', `${opt.id}=${String(opt.value)}`);
+          }
+          configureArgs.push('--json', prior.threadId);
+          const cfgRes = await execFn('t3', configureArgs, args.projectRoot, 20_000);
+          if (cfgRes.exitCode === 0) {
+            reconfiguredTo = target;
+          }
+        }
+      }
+      return {
+        threadId: prior.threadId,
+        worktreePath: prior.worktreePath,
+        reconfiguredTo,
+      };
+    }
+
+    if (args.worktreePath) {
+      return { threadId: null, worktreePath: args.worktreePath, reconfiguredTo: null };
+    }
+    const existingWt = await resolveWorktreeByBranch(args.projectRoot, args.branch, execFn);
+    if (existingWt && pathExists(existingWt)) {
+      return { threadId: null, worktreePath: existingWt, reconfiguredTo: null };
+    }
+    return { threadId: null, worktreePath: null, reconfiguredTo: null };
+  } catch {
+    return { threadId: null, worktreePath: args.worktreePath || null, reconfiguredTo: null };
+  }
 }
 
 function readMaxIterations(runDir: string, current: number): number {
@@ -443,7 +802,7 @@ export async function waitForActiveWorktreeJobs(
 export default workflow(
   'loop',
   { version: 1, payload: PayloadSchema },
-  Effect.fn(function* (payload: typeof PayloadSchema.Type) {
+  Effect.fn(function* (payload: typeof PayloadSchema.Type, run?: { readonly id?: string }) {
     const projectRoot = resolve(payload.project);
     const slug = payload.slug?.trim() || slugify(payload.goal);
     const baseRef = payload.baseRef?.trim() || 'origin/main';
@@ -482,19 +841,42 @@ export default workflow(
             feedback,
           ].join('\n\n');
 
-      const turn = workerThread === undefined
-        ? yield* agent(`worker-${iter}`, {
+      const stepName = `worker-${iter}`;
+      let turn: { thread: { threadId: string }; value: string };
+      if (workerThread !== undefined) {
+        turn = yield* agent(stepName, { thread: workerThread, brief, timeout: '4 hours' });
+      } else {
+        const recovered = yield* Effect.tryPromise(() =>
+          recoverLoopWorker({
+            branch,
+            model: payload.model,
+            projectRoot,
+            runId: run?.id,
+            stepName,
+            worktreePath,
+          })
+        );
+        if (recovered.threadId) {
+          turn = yield* agent(stepName, {
+            thread: { threadId: recovered.threadId },
+            brief: buildWorkerRetryBrief(branch, payload.goalCmd),
+            timeout: '4 hours',
+          });
+        } else {
+          const effectiveWorktreePath = recovered.worktreePath || worktreePath;
+          turn = yield* agent(stepName, {
             project: projectRoot,
             brief,
             model: resolveModel(payload.model, 'high'),
-            workspace: worktreePath
-              ? { type: 'existing_worktree', worktreePath }
+            workspace: effectiveWorktreePath
+              ? { type: 'existing_worktree', worktreePath: effectiveWorktreePath }
               : { type: 'worktree', baseRef, startFromOrigin: true, branch },
             runtimeMode: 'full-access',
             title: `🔁 ${slug}`,
             timeout: '4 hours',
-          })
-        : yield* agent(`worker-${iter}`, { thread: workerThread, brief, timeout: '4 hours' });
+          });
+        }
+      }
 
       if (!workerThread) workerThread = turn.thread;
 
@@ -507,6 +889,8 @@ export default workflow(
               if (parsed.thread?.worktreePath) return { worktreePath: parsed.thread.worktreePath, branch: parsed.thread.branch || branch };
             } catch {}
           }
+          const byBranch = await resolveWorktreeByBranch(projectRoot, branch);
+          if (byBranch) return { worktreePath: byBranch, branch };
           return { worktreePath: projectRoot, branch };
         }));
         worktreePath = meta.worktreePath;
