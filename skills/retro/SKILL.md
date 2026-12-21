@@ -28,7 +28,7 @@ Launch fact-mining lanes via `delegate_task` (`gemini-4-hydrogen @medium`, `role
 
 ## Stage 2: Cross-Model Judgment, Skepticism & Self-Audit
 
-Lead (`gemini-4-neon @xhigh`) + skeptic (`claude-fable-5-2 @high` or `gpt-6.3-astra @high`) run 5 checks:
+Lead (`gemini-4-neon @xhigh`) + skeptic (`claude-opus-5-6` per `.claude/pstack-models.md` or `gpt-6.3-astra @high`) run 5 checks:
 
 1. **Kill false positives:** Test every claim against `VISION.md`, intentional copy-ownership (shadcn/Pro/Business), and live files.
 2. **Third-Eye cuts:** Zero sunk-cost bias; pick 2-3 bold 50%+ deletions, collapses, or pivots auto-`/ceo` is too timid to propose.

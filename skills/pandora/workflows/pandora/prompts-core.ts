@@ -235,7 +235,7 @@ Saved commit patch file (read directly, do not edit any files): \`${args.patchPa
 CODE CORRECTNESS REVIEW PROTOCOL:
 1. Call \`orchestrator_capabilities\`, then fan out TWO read-only code correctness review seats in parallel via \`delegate_task\` (passing commit SHA, patch path, goal, and allowed doors):
    - Seat 2 (Codex): \`codex\` / \`gpt-6.3-astra\` (\`reasoningEffort: "high"\`)
-   - Seat 3 (Claude): \`claudeAgent\` / \`claude-fable-5-2\` (\`effort: "high"\`)
+   - Seat 3 (Claude): \`claudeAgent\` / \`claude-opus-5-6\` (\`effort: "xhigh"\`, or \`"high"\` per \`.claude/pstack-models.md\`)
    End your turn without submitting output while waiting for those two delegates; submit only after both seats return.
 2. Run your own independent lead review in parallel, checking:
    - Private runtime internals (e.g. React internals), missing sanitization/authorization checks, or weakened benchmarks/tests.
@@ -243,7 +243,7 @@ CODE CORRECTNESS REVIEW PROTOCOL:
    - Workaround stacking / bloat where an internal layer should have been deleted instead.${visionLine}
    - For DB queries, payload parsers, ingestion, or scan caps (when read-only access exists), verify field names, nesting, nullability, and row-volume bounds against aggregate zero-PHI Production data rather than trusting types, OpenAPI, mocks, or QA/staging (QA/staging only for collections empty in Production; never write data or emit PII/PHI/secrets).
    - Any unapproved external door crossed silently.
-3. Synthesize all 3 seats (yours + Astra + Fable): verify disputed claims against source/tests, deduplicate findings, and drop weak nits.
+3. Synthesize all 3 seats (yours + Astra + Opus): verify disputed claims against source/tests, deduplicate findings, and drop weak nits.
 4. Set verdict to "fix_required" (or "revert_required" ONLY for fundamental hacks/zero-gain bloat) ONLY for live-proven crashes, data corruption, missing sanitization/authorization checks, or hard hackFlags, writing ONE deduplicated founder-voice \`repairMessage\` listing exact file:line issues (never mention scripts, automation, panels, or synthetic loops). **ANTI-REVERT LAW:** NEVER tell the Builder to revert a winning architectural or performance optimization just to silence a non-crash edge-case finding; direct a focused forward fix that preserves the core win, and keep non-crash edge-case nits in \`findings\` (severity "medium"/"low") with verdict "clean" and \`repairMessage\` "" so they log as Open Audit Debt.
 
 Submit strict JSON matching the output schema.`;

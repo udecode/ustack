@@ -77,18 +77,8 @@ const must = (...args) => {
 };
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 const tempDirs = [];
-process.once('exit', () => {
-  for (const dir of tempDirs) {
-    try { rmSync(dir, { force: true, recursive: true }); } catch {}
-  }
-});
-const tempFile = (name, text) => {
-  const dir = mkdtempSync(join(tmpdir(), 'land-'));
-  tempDirs.push(dir);
-  const file = join(dir, name);
-  if (text !== undefined) writeFileSync(file, text);
-  return file;
-};
+process.once('exit', () => { for (const dir of tempDirs) try { rmSync(dir, { force: true, recursive: true }); } catch {} });
+const tempFile = (name, text) => { const dir = mkdtempSync(join(tmpdir(), 'land-')); tempDirs.push(dir); const file = join(dir, name); if (text !== undefined) writeFileSync(file, text); return file; };
 
 // GitHub sometimes declines a push with GH006 and no reason, then accepts a push of the same change later, sometimes more than an hour later.
 function declinedWithoutReason(stderr) {
@@ -811,20 +801,15 @@ if (fresh) {
   await check();
 }
 
-const logLanding = (sha, privateSha) => {
-  try {
-    const log = join(common, 'pstack-landings.jsonl');
-    appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), branch, sha, worktree: basename(process.cwd()), privateSha, durationMs: elapsed(), checks: checkTimings })}\n`);
-    if (statSync(log).size > 2 * 1024 * 1024) writeFileSync(log, `${readFileSync(log, 'utf8').trimEnd().split('\n').slice(-2000).join('\n')}\n`);
-  } catch {}
-};
-
+const logLanding = (sha, privateSha) => { try {
+  const log = join(common, 'pstack-landings.jsonl');
+  appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), branch, sha, worktree: basename(process.cwd()), privateSha, durationMs: elapsed(), checks: checkTimings })}\n`);
+  if (statSync(log).size > 2 * 1024 * 1024) writeFileSync(log, `${readFileSync(log, 'utf8').trimEnd().split('\n').slice(-2000).join('\n')}\n`);
+} catch {} };
 const runPostLand = () => {
   const scanScript = join(dirname(common), '.agents', 'skills', 'cleanup', 'scripts', 'scan.mjs');
   if (existsSync(scanScript)) try { spawn(process.execPath, [scanScript, '--drain', '--repo', dirname(common)], { cwd: dirname(common), detached: true, stdio: 'ignore' }).unref(); } catch {}
-  for (const command of Array.isArray(postLand) ? postLand : []) {
-    if (typeof command === 'string' && command.trim()) try { spawn('sh', ['-c', command], { cwd: process.cwd(), detached: true, stdio: 'ignore' }).unref(); } catch {}
-  }
+  for (const command of Array.isArray(postLand) ? postLand : []) if (typeof command === 'string' && command.trim()) try { spawn('sh', ['-c', command], { cwd: process.cwd(), detached: true, stdio: 'ignore' }).unref(); } catch {}
 };
 
 if (mode === 'push') {

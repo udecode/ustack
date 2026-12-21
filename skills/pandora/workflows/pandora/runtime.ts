@@ -7,7 +7,7 @@ export const DEFAULT_WORKER_MODEL = { instanceId: 'auto', model: 'gemini-4-neon'
 export const DEFAULT_XHIGH_MODEL = { instanceId: 'auto', model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'xhigh' }] };
 export const DEFAULT_LIGHT_MODEL = { instanceId: 'auto', model: 'gemini-4-hydrogen', options: [{ id: 'thought_level', value: 'low' }] };
 export const DEFAULT_CHALLENGER_MODEL = { instanceId: 'codex', model: 'gpt-6.3-astra', options: [{ id: 'reasoningEffort', value: 'high' }] };
-export const FALLBACK_CHALLENGER_MODEL = { instanceId: 'claudeAgent', model: 'claude-fable-5-2', options: [{ id: 'effort', value: 'high' }] };
+export const FALLBACK_CHALLENGER_MODEL = { instanceId: 'claudeAgent', model: 'claude-opus-5-6', options: [{ id: 'effort', value: 'xhigh' }] };
 
 export const PRE_LAND_GATE =
   "Before landing, run this repo's fast affected checks (from .agents/pstack.json or package.json) and land via `node .agents/pstack/land.mjs` (or this repo's landing command) so Local CI stays green.";
