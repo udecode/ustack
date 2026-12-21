@@ -43,9 +43,7 @@ import { processCwds, processesIn, stopProcesses } from './scan-processes.mjs';
 import { codexCwds, loadT3Threads, sessionFor, t3StateFor, transcriptMtime } from './scan-sessions.mjs';
 
 export function usageVerdict(facts) {
-  if (facts.locked !== null && !(AUTO_LOCK_RE.test(facts.locked) && facts.hoursQuiet >= 24)) {
-    return ['keep', `locked: ${facts.locked || 'no reason given'}`];
-  }
+  if (facts.locked !== null && !(AUTO_LOCK_RE.test(facts.locked) && facts.hoursQuiet >= 24)) return ['keep', `locked: ${facts.locked || 'no reason given'}`];
   if (facts.missing) return ['safe', "its folder is gone, so only git's record of it goes"];
   if (facts.t3Keep) return ['keep', facts.t3Keep];
   if (facts.invoking) return ['keep', 'this scan runs in it'];
@@ -69,53 +67,38 @@ export const unreachedReason = (count) =>
     ? 'git could not list the commits its HEAD history keeps'
     : `${count} ${count === 1 ? 'commit' : 'commits'} that no branch, tag or remote reaches, kept only by its HEAD history, with changes the checkout lacks; save them with git branch <name> <sha>`;
 
-const ignoredAsk = ({ overflow, unique }) => {
-  if (overflow) return ['ask', OVERFLOW];
-  return unique.length > 0 ? ['ask', `${unique.length} ignored files the checkout lacks, such as ${unique[0]}`] : null;
-};
-
-function cleanupVerdict(facts) {
+function sharedContentVerdict(facts) {
   if (facts.heldCaches === null) return ['keep', 'lsof could not tell whether a server holds a cache inside it'];
   if (facts.heldCaches > 0) return ['keep', 'a running server holds a cache inside it'];
   if (facts.repos > 0) return ['ask', `${facts.repos} submodules or nested repositories inside it`];
+  return null;
+}
+
+function cleanupVerdict(facts) {
+  const common = sharedContentVerdict(facts);
+  if (common) return common;
   if (facts.unmerged > 0) return ['ask', UNMERGED];
   if (facts.ignored.overflow) return ['ask', OVERFLOW];
   if (facts.unreached === null) return ['ask', unreachedReason(null)];
   if (facts.cleanLanded) {
     if (facts.inT3) {
-      if (facts.t3?.archived) {
-        return ['safe', 'T3 thread is archived and worktree is clean and landed'];
-      }
-      if (!facts.t3?.matched) {
-        return ['safe', 'no active thread or process and worktree is clean and landed'];
-      }
+      if (facts.t3?.archived) return ['safe', 'T3 thread is archived and worktree is clean and landed'];
+      if (!facts.t3?.matched) return ['safe', 'no active thread or process and worktree is clean and landed'];
       if (facts.t3?.ephemeral) {
-        if (facts.hoursQuiet < 1) {
-          return ['keep', 'delegated T3 worktree was active in the last hour'];
-        }
-        if (facts.hoursWritten < 1) {
-          return ['keep', 'a file it has not committed changed in the last hour'];
-        }
+        if (facts.hoursQuiet < 1) return ['keep', 'delegated T3 worktree was active in the last hour'];
+        if (facts.hoursWritten < 1) return ['keep', 'a file it has not committed changed in the last hour'];
         return ['safe', 'delegated T3 thread is settled and worktree is clean, landed, and quiet for an hour'];
       }
-      if (facts.hoursQuiet < 24) {
-        return ['keep', 'T3 thread is settled and active in the last day'];
-      }
-      if (facts.hoursWritten < 24) {
-        return ['keep', 'a file it has not committed changed in the last day'];
-      }
+      if (facts.hoursQuiet < 24) return ['keep', 'T3 thread is settled and active in the last day'];
+      if (facts.hoursWritten < 24) return ['keep', 'a file it has not committed changed in the last day'];
       return ['safe', 'T3 thread is settled and worktree is clean, landed, and quiet for a day'];
     }
     if (!facts.isLocalCi && !facts.session && facts.hasRemoteBase && facts.hoursQuiet >= 0.5 && facts.hoursWritten >= 0.5) {
       return ['safe', 'no active session or process and worktree is clean and landed'];
     }
   }
-  if (facts.isLocalCi) {
-    return ['keep', 'persistent local-ci daemon worktree'];
-  }
-  if (!facts.inT3 && facts.session?.archived) {
-    return ['safe', 'every session that used it is archived'];
-  }
+  if (facts.isLocalCi) return ['keep', 'persistent local-ci daemon worktree'];
+  if (!facts.inT3 && facts.session?.archived) return ['safe', 'every session that used it is archived'];
   if (facts.hoursQuiet < 24) {
     if (facts.inT3 && !facts.cleanLanded) {
       if (facts.dirty > 0) return ['keep', 'worktree has uncommitted changes'];
@@ -124,20 +107,16 @@ function cleanupVerdict(facts) {
     return ['keep', 'it or a session transcript naming it changed in the last day'];
   }
   if (facts.hoursWritten < 24) return ['keep', 'a file it has not committed changed in the last day'];
-  return [
-    'safe',
-    facts.t3?.archived ? 'every session that used it is archived' : 'nothing wrote it or a session transcript naming it for a day',
-  ];
+  return ['safe', facts.t3?.archived ? 'every session that used it is archived' : 'nothing wrote it or a session transcript naming it for a day'];
 }
 
 function landedVerdict(facts) {
-  if (facts.heldCaches === null) return ['keep', 'lsof could not tell whether a server holds a cache inside it'];
-  if (facts.heldCaches > 0) return ['keep', 'a running server holds a cache inside it'];
-  if (facts.repos > 0) return ['ask', `${facts.repos} submodules or nested repositories inside it`];
+  const common = sharedContentVerdict(facts);
+  if (common) return common;
   if (facts.staged > 0) return ['ask', `${facts.staged} staged changes that differ from its files`];
   if (facts.unlanded > 0) return ['ask', `${facts.unlanded} uncommitted changes the checkout does not hold`];
-  const ignored = ignoredAsk(facts.ignored);
-  if (ignored) return ignored;
+  if (facts.ignored.overflow) return ['ask', OVERFLOW];
+  if (facts.ignored.unique.length > 0) return ['ask', `${facts.ignored.unique.length} ignored files the checkout lacks, such as ${facts.ignored.unique[0]}`];
   if (facts.unreached !== 0) return ['ask', unreachedReason(facts.unreached)];
   return ['safe', facts.dirty > 0 ? 'the checkout holds its changes' : 'nothing uncommitted'];
 }
@@ -148,12 +127,7 @@ export function usageFacts(main, entry, context) {
   const admin = missing ? null : adminDir(path);
   const inT3 = within(path, t3WorktreesRoot());
   const t3 = inT3 ? t3StateFor(path, context.t3Threads) : { archived: false, keep: null, lastActivityMs: 0, matched: false, settled: false };
-  const changed = Math.max(
-    transcriptMtime(path, context.projects),
-    admin ? adminMtime(admin) : newestMtime([path]),
-    t3.lastActivityMs ?? 0
-  );
-  const session = sessionFor(path, context.sessions) ?? (t3.archived ? { archived: true, state: null, title: 'archived T3 thread' } : null);
+  const changed = Math.max(transcriptMtime(path, context.projects), admin ? adminMtime(admin) : newestMtime([path]), t3.lastActivityMs ?? 0);
   return {
     inT3,
     isLocalCi: ['local-ci', 'local-ci-deploy', 'local-ci-ops'].includes(basename(path)),
@@ -165,7 +139,7 @@ export function usageFacts(main, entry, context) {
     empty: unlinked(entry) && !holdsFiles(path),
     invoking: context.here.some((dir) => within(dir, path)),
     processes: context.cwds === null ? null : context.cwds.filter((cwd) => within(cwd, path)).length,
-    session,
+    session: sessionFor(path, context.sessions) ?? (t3.archived ? { archived: true, state: null, title: 'archived T3 thread' } : null),
     codex: context.codex === null ? null : context.codex.filter((cwd) => within(cwd, path)).length,
     hoursQuiet: (context.now - changed) / HOUR,
     agentMade: agentRoots(main).some((root) => within(path, root)) || 'detached' in entry || /^refs\/heads\/(codex|claude)\//u.test(entry.branch ?? ''),
@@ -175,7 +149,6 @@ export function usageFacts(main, entry, context) {
 
 function cleanupFacts(main, entry, context, usage) {
   const entries = statusEntries(entry.path);
-  const cleanTree = entries.length === 0;
   const ignored = ignoredWork(main, entry.path, { root: runRoot(main), compare: false });
   const written = Math.max(ignored.newest, newestMtime(entries.map((each) => join(entry.path, each.file))));
   const remoteBase = remoteDefault(main);
@@ -183,15 +156,8 @@ function cleanupFacts(main, entry, context, usage) {
   const unmergedAhead = baseRef ? commitsAheadOf(main, entry, baseRef) : null;
   const repos = nestedRepos(entry.path, entries);
   const unmerged = entries.filter(isUnmerged).length;
-  const cleanLanded =
-    cleanTree &&
-    repos === 0 &&
-    unmerged === 0 &&
-    !ignored.overflow &&
-    unmergedAhead === 0 &&
-    companionCleanAndLanded(main, entry.path);
   return {
-    cleanLanded,
+    cleanLanded: entries.length === 0 && repos === 0 && unmerged === 0 && !ignored.overflow && unmergedAhead === 0 && companionCleanAndLanded(main, entry.path),
     dirty: entries.length,
     hasRemoteBase: Boolean(remoteBase),
     heldCaches: heldCaches(entry.path, context.worktrees),
@@ -204,17 +170,6 @@ function cleanupFacts(main, entry, context, usage) {
   };
 }
 
-function contentFacts(main, entry, worktrees) {
-  const listings = new Map();
-  const root = runRoot(main);
-  return {
-    ...compareWithCheckout(main, entry.path, listings),
-    heldCaches: heldCaches(entry.path, worktrees),
-    ignored: ignoredWork(main, entry.path, { listings, root }),
-    unreached: unlandedCommits(main, entry, root === null),
-  };
-}
-
 export function judgeWorktree(main, entry, context) {
   const usage = usageFacts(main, entry, context);
   const early = usageVerdict(usage);
@@ -224,25 +179,20 @@ export function judgeWorktree(main, entry, context) {
 }
 
 export function contextFor(repo, main, sessions, now, { t3Threads: cachedT3, worktrees: cachedWorktrees } = {}) {
-  const projects = join(configDir(), 'projects');
   const worktrees = cachedWorktrees ?? listWorktrees(main);
   const t3Root = t3WorktreesRoot();
   const hasT3 = worktrees.some((entry) => within(entry.path, t3Root));
-  const t3Threads = cachedT3 !== undefined ? cachedT3 : hasT3 ? loadT3Threads(main) : null;
   return {
     codex: codexCwds(now),
     cwds: processCwds(worktrees),
     here: [real(repo), real(process.cwd())],
     now,
-    projects,
+    projects: join(configDir(), 'projects'),
     sessions,
-    t3Threads,
+    t3Threads: cachedT3 !== undefined ? cachedT3 : hasT3 ? loadT3Threads(main) : null,
     worktrees,
   };
 }
-
-const usageNow = (main, entry, context) =>
-  usageVerdict(usageFacts(main, entry, { ...context, cwds: processCwds(context.worktrees) }));
 
 export function rejudgeWorktree(repo, main, sessions, path, cached, { cleanLandedOnly = false } = {}) {
   const context = contextFor(repo, main, sessions, Date.now(), cached);
@@ -251,11 +201,10 @@ export function rejudgeWorktree(repo, main, sessions, path, cached, { cleanLande
   const { cleanLanded, verdict } = judgeWorktree(main, entry, context);
   if (verdict[0] !== 'safe') return verdict;
   if (cleanLandedOnly && !cleanLanded) return ['keep', 'worktree is no longer clean and landed'];
-  return usageNow(main, entry, context) ?? verdict;
+  return usageVerdict(usageFacts(main, entry, { ...context, cwds: processCwds(context.worktrees) })) ?? verdict;
 }
 
-function removalRefusal(main, listed, path) {
-  const entry = listed.find((each) => each.path === path);
+function removalRefusal(main, listed, entry, path) {
   if (!entry) return 'git does not list it as a linked worktree';
   if ('locked' in entry) return `locked: ${entry.locked || 'no reason given'}`;
   if (!agentRoots(main).some((root) => within(path, root))) return 'it sits outside the folders agents make worktrees in';
@@ -274,15 +223,16 @@ export function removeLanded({ repo, worktrees }) {
   const listed = listWorktrees(main);
   return worktrees.map((given) => {
     const path = real(given);
-    const refusal = removalRefusal(main, listed, path);
+    const entry = listed.find((each) => each.path === path);
+    const refusal = removalRefusal(main, listed, entry, path);
     if (refusal) return { path, removed: false, reason: refusal };
     const pids = processesIn(path);
     if (pids === null) return { path, removed: false, reason: 'lsof could not list the processes working in it' };
     stopProcesses(pids);
-    const item = { kind: 'worktree', path, unlinked: unlinked(listed.find((each) => each.path === path)) };
+    const item = { kind: 'worktree', path, unlinked: unlinked(entry) };
     try {
       const started = Date.now();
-      saveWork(main, item, listed.find((each) => each.path === path));
+      saveWork(main, item, entry);
       const after = processesIn(path);
       const busy =
         after === null
@@ -312,10 +262,16 @@ export function landed({ worktree }) {
   if (!entry) return ['ask', 'git lists no such worktree of the checkout'];
   const nested = nestedIn(path, worktrees);
   if (nested) return ['ask', `another worktree lives inside it: ${nested}`];
-  return landedVerdict(contentFacts(main, entry, worktrees));
+  const listings = new Map();
+  const root = runRoot(main);
+  return landedVerdict({
+    ...compareWithCheckout(main, entry.path, listings),
+    heldCaches: heldCaches(entry.path, worktrees),
+    ignored: ignoredWork(main, entry.path, { listings, root }),
+    unreached: unlandedCommits(main, entry, root === null),
+  });
 }
 
-// A folder that is itself a linked worktree holds a .git file, not a folder.
 export function checkoutsIn(dir) {
   return readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && statOrNull(join(dir, entry.name, '.git'))?.isDirectory())
@@ -340,14 +296,11 @@ export function brief({ repo, now = Date.now(), days = 3 }) {
   }).length;
   const caches = findCaches(main, 3, worktrees)
     .flatMap(cacheRows)
-    .filter((path) => {
-      const mtime = cacheMtime(path);
-      return (
-        stale(mtime) &&
-        classifyCache({ path, inMain: true, held: false, production: existsSync(join(path, 'BUILD_ID')), hoursIdle: (now - mtime) / HOUR })[0] ===
-          'safe'
-      );
+    .filter((p) => {
+      const mtime = cacheMtime(p);
+      return stale(mtime) && classifyCache({ path: p, inMain: true, held: false, production: existsSync(join(p, 'BUILD_ID')), hoursIdle: (now - mtime) / HOUR })[0] === 'safe';
     }).length;
-  if (idle + caches === 0) return '';
-  return `cleanup: ${idle} worktrees and ${caches} Next cache folders here show no git or cache writes for ${days} days; /cleanup removes the ones nothing uses and lists the rest.`;
+  return idle + caches === 0
+    ? ''
+    : `cleanup: ${idle} worktrees and ${caches} Next cache folders here show no git or cache writes for ${days} days; /cleanup removes the ones nothing uses and lists the rest.`;
 }

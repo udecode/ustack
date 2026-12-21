@@ -6,37 +6,28 @@ argument-hint: '[scan|all|disk]'
 
 # Cleanup
 
-Extends pstack's Worktree and simulator cleanup playbook (this skill wins on differences). Always remove worktrees with `git worktree remove --force`, never `rm -rf`, `git worktree prune`, or `git stash`. `scripts/scan.mjs` makes every verdict deterministically.
+Extends pstack's Worktree and simulator cleanup playbook (this skill wins on differences). Always remove worktrees with `git worktree remove --force`, never `rm -rf`, `git worktree prune`, or `git stash`. `scripts/scan.mjs` classifies every worktree, Next.js cache, artifact run, and local Postgres DB deterministically.
 
-## Modes
+## Modes & commands
 
 - `/cleanup scan`: classify and report without deleting.
-- `/cleanup`: remove the `SAFE` set in the current repository plus `machine.mjs --delete`.
-- `/cleanup all`: run across all sibling checkouts (`--repos <parent dir>`) plus `machine.mjs --delete`.
-- `/cleanup disk`: read-only space audit via `node <skill>/scripts/disk.mjs` (run in background; scans home, `/private/tmp`, tmp, `/Applications` >=10 GB up to 5 levels, flags `written` vs `quiet`). Never delete quiet rows automatically; run `/cleanup scan` on top worktree repos.
-
-## Supporting commands
-
-- `scan.mjs --landed <worktree>`: verifies the main checkout holds all changes and `<plans>/artifacts/` ignored files of a landed worktree before leaving it for cleanup.
-- `scan.mjs --remove <worktree>...`: stops processes, saves unique state, and removes archived worktrees (skips locked, active, unresolved-merge, or unsafe paths).
-- `scan.mjs --drain [--interval-hours <n>]`: non-blocking background drain (rate-limited, 1h default) removing only clean, landed, inactive `SAFE` worktrees (triggered post-land by `land.mjs`).
-- `scan.mjs --brief --auto`: optional `SessionStart` hook; runs at most once/day in background removing only `SAFE` items (disable via `auto cleanup: off` in `~/.claude/pstack-models.md`).
-- `machine.mjs [--delete]`: clears `SAFE` global caches (week-old Bun transpiler files, idle npx installs, `uv cache prune`, unused anonymous Docker volumes) and lists `ASK` items (pnpm store, named compose volumes).
-- `daily.mjs install`: installs a 05:30 launchd job (`dev.ustack.cleanup-daily`) plus an hourly silent clean-landed drain (`dev.ustack.cleanup-drain`) across `~/git` (logs to `~/Library/Logs/cleanup-daily/`). Lock any pinned worktree with `git worktree lock` so scheduled runs keep it.
+- `/cleanup`: remove the `SAFE` set in the current repo (`scan.mjs --delete`) plus `machine.mjs --delete`.
+- `/cleanup all`: run across sibling checkouts (`scan.mjs --repos <parent dir> --delete`) plus `machine.mjs --delete`.
+- `/cleanup disk`: read-only space audit via `node <skill>/scripts/disk.mjs` (background; >=10 GB up to 5 levels, flags `written` vs `quiet`). Never delete quiet rows automatically.
+- `scan.mjs --landed <worktree>`: verify main holds all changes and `<plans>/artifacts/` ignored files of a landed worktree.
+- `scan.mjs --remove <worktree>...`: stop processes, save unique state, and remove archived worktrees.
+- `scan.mjs --drain [--interval-hours <n>]`: rate-limited background drain of clean, landed, inactive `SAFE` worktrees (triggered post-land by `land.mjs`).
+- `scan.mjs --brief --auto`: optional daily `SessionStart` hook (`auto cleanup: off` in `~/.claude/pstack-models.md` disables).
+- `machine.mjs [--delete]`: clears `SAFE` global caches (Bun transpiler, idle npx, `uv cache prune`, anonymous Docker volumes) and lists `ASK` items (pnpm store, named compose volumes).
+- `daily.mjs install`: installs 05:30 daily cleanup (`dev.ustack.cleanup-daily`) + hourly drain (`dev.ustack.cleanup-drain`) across `~/git` (logs: `~/Library/Logs/cleanup-daily/`). Lock pinned worktrees with `git worktree lock`.
 
 ## Workflow (`/cleanup`, `/cleanup scan`, `/cleanup all`)
 
-1. Record `df -h <checkout>` (macOS `df -h /` shows the read-only system volume, not data).
-2. If the runtime has a session-list tool, save all sessions (including archived) as a JSON array in the run directory. Without it, idle worktrees expire after one quiet day.
-3. Run `node <skill>/scripts/scan.mjs --repo . --sessions <file>` (or `--repos <dir>` for `all`) in the background. Verdicts:
-   - **Worktree `KEEP`:** locked, current worktree, active process/server, running/pinned session, T3 worktree (`~/.t3/worktrees/`) whose thread is active/pinned/unsettled or unreadable, or dirty/unmerged/recently modified within 1 day (reads HEAD reflog, Claude project transcripts, Codex rollouts, and T3 `statev2.sqlite` + `t3 thread list`).
-   - **Worktree `SAFE`:** agent-created location or `claude/`/`codex/`/detached branch with no `KEEP` signal. Archived, deleted, or orphaned T3 worktrees that are clean (0 uncommitted or unique ignored changes, clean companion) and already landed on `origin/HEAD` (0 unmerged commits) classify `SAFE` immediately with 0h quiet TTL; settled-but-unarchived clean+landed T3 worktrees wait a 24h quiet window across git/worktree writes, transcripts, and T3 `updatedAt`/`settledAt`/`lastVisitedAt`; dirty or unmerged ones stay `KEEP` during the quiet window. Before removal, `--delete` saves unique state under `<git-dir>/cleanup/<worktree>-<id>/` (`changes.patch`, `staged.patch`, `commits.bundle`, `ignored/`, `worktree` metadata), re-verifies no write occurred during save, removes via `git worktree remove --force`, and expires week-old saves. Restore within a week via `git fetch <save>/commits.bundle 'refs/cleanup/*:refs/restored/*'`, `git worktree add --detach`, `git apply`, and copying `ignored/`.
-   - **Worktree `ASK`:** outside agent folders, nested worktree/dirty submodule, unresolved merge, unreadable git history, >20k ignored files, or missing `.git` with remaining files.
-   - **Caches:** `.next`/`.next-plite` build outputs stay; their `dev`/`cache` subdirs expire after 1 quiet day (`main` checkout `.next-<port>` / `dev` kept 7 days for Turbopack cache; worktree `.next-*` kept 1 hour, or 7 days if `BUILD_ID` exists). Active server locks keep caches.
-   - **Artifacts (`<plans>/artifacts/*` main + kept worktrees, `.tmp/*`):** `KEEP` if active, tracked, or quiet `<1d`; `SAFE strip` drops `node_modules`/`.next*`/`.turbo` after 1d; `SAFE expire` drops uncited runs after 3d (`local-ci/<day>` 2d), splits dated/timestamped containers, and evicts oldest `>1d` runs over 400 MiB (to 300 MiB). Active `.tsv` logs (`<7d`), non-cleanup CEO items, and `plate-local-ci` state stay kept.
-   - **Local Docker Postgres DBs:** `KEEP` if referenced by an env file, active connection, or written within 1 day; `SAFE` otherwise (dropped without `FORCE`).
+1. Record `df -h <checkout>` (macOS `df -h /` shows the read-only system volume).
+2. If the runtime exposes a session-list tool, save all sessions (including archived) as a JSON array in the run directory.
+3. Run `node <skill>/scripts/scan.mjs --repo . --sessions <file>` (or `--repos <dir>` for `all`) in the background. `--delete` saves unique worktree state under `<git-dir>/cleanup/<worktree>-<id>/` (`changes.patch`, `staged.patch`, `commits.bundle`, `ignored/`, `worktree`) before removal; restore within retention via `git fetch <save>/commits.bundle 'refs/cleanup/*:refs/restored/*'`, `git worktree add --detach`, `git apply`, and copying `ignored/`.
 4. For `/cleanup scan`, report the table and stop. Otherwise refresh the session list and run `scan.mjs --delete` plus `machine.mjs --delete`.
-5. List every `ASK` row with path, size, reason, and session title. Only delete rows the owner explicitly names (`git worktree remove --force <path>`) and lock any they want kept (`git worktree lock --reason "<why>" <path>`).
-6. Record `df -h <checkout>` again and report actual space freed (`du` overcounts APFS clones), what was removed, and each kept/asked item.
+5. List every `ASK` row with path, size, reason, and session title. Delete only rows the owner names (`git worktree remove --force <path>`) and lock kept ones (`git worktree lock --reason "<why>" <path>`).
+6. Record `df -h <checkout>` again and report actual space freed (`du` overcounts APFS clones), removed items, and each kept/asked item.
 
 **Next telemetry note:** If a `KEEP` row is held only by orphaned `next/dist/telemetry/detached-flush.js` (PPID 1), stop them, run `next telemetry disable`, and rescan.

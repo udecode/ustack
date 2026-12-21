@@ -3,13 +3,15 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
 export const HOUR = 3_600_000;
 export const WEEK = 7 * 24;
 export const RUN_RETENTION_HOURS = 3 * 24;
 export const LOCAL_CI_RETENTION_HOURS = 2 * 24;
-export const ARTIFACT_BUDGET_BYTES = 400 * 1024 * 1024;
-export const ARTIFACT_BUDGET_TARGET_BYTES = 300 * 1024 * 1024;
+export const BUDGET_EVICT_MIN_QUIET_HOURS = 6;
+export const ARTIFACT_BUDGET_BYTES = 250 * 1024 * 1024;
+export const ARTIFACT_BUDGET_TARGET_BYTES = 180 * 1024 * 1024;
 export const IGNORED_LIMIT = 20_000;
 export const OVERFLOW = `more than ${IGNORED_LIMIT} ignored files to compare with the checkout`;
 export const UNMERGED = 'an unresolved merge, whose index stages a patch cannot save';
@@ -31,29 +33,20 @@ export const gitBytes = (path, args, env = process.env) =>
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-export const resolves = (cwd, ref) => {
+export const tryGit = (cwd, args) => {
   try {
-    git(cwd, ['rev-parse', '--verify', '--quiet', ref]);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-export const remoteDefault = (main) => {
-  try {
-    return git(main, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
+    return git(cwd, args);
   } catch {
     return null;
   }
 };
 
+export const resolves = (cwd, ref) => tryGit(cwd, ['rev-parse', '--verify', '--quiet', ref]) !== null;
+export const remoteDefault = (main) => tryGit(main, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
+
 export const isAncestor = (cwd, ancestor, descendant) => {
   try {
-    execFileSync('git', ['--no-optional-locks', 'merge-base', '--is-ancestor', ancestor, descendant], {
-      cwd,
-      stdio: 'ignore',
-    });
+    execFileSync('git', ['--no-optional-locks', 'merge-base', '--is-ancestor', ancestor, descendant], { cwd, stdio: 'ignore' });
     return true;
   } catch {
     return false;
@@ -62,6 +55,10 @@ export const isAncestor = (cwd, ancestor, descendant) => {
 
 export const real = (path) => (existsSync(path) ? realpathSync.native(path) : resolve(path));
 export const within = (path, root) => path === root || path.startsWith(root + sep);
+export const gib = (bytes) => (bytes === null ? '?' : `${(bytes / 1024 ** 3).toFixed(1)}G`);
+export const firstLineError = (err) => String(err?.message ?? err).split('\n')[0];
+export const plural = (n, singular, many = `${singular}s`) => `${n} ${n === 1 ? singular : many}`;
+export const isMainModule = (url) => Boolean(process.argv[1] && real(process.argv[1]) === real(fileURLToPath(url)));
 
 export const statOrNull = (path) => {
   try {
@@ -71,11 +68,8 @@ export const statOrNull = (path) => {
   }
 };
 
-export const newestMtime = (paths) =>
-  Math.max(0, ...paths.map(statOrNull).filter(Boolean).map((stat) => stat.mtimeMs));
-
-export const newestChange = (paths) =>
-  Math.max(0, ...paths.map(statOrNull).filter(Boolean).map((stat) => Math.max(stat.mtimeMs, stat.ctimeMs)));
+export const newestMtime = (paths) => Math.max(0, ...paths.map(statOrNull).filter(Boolean).map((s) => s.mtimeMs));
+export const newestChange = (paths) => Math.max(0, ...paths.map(statOrNull).filter(Boolean).map((s) => Math.max(s.mtimeMs, s.ctimeMs)));
 
 export const entriesOf = (dir) => {
   try {
@@ -85,8 +79,7 @@ export const entriesOf = (dir) => {
   }
 };
 
-// git gc's reflog expire rewrites the logs/HEAD of every worktree at once, so
-// the clock reads the time of its newest entry rather than the file's.
+// git gc's reflog expire rewrites logs/HEAD at once, so read the newest entry's timestamp.
 export function reflogTime(admin) {
   try {
     const last = readFileSync(join(admin, 'logs', 'HEAD'), 'utf8').trimEnd().split('\n').at(-1);
@@ -98,28 +91,22 @@ export function reflogTime(admin) {
 
 export const adminMtime = (admin) => Math.max(newestMtime([join(admin, 'index'), join(admin, 'HEAD')]), reflogTime(admin));
 
-// A symlink, such as a linked node_modules, holds no work, and removal deletes
-// only the link.
+// A symlink, such as a linked node_modules, holds no work; removal deletes only the link.
 export const holdsFiles = (path) =>
-  readdirSync(path, { withFileTypes: true }).some(
-    (entry) => entry.isFile() || (entry.isDirectory() && holdsFiles(join(path, entry.name)))
-  );
+  readdirSync(path, { withFileTypes: true }).some((e) => e.isFile() || (e.isDirectory() && holdsFiles(join(path, e.name))));
 
-// git marks a worktree prunable once its folder lost the .git link, and a git
-// command run there reads whichever repository encloses the folder instead.
+// git marks a worktree prunable once its folder lost the .git link.
 export const unlinked = (entry) => 'prunable' in entry && existsSync(entry.path);
-
-export function checkoutOf(repo) {
-  return real(dirname(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'])));
-}
+export const commonDir = (repo) => git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+export const checkoutOf = (repo) => real(dirname(commonDir(repo)));
 
 export function listWorktrees(main) {
   const entries = [];
   for (const block of git(main, ['worktree', 'list', '--porcelain']).split('\n\n')) {
     const fields = Object.fromEntries(
       block.split('\n').map((line) => {
-        const space = line.indexOf(' ');
-        return space === -1 ? [line, ''] : [line.slice(0, space), line.slice(space + 1)];
+        const sp = line.indexOf(' ');
+        return sp === -1 ? [line, ''] : [line.slice(0, sp), line.slice(sp + 1)];
       })
     );
     if (fields.worktree) entries.push({ ...fields, path: real(fields.worktree) });
@@ -135,37 +122,29 @@ export function adminDir(path) {
 }
 
 export function cleanupDir(main) {
-  const dir = join(git(main, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'cleanup');
+  const dir = join(commonDir(main), 'cleanup');
   mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-export function runRoot(main) {
+const pstackConfig = (main) => {
   try {
-    const { plans } = JSON.parse(readFileSync(join(main, '.agents', 'pstack.json'), 'utf8'));
-    return typeof plans === 'string' && plans ? join(plans, 'artifacts') : null;
+    return JSON.parse(readFileSync(join(main, '.agents', 'pstack.json'), 'utf8'));
   } catch {
     return null;
   }
-}
+};
 
-export function companionOf(main) {
-  try {
-    return JSON.parse(readFileSync(join(main, '.agents', 'pstack.json'), 'utf8')).companion ?? null;
-  } catch {
-    return null;
-  }
-}
+export const runRoot = (main) => {
+  const plans = pstackConfig(main)?.plans;
+  return typeof plans === 'string' && plans ? join(plans, 'artifacts') : null;
+};
 
-// Agents also add worktrees beside the checkout: Codex on a codex/ branch or a
-// detached HEAD for a proof, Claude on a claude/ branch, T3 under ~/.t3/worktrees.
+export const companionOf = (main) => pstackConfig(main)?.companion ?? null;
 export const t3WorktreesRoot = () => real(join(homedir(), '.t3', 'worktrees'));
-
 export const agentRoots = (main) =>
   [join(main, '.claude', 'worktrees'), join(main, 'docs', 'plans', 'artifacts'), t3WorktreesRoot(), tmpdir(), '/tmp', '/private/tmp'].map(real);
-
-export const nestedIn = (path, worktrees) =>
-  worktrees.find((other) => other.path !== path && within(other.path, path))?.path ?? null;
+export const nestedIn = (path, worktrees) => worktrees.find((other) => other.path !== path && within(other.path, path))?.path ?? null;
 
 export const sizeOf = (path) => {
   try {
@@ -180,12 +159,10 @@ export const configDir = () => process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), 
 export function fastRm(target) {
   if (!existsSync(target)) return;
   if (process.platform !== 'win32' && existsSync('/bin/rm')) {
-    const res = spawnSync('/bin/rm', ['-rf', '--', target], { stdio: 'ignore' });
-    if (res.status === 0 && !existsSync(target)) return;
+    if (spawnSync('/bin/rm', ['-rf', '--', target], { stdio: 'ignore' }).status === 0 && !existsSync(target)) return;
     if (existsSync('/bin/chmod')) {
       spawnSync('/bin/chmod', ['-R', 'u+w', '--', target], { stdio: 'ignore' });
-      const retry = spawnSync('/bin/rm', ['-rf', '--', target], { stdio: 'ignore' });
-      if (retry.status === 0 && !existsSync(target)) return;
+      if (spawnSync('/bin/rm', ['-rf', '--', target], { stdio: 'ignore' }).status === 0 && !existsSync(target)) return;
     }
   }
   rmSync(target, { force: true, recursive: true });

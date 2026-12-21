@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { RULES } from './clip.ts'
+import { RULES } from './clip-config.ts'
 import { locate, SKILL, withRules } from './rules.ts'
 
 test('the skill lists the rules its code enforces', () => {

@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
-import { RULES } from './clip.ts'
+import { RULES } from './clip-config.ts'
 
 export type Rule = { rule: string; check: string }
 export type Source = { file: string; text: string }

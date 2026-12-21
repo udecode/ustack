@@ -20,64 +20,65 @@ export const ModelSchema = Schema.Struct({
 });
 
 export const PandoraModeSchema = Schema.Literals(['auto', 'metric', 'converge']);
-
 export const ResolvedModeSchema = Schema.Literals(['metric', 'converge']);
+
+const OptStr = Schema.optional(Schema.String);
+const OptNum = Schema.optional(Schema.Number);
+const OptBool = Schema.optional(Schema.Boolean);
+const OptStrArr = Schema.optional(Schema.Array(Schema.String));
+const OptModel = Schema.optional(ModelSchema);
 
 export const PayloadSchema = Schema.Struct({
   goal: Schema.String,
   project: Schema.String,
-  slug: Schema.optional(Schema.String),
+  slug: OptStr,
   mode: Schema.optional(PandoraModeSchema),
-  peers: Schema.optional(Schema.Array(Schema.String)),
-  consumers: Schema.optional(Schema.Array(Schema.String)),
-  outOfScope: Schema.optional(Schema.Array(Schema.String)),
-  visionFile: Schema.optional(Schema.String),
-  maxNetProdLoc: Schema.optional(Schema.Number),
-  preApproved: Schema.optional(Schema.Boolean),
-  preset: Schema.optional(
-    Schema.Literals(['pre-launch', 'post-launch', 'yolo-internal'])
-  ),
-  allow: Schema.optional(Schema.Array(Schema.String)),
-  ask: Schema.optional(Schema.Array(Schema.String)),
-  deny: Schema.optional(Schema.Array(Schema.String)),
-  policyFile: Schema.optional(Schema.String),
-  baseRef: Schema.optional(Schema.String),
-  branch: Schema.optional(Schema.String),
-  worktreePath: Schema.optional(Schema.String),
-  skipInitialScout: Schema.optional(Schema.Boolean),
-  builderThreadId: Schema.optional(Schema.String),
-  workerThreadId: Schema.optional(Schema.String),
-  contextFile: Schema.optional(Schema.String),
-  runDir: Schema.optional(Schema.String),
-  inboxFile: Schema.optional(Schema.String),
-  scoreCmd: Schema.optional(Schema.String),
-  fastScoreCmd: Schema.optional(Schema.String),
-  verifyCmd: Schema.optional(Schema.String),
-  localCheckCmd: Schema.optional(Schema.String),
-  checkpointEvery: Schema.optional(Schema.Number),
-  measureCmd: Schema.optional(Schema.String),
-  goalCheckCmd: Schema.optional(Schema.String),
-  landHint: Schema.optional(Schema.String),
-  maxRounds: Schema.optional(Schema.Number),
-  maxRejections: Schema.optional(Schema.Number),
-  startRound: Schema.optional(Schema.Number),
-  attachPhase: Schema.optional(
-    Schema.Literals(['fresh', 'wait_confess', 'wait_exec'])
-  ),
-  initialPrevHeadSha: Schema.optional(Schema.String),
-  initialScoreFile: Schema.optional(Schema.String),
-  initialMeasureFile: Schema.optional(Schema.String),
-  review: Schema.optional(Schema.Boolean),
-  audit: Schema.optional(Schema.Boolean),
-  scout: Schema.optional(Schema.Boolean),
-  researchHints: Schema.optional(Schema.String),
-  builderModel: Schema.optional(ModelSchema),
-  workerModel: Schema.optional(ModelSchema),
-  founderModel: Schema.optional(ModelSchema),
-  scoutModel: Schema.optional(ModelSchema),
-  reviewerModel: Schema.optional(ModelSchema),
-  auditorModel: Schema.optional(ModelSchema),
-  challengerModel: Schema.optional(ModelSchema),
+  peers: OptStrArr,
+  consumers: OptStrArr,
+  outOfScope: OptStrArr,
+  visionFile: OptStr,
+  maxNetProdLoc: OptNum,
+  preApproved: OptBool,
+  preset: Schema.optional(Schema.Literals(['pre-launch', 'post-launch', 'yolo-internal'])),
+  allow: OptStrArr,
+  ask: OptStrArr,
+  deny: OptStrArr,
+  policyFile: OptStr,
+  baseRef: OptStr,
+  branch: OptStr,
+  worktreePath: OptStr,
+  skipInitialScout: OptBool,
+  builderThreadId: OptStr,
+  workerThreadId: OptStr,
+  contextFile: OptStr,
+  runDir: OptStr,
+  inboxFile: OptStr,
+  scoreCmd: OptStr,
+  fastScoreCmd: OptStr,
+  verifyCmd: OptStr,
+  localCheckCmd: OptStr,
+  checkpointEvery: OptNum,
+  measureCmd: OptStr,
+  goalCheckCmd: OptStr,
+  landHint: OptStr,
+  maxRounds: OptNum,
+  maxRejections: OptNum,
+  startRound: OptNum,
+  attachPhase: Schema.optional(Schema.Literals(['fresh', 'wait_confess', 'wait_exec'])),
+  initialPrevHeadSha: OptStr,
+  initialScoreFile: OptStr,
+  initialMeasureFile: OptStr,
+  review: OptBool,
+  audit: OptBool,
+  scout: OptBool,
+  researchHints: OptStr,
+  builderModel: OptModel,
+  workerModel: OptModel,
+  founderModel: OptModel,
+  scoutModel: OptModel,
+  reviewerModel: OptModel,
+  auditorModel: OptModel,
+  challengerModel: OptModel,
 });
 
 export const VerdictSchema = Schema.Struct({
@@ -96,7 +97,7 @@ export const VerdictSchema = Schema.Struct({
   founderMessage: Schema.String,
   roadmapMarkdown: Schema.String,
   humanDecisionSummary: Schema.NullOr(Schema.String),
-  checkpointLand: Schema.optional(Schema.Boolean),
+  checkpointLand: OptBool,
 });
 
 export const AuditFindingSchema = Schema.Struct({
@@ -135,13 +136,13 @@ export const InitSchema = Schema.Struct({
   contextNotes: Schema.String,
   baselineMeasure: Schema.String,
   resolvedMode: Schema.optional(ResolvedModeSchema),
-  modeReason: Schema.optional(Schema.String),
+  modeReason: OptStr,
   visionSource: Schema.optional(Schema.NullOr(Schema.String)),
-  visionDigest: Schema.optional(Schema.String),
-  peers: Schema.optional(Schema.Array(Schema.String)),
-  consumers: Schema.optional(Schema.Array(Schema.String)),
-  outOfScope: Schema.optional(Schema.Array(Schema.String)),
-  maxNetProdLoc: Schema.optional(Schema.Number),
+  visionDigest: OptStr,
+  peers: OptStrArr,
+  consumers: OptStrArr,
+  outOfScope: OptStrArr,
+  maxNetProdLoc: OptNum,
 });
 
 export const WorkerMetaSchema = Schema.Struct({
@@ -170,9 +171,7 @@ export const MeasureSchema = Schema.Struct({
   output: Schema.String,
 });
 
-export const RoundStartSchema = Schema.Struct({
-  startedAtMs: Schema.Number,
-});
+export const RoundStartSchema = Schema.Struct({ startedAtMs: Schema.Number });
 
 export const RoundSummarySchema = Schema.Struct({
   fullDiffStat: Schema.String,
@@ -184,10 +183,26 @@ export const DoorNotifySchema = Schema.Struct({
   error: Schema.NullOr(Schema.String),
 });
 
+export const LandCheckSchema = Schema.Struct({
+  headSha: Schema.String,
+  landed: Schema.Boolean,
+  commitMsg: Schema.String,
+});
+
+export const LandingBlockersSchema = Schema.Struct({
+  inProgressOp: Schema.NullOr(Schema.String),
+  dirtyTrackedCount: Schema.Number,
+  detachedHead: Schema.Boolean,
+  branchTipSha: Schema.String,
+});
+
+const GapLayerSchema = Schema.Literals(['substrate', 'framework', 'consumer', 'deletion']);
+const GapSeveritySchema = Schema.Literals(['P0', 'P1']);
+
 export const ScoutGapSchema = Schema.Struct({
   id: Schema.String,
-  severity: Schema.Literals(['P0', 'P1']),
-  layer: Schema.Literals(['substrate', 'framework', 'consumer', 'deletion']),
+  severity: GapSeveritySchema,
+  layer: GapLayerSchema,
   summary: Schema.String,
   evidence: Schema.String,
 });
@@ -208,13 +223,13 @@ export const ScoutSchema = Schema.Struct({
   confessionDirective: Schema.String,
   p0p1Gaps: Schema.optional(Schema.Array(ScoutGapSchema)),
   askTasteItems: Schema.optional(Schema.Array(ScoutTasteItemSchema)),
-  p2OrBlocked: Schema.optional(Schema.Array(Schema.String)),
-  readyForConvergenceCheck: Schema.optional(Schema.Boolean),
+  p2OrBlocked: OptStrArr,
+  readyForConvergenceCheck: OptBool,
 });
 
 export const ChallengerGapSchema = Schema.Struct({
-  severity: Schema.Literals(['P0', 'P1']),
-  layer: Schema.Literals(['substrate', 'framework', 'consumer', 'deletion']),
+  severity: GapSeveritySchema,
+  layer: GapLayerSchema,
   summary: Schema.String,
   evidence: Schema.String,
   fixDirection: Schema.String,
@@ -227,29 +242,6 @@ export const ChallengerSchema = Schema.Struct({
   remainingP2AndBlocked: Schema.Array(Schema.String),
 });
 
-export const CeilingFileSchema = Schema.Struct({
-  path: Schema.String,
-  lines: Schema.Number,
-});
-
-export const FileDeltaSchema = Schema.Struct({
-  path: Schema.String,
-  added: Schema.Number,
-  deleted: Schema.Number,
-  net: Schema.Number,
-  lines: Schema.Number,
-  exists: Schema.Boolean,
-});
-
-export const LocDeltaSchema = Schema.Struct({
-  added: Schema.Number,
-  deleted: Schema.Number,
-  net: Schema.Number,
-  prodFiles: Schema.Number,
-  filesNearCeiling: Schema.Array(CeilingFileSchema),
-  fileDeltas: Schema.optional(Schema.Array(FileDeltaSchema)),
-});
-
 export type Payload = typeof PayloadSchema.Type;
 export type InitData = typeof InitSchema.Type;
 export type ModelSpec = typeof ModelSchema.Type;
@@ -258,4 +250,3 @@ export type ScoutResult = typeof ScoutSchema.Type;
 export type ScoutTasteItem = typeof ScoutTasteItemSchema.Type;
 export type ChallengerGap = typeof ChallengerGapSchema.Type;
 export type ChallengerResult = typeof ChallengerSchema.Type;
-export type LocDelta = typeof LocDeltaSchema.Type;

@@ -1,14 +1,8 @@
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { ChallengerGap, ScoutResult, Verdict } from './schemas.ts';
+import type { ScoutResult, Verdict } from './schemas.ts';
+import { MeasureSchema, ScoutSchema, VerdictSchema } from './schemas.ts';
 import {
-  DoorNotifySchema,
-  MeasureSchema,
-  ScoutSchema,
-  VerdictSchema,
-} from './schemas.ts';
-import {
-  V5_PRE_LAND_GATE,
   appendScoutPriors,
   execAsync,
   isQuotaOrTransientReply,
@@ -16,58 +10,55 @@ import {
   resolveAntigravityModel,
   runGit,
   runShell,
-  startConciergeThread,
+  waitThreadAndReadReply,
   writeRoadmap,
 } from './runtime.ts';
-import {
-  buildConvergeScoutPrompt,
-  buildDoorConciergePrompt,
-  buildScoutPrompt,
-} from './prompts-scout.ts';
-import { buildConfessionPrompt, buildFounderPrompt } from './prompts-core.ts';
+import { buildConvergeScoutPrompt, buildDoorConciergePrompt, buildScoutPrompt } from './prompts-scout.ts';
+import { buildConfessionPrompt, buildFounderPrompt, formatChallengerGapLines } from './prompts-core.ts';
 import {
   enforceVerdictStep,
+  runScoredShellStep,
+  startConciergeStep,
   waitInflightConfessStep,
   waitInflightExecStep,
 } from './shared-steps.ts';
-import type {
-  V7Context,
-  V7Helpers,
-  V7RunResult,
-  V7State,
-} from './body-v7-milestone.ts';
+import type { PandoraContext, PandoraHelpers, PandoraRunResult, PandoraState } from './body-v7-milestone.ts';
 
-const { step, agent, ask, within } = T3;
+const { step, agent, ask } = T3;
 
-export type V7ConfessOutcome =
-  | { kind: 'return'; value: V7RunResult }
+export type ConfessOutcome =
+  | { kind: 'return'; value: PandoraRunResult }
   | { kind: 'stop'; reason: string }
   | { kind: 'continue' }
   | { kind: 'attached_exec'; roundScout: ScoutResult | null }
   | { kind: 'execute'; approvedVerdict: Verdict; roundScout: ScoutResult | null };
 
-export function runV7ConfessPhase(args: {
-  ctx: V7Context;
-  state: V7State;
-  helpers: V7Helpers;
+export function runConfessPhase(args: {
+  ctx: PandoraContext;
+  state: PandoraState;
+  helpers: PandoraHelpers;
   round: number;
-  antiBloat: { triggered: boolean; banner: string };
   inspectWorktreePath: string;
   isAttachWaitExec: boolean;
   isAttachWaitConfess: boolean;
 }) {
   return Effect.gen(function* () {
-    const {
-      ctx,
-      state,
-      helpers,
-      round,
-      antiBloat,
-      inspectWorktreePath,
-      isAttachWaitExec,
-      isAttachWaitConfess,
-    } = args;
-    const { isV8, isV9, isV10, init, payload, scoreCmd, fastScoreCmd } = ctx;
+    const { ctx, state, helpers, round, inspectWorktreePath, isAttachWaitExec, isAttachWaitConfess } = args;
+    const { init, payload, scoreCmd, fastScoreCmd } = ctx;
+    const sendBuilder = (stepName: string, brief: string) =>
+      agent(stepName, { thread: state.workerThread!, brief, timeout: '4 hours' });
+    const readRoadmapStep = (stepName: string) =>
+      step(stepName, { returns: Schema.String }, Effect.sync(() => readRoadmap(init.runDir)));
+
+    const finishOnGateOutcome = (gate: { outcome: string; approvedTaste: string | null }, doneStatus: string) =>
+      Effect.gen(function* () {
+        if (gate.outcome === 'challenger_unavailable' || gate.outcome === 'done') {
+          const status = gate.outcome === 'done' ? doneStatus : 'challenger_unavailable';
+          yield* helpers.closeoutAndPrune(status);
+          return { kind: 'return' as const, value: { status, rounds: round - 1, landedCuts: state.landedCuts } };
+        }
+        return null;
+      });
 
     if (round > ctx.startRound && payload.goalCheckCmd) {
       const check = yield* step(
@@ -82,24 +73,8 @@ export function runV7ConfessPhase(args: {
           isExitAttempt: true,
           forceLandOnGaps: false,
         });
-        if (gate.outcome === 'challenger_unavailable') {
-          yield* helpers.closeoutAndPrune('challenger_unavailable');
-          return {
-            kind: 'return' as const,
-            value: {
-              status: 'challenger_unavailable',
-              rounds: round - 1,
-              landedCuts: state.landedCuts,
-            },
-          };
-        }
-        if (gate.outcome === 'done') {
-          yield* helpers.closeoutAndPrune('goal_achieved');
-          return {
-            kind: 'return' as const,
-            value: { status: 'goal_achieved', rounds: round - 1, landedCuts: state.landedCuts },
-          };
-        }
+        const finished = yield* finishOnGateOutcome(gate, 'goal_achieved');
+        if (finished) return finished;
         if (gate.outcome === 'continue_with_taste' && gate.approvedTaste) {
           state.approvedTasteForRound = gate.approvedTaste;
         }
@@ -115,56 +90,30 @@ export function runV7ConfessPhase(args: {
       state.metaResolved = true;
     }
 
-    if (isV8 && !isAttachWaitExec && state.worktreePath !== init.projectRoot) {
+    if (!isAttachWaitExec && state.worktreePath !== init.projectRoot) {
       const preHead = yield* step(
         `pre-head-r${round}`,
-        {
-          returns: Schema.Struct({
-            headSha: Schema.String,
-            mergeBaseSha: Schema.String,
-            commitMsg: Schema.String,
-          }),
-        },
+        { returns: Schema.Struct({ headSha: Schema.String, mergeBaseSha: Schema.String, commitMsg: Schema.String }) },
         Effect.tryPromise(async () => {
           const headSha = await runGit(state.worktreePath, ['rev-parse', 'HEAD']);
           const mergeBaseSha =
-            state.branchBaseSha ||
-            (await runGit(state.worktreePath, ['merge-base', init.baseRef, 'HEAD']));
-          const commitMsg = headSha
-            ? await runGit(state.worktreePath, ['log', '-1', '--format=%s'])
-            : '';
+            state.branchBaseSha || (await runGit(state.worktreePath, ['merge-base', init.baseRef, 'HEAD']));
+          const commitMsg = headSha ? await runGit(state.worktreePath, ['log', '-1', '--format=%s']) : '';
           return { headSha, mergeBaseSha, commitMsg };
         })
       );
-      if (!state.branchBaseSha && preHead.mergeBaseSha) {
-        state.branchBaseSha = preHead.mergeBaseSha;
-      }
+      if (!state.branchBaseSha && preHead.mergeBaseSha) state.branchBaseSha = preHead.mergeBaseSha;
       if (fastScoreCmd && preHead.headSha && preHead.headSha !== state.lastFastScoredSha) {
-        const preMeasured = yield* within(
-          'pandora-score',
-          { limit: 1 },
-          step(
-            `score-pre-r${round}`,
-            { returns: MeasureSchema },
-            Effect.tryPromise(() => runShell(fastScoreCmd, state.worktreePath))
-          )
-        );
+        const preMeasured = yield* runScoredShellStep(`score-pre-r${round}`, fastScoreCmd, state.worktreePath);
         state.measureSummary = preMeasured.output;
         state.lastFastScoredSha = preHead.headSha;
         state.prevHeadSha = preHead.headSha;
         if (preHead.commitMsg) state.lastCommitMsg = preHead.commitMsg;
-        if (fastScoreCmd === scoreCmd) {
-          state.lastFullScoredSha = preHead.headSha;
-        }
+        if (fastScoreCmd === scoreCmd) state.lastFullScoredSha = preHead.headSha;
         yield* step(
           `save-pre-score-r${round}`,
           { returns: Schema.Void },
-          Effect.sync(() => {
-            writeFileSync(
-              resolve(init.runDir, `score-pre-r${round}.log`),
-              `${state.measureSummary}\n`
-            );
-          })
+          Effect.sync(() => writeFileSync(resolve(init.runDir, `score-pre-r${round}.log`), `${state.measureSummary}\n`))
         );
       } else if (preHead.headSha && !state.prevHeadSha) {
         state.prevHeadSha = preHead.headSha;
@@ -175,11 +124,7 @@ export function runV7ConfessPhase(args: {
     let roundScout: ScoutResult | null = null;
 
     if (isAttachWaitExec) {
-      yield* waitInflightExecStep({
-        round,
-        policyScript: init.policyScript,
-        threadId: state.workerThread!.threadId,
-      });
+      yield* waitInflightExecStep({ round, policyScript: init.policyScript, threadId: state.workerThread!.threadId });
       return { kind: 'attached_exec' as const, roundScout };
     }
 
@@ -189,51 +134,25 @@ export function runV7ConfessPhase(args: {
         round,
         policyScript: init.policyScript,
         threadId: state.workerThread!.threadId,
-        strictShowExit: false,
       });
     } else {
       const shouldRunScout =
         ctx.runScout &&
-        (!isV8 ||
-          (round === ctx.startRound && !payload.skipInitialScout) ||
+        ((round === ctx.startRound && !payload.skipInitialScout) ||
           state.consecutiveStallRounds >= 1 ||
           state.lastChallengerGaps.length > 0);
       if (shouldRunScout) {
-        const roadmapForScout = yield* step(
-          `read-roadmap-scout-r${round}`,
-          { returns: Schema.String },
-          Effect.sync(() => readRoadmap(init.runDir))
-        );
+        const roadmapForScout = yield* readRoadmapStep(`read-roadmap-scout-r${round}`);
+        const scoutCommon = {
+          goal: state.activeGoal, measureSummary: state.measureSummary, roadmap: roadmapForScout,
+          lastDiffStat: state.lastDiffStat, lastCommitMsg: state.lastCommitMsg,
+          researchHints: payload.researchHints ?? '', round, visionDigest: ctx.visionDigest,
+          consecutiveStallRounds: state.consecutiveStallRounds,
+        };
         const scoutBrief =
           state.activeMode === 'converge'
-            ? buildConvergeScoutPrompt({
-                goal: state.activeGoal,
-                visionDigest: ctx.visionDigest,
-                peers: ctx.peers,
-                consumers: ctx.consumers,
-                outOfScope: ctx.outOfScope,
-                measureSummary: state.measureSummary,
-                roadmap: roadmapForScout,
-                lastDiffStat: state.lastDiffStat,
-                lastCommitMsg: state.lastCommitMsg,
-                researchHints: payload.researchHints ?? '',
-                antiBloatBanner: antiBloat.banner,
-                challengerGaps: state.lastChallengerGaps,
-                round,
-                consecutiveStallRounds: state.consecutiveStallRounds,
-              })
-            : buildScoutPrompt({
-                goal: state.activeGoal,
-                measureSummary: state.measureSummary,
-                roadmap: roadmapForScout,
-                lastDiffStat: state.lastDiffStat,
-                lastCommitMsg: state.lastCommitMsg,
-                researchHints: payload.researchHints ?? '',
-                round,
-                visionDigest: ctx.visionDigest,
-                antiBloatBanner: antiBloat.banner,
-                consecutiveStallRounds: state.consecutiveStallRounds,
-              });
+            ? buildConvergeScoutPrompt({ ...scoutCommon, peers: ctx.peers, consumers: ctx.consumers, outOfScope: ctx.outOfScope, challengerGaps: state.lastChallengerGaps })
+            : buildScoutPrompt(scoutCommon);
         const scoutAttempt = yield* agent.try(`scout-r${round}`, {
           project: init.projectRoot,
           brief: scoutBrief,
@@ -250,26 +169,14 @@ export function runV7ConfessPhase(args: {
             `save-scout-r${round}`,
             { returns: Schema.Void },
             Effect.sync(() => {
-              writeFileSync(
-                resolve(init.runDir, `scout-r${round}.json`),
-                `${JSON.stringify(roundScout, null, 2)}\n`
-              );
-              appendScoutPriors(
-                init.runDir,
-                round,
-                roundScout!.targetsMined,
-                roundScout!.smokingGun
-              );
+              writeFileSync(resolve(init.runDir, `scout-r${round}.json`), `${JSON.stringify(roundScout, null, 2)}\n`);
+              appendScoutPriors(init.runDir, round, roundScout!.targetsMined, roundScout!.smokingGun);
             })
           );
-
           if (state.activeMode === 'converge') {
             for (const item of roundScout.askTasteItems ?? []) {
               const key = item.title.toLowerCase();
-              if (
-                !state.askedTasteTitles.has(key) &&
-                !state.pendingTasteItems.some((existing) => existing.title.toLowerCase() === key)
-              ) {
+              if (!state.askedTasteTitles.has(key) && !state.pendingTasteItems.some((e) => e.title.toLowerCase() === key)) {
                 state.pendingTasteItems.push(item);
               }
             }
@@ -280,24 +187,8 @@ export function runV7ConfessPhase(args: {
                 isExitAttempt: true,
                 forceLandOnGaps: false,
               });
-              if (gate.outcome === 'challenger_unavailable') {
-                yield* helpers.closeoutAndPrune('challenger_unavailable');
-                return {
-                  kind: 'return' as const,
-                  value: {
-                    status: 'challenger_unavailable',
-                    rounds: round - 1,
-                    landedCuts: state.landedCuts,
-                  },
-                };
-              }
-              if (gate.outcome === 'done') {
-                yield* helpers.closeoutAndPrune('goal_met');
-                return {
-                  kind: 'return' as const,
-                  value: { status: 'goal_met', rounds: round - 1, landedCuts: state.landedCuts },
-                };
-              }
+              const finished = yield* finishOnGateOutcome(gate, 'goal_met');
+              if (finished) return finished;
               if (gate.outcome === 'continue_with_taste' && gate.approvedTaste) {
                 state.approvedTasteForRound = gate.approvedTaste;
                 roundScout = {
@@ -311,7 +202,6 @@ export function runV7ConfessPhase(args: {
         }
       }
 
-      // Roll fresh Builder thread on the SAME persistent worktree every 4 rounds so context stays crisp
       if (state.workerThread && state.roundsOnCurrentThread >= 4) {
         yield* helpers.settleBuilderThread(
           `settle-context-roll-r${round}`,
@@ -323,77 +213,41 @@ export function runV7ConfessPhase(args: {
         state.roundsOnCurrentThread = 0;
       }
 
-      const roadmapForConfess =
-        state.workerThread === undefined
-          ? yield* step(
-              `read-roadmap-confess-r${round}`,
-              { returns: Schema.String },
-              Effect.sync(() => readRoadmap(init.runDir))
-            )
-          : '';
+      const roadmapForConfess = state.workerThread === undefined ? yield* readRoadmapStep(`read-roadmap-confess-r${round}`) : '';
 
       const confessPrompt = buildConfessionPrompt({
-        goal: state.activeGoal,
-        measureSummary: state.measureSummary,
-        round,
-        priorHeadDiff: state.lastDiffStat,
-        contextNotes: state.activeContextNotes,
-        roadmap: roadmapForConfess,
-        freshRound: state.workerThread === undefined,
-        scout: roundScout,
-        v2: true,
-        mode: state.activeMode,
-        visionDigest: ctx.visionDigest,
-        antiBloatBanner: antiBloat.banner,
-        antiBloatTriggered: antiBloat.triggered,
-        challengerGaps: state.lastChallengerGaps,
-        persistentBranch: true,
-        uncagedFirstPrinciples: isV9 && ctx.publicApiAllowed,
+        goal: state.activeGoal, measureSummary: state.measureSummary, round,
+        priorHeadDiff: state.lastDiffStat, contextNotes: state.activeContextNotes,
+        roadmap: roadmapForConfess, freshRound: state.workerThread === undefined,
+        scout: roundScout, mode: state.activeMode, visionDigest: ctx.visionDigest,
+        challengerGaps: state.lastChallengerGaps, uncagedFirstPrinciples: ctx.publicApiAllowed,
       });
 
       if (state.workerThread === undefined && state.worktreePath === init.projectRoot) {
-        // Create the ONE persistent worktree and branch for this entire Pandora run
         const started = yield* step(
           `start-builder-r${round}`,
           { returns: Schema.Struct({ threadId: Schema.String, branch: Schema.String }) },
           Effect.tryPromise(async () => {
             if (init.baseRef.includes('/')) {
               const slash = init.baseRef.indexOf('/');
-              await execAsync(
-                'git',
-                [
-                  'fetch',
-                  init.baseRef.slice(0, slash),
-                  init.baseRef.slice(slash + 1),
-                  '--quiet',
-                ],
-                { cwd: init.projectRoot }
-              );
+              await execAsync('git', ['fetch', init.baseRef.slice(0, slash), init.baseRef.slice(slash + 1), '--quiet'], {
+                cwd: init.projectRoot,
+              });
             }
-            const resolvedWorker = resolveAntigravityModel(ctx.workerModel);
-            const startArgs = [
-              'thread',
-              'start',
-              '--title',
-              `🔥 ${init.slug} r${round}`,
-              '--worktree',
-              init.baseRef,
-              '--branch',
-              state.currentBranch,
-              '--provider',
-              resolvedWorker.instanceId,
-              '--model',
-              resolvedWorker.model,
-            ];
-            for (const opt of resolvedWorker.options ?? []) {
-              startArgs.push('--option', `${opt.id}=${String(opt.value)}`);
-            }
-            startArgs.push('--json', init.projectRoot, '-');
-            const res = await execAsync('t3', startArgs, { input: confessPrompt });
+            const resolvedModel = resolveAntigravityModel(ctx.workerModel);
+            const res = await execAsync(
+              't3',
+              [
+                'thread', 'start', '--title', `🔥 ${init.slug} r${round}`,
+                '--worktree', init.baseRef, '--branch', state.currentBranch,
+                '--provider', resolvedModel.instanceId, '--model', resolvedModel.model,
+                ...(resolvedModel.options ?? []).flatMap((opt) => ['--option', `${opt.id}=${String(opt.value)}`]),
+                '--json', init.projectRoot, '-',
+              ],
+              { input: confessPrompt }
+            );
             if (res.exitCode !== 0) {
-              throw new Error(
-                `t3 thread start failed for r${round} (exit ${res.exitCode}): ${res.stderr || res.stdout}`
-              );
+              throw new Error(`t3 thread start failed for r${round} (exit ${res.exitCode}): ${res.stderr || res.stdout}`);
             }
             const parsed = JSON.parse(res.stdout) as { threadId?: string; id?: string };
             const tid = parsed.threadId ?? parsed.id;
@@ -406,40 +260,7 @@ export function runV7ConfessPhase(args: {
         workerReply = yield* step(
           `wait-confess-r${round}`,
           { returns: Schema.String },
-          Effect.tryPromise(async () => {
-            const waitRes = await execAsync('node', [
-              init.policyScript,
-              'wait-thread',
-              '--threads',
-              started.threadId,
-            ]);
-            if (waitRes.exitCode !== 0) {
-              throw new Error(
-                `wait-thread failed (exit ${waitRes.exitCode}): ${waitRes.stderr || waitRes.stdout}`
-              );
-            }
-            const showRes = await execAsync('t3', [
-              'thread',
-              'show',
-              '--json',
-              '--messages',
-              '8',
-              started.threadId,
-            ]);
-            const shown = JSON.parse(showRes.stdout) as {
-              messages?: Array<{ role?: string; text?: string }>;
-            };
-            const lastAssistant = [...(shown.messages ?? [])]
-              .reverse()
-              .find((m) => m.role === 'assistant' && m.text?.trim());
-            const replyText = lastAssistant?.text ?? '';
-            if (!replyText.trim() || isQuotaOrTransientReply(replyText)) {
-              throw new Error(
-                `Builder thread ${started.threadId} ended on a quota/transient stop: ${replyText.slice(0, 200)}`
-              );
-            }
-            return replyText;
-          })
+          Effect.tryPromise(() => waitThreadAndReadReply(init.policyScript, started.threadId, true))
         );
         const meta = yield* helpers.resolveWorkerMeta(`worker-meta-r${round}`);
         state.worktreePath = meta.worktreePath;
@@ -448,7 +269,6 @@ export function runV7ConfessPhase(args: {
         state.prevHeadSha = meta.headSha;
         state.metaResolved = true;
       } else if (state.workerThread === undefined) {
-        // Roll fresh Builder thread on the SAME existing persistent worktree
         const confess = yield* agent(`worker-r${round}-confess`, {
           project: init.projectRoot,
           brief: confessPrompt,
@@ -461,51 +281,26 @@ export function runV7ConfessPhase(args: {
         state.workerThread = confess.thread;
         workerReply = confess.value;
       } else {
-        // Continue on the SAME persistent Builder thread and worktree
-        const confess = yield* agent(`worker-r${round}-confess`, {
-          thread: state.workerThread,
-          brief: confessPrompt,
-          timeout: '4 hours',
-        });
-        workerReply = confess.value;
+        workerReply = (yield* sendBuilder(`worker-r${round}-confess`, confessPrompt)).value;
       }
     }
 
     for (let attempt = 1; attempt <= ctx.maxRejections + 1; attempt += 1) {
-      const roadmap = yield* step(
-        `read-roadmap-r${round}-a${attempt}`,
-        { returns: Schema.String },
-        Effect.sync(() => readRoadmap(init.runDir))
-      );
-
+      const roadmap = yield* readRoadmapStep(`read-roadmap-r${round}-a${attempt}`);
       const founder = yield* agent(`founder-r${round}-a${attempt}`, {
         project: init.projectRoot,
         brief: buildFounderPrompt({
-          goal: state.activeGoal,
-          policyTable: init.policyTable,
-          measureSummary: state.measureSummary,
-          lastDiffStat: state.lastDiffStat,
-          lastCommitMsg: state.lastCommitMsg,
-          lastRoundElapsedMinutes: state.lastRoundElapsedMinutes,
-          scout: roundScout,
+          goal: state.activeGoal, policyTable: init.policyTable, measureSummary: state.measureSummary,
+          lastDiffStat: state.lastDiffStat, lastCommitMsg: state.lastCommitMsg,
+          lastRoundElapsedMinutes: state.lastRoundElapsedMinutes, scout: roundScout,
           workerReply:
             isQuotaOrTransientReply(workerReply) && state.workerThread?.threadId
               ? `[NOTE: Cached reply captured during a transient stop. Run \`t3 thread show --messages 4 ${state.workerThread.threadId}\` first to read the resumed proposal.]\n\n${workerReply}`
               : workerReply,
-          roadmap,
-          round,
-          attempt,
-          landHint: payload.landHint ?? V5_PRE_LAND_GATE,
-          mode: state.activeMode,
-          visionDigest: ctx.visionDigest,
-          antiBloatBanner: antiBloat.banner,
-          antiBloatTriggered: antiBloat.triggered,
+          roadmap, round, attempt, mode: state.activeMode, visionDigest: ctx.visionDigest,
           approvedTasteForRound: state.approvedTasteForRound,
-          persistentBranch: true,
           consecutiveStallRounds: state.consecutiveStallRounds,
-          autonomousStallPivot: isV8,
-          uncagedFirstPrinciples: isV9 && ctx.publicApiAllowed,
-          stretchMomentum: isV9,
+          uncagedFirstPrinciples: ctx.publicApiAllowed,
         }),
         model: resolveAntigravityModel(ctx.founderModel),
         workspace: { type: 'existing_worktree', worktreePath: state.worktreePath },
@@ -516,13 +311,10 @@ export function runV7ConfessPhase(args: {
       });
 
       const verdict = founder.value;
-
       yield* step(
         `save-roadmap-r${round}-a${attempt}`,
         { returns: Schema.Void },
-        Effect.sync(() => {
-          writeRoadmap(init.runDir, verdict.roadmapMarkdown);
-        })
+        Effect.sync(() => writeRoadmap(init.runDir, verdict.roadmapMarkdown))
       );
 
       const enforced = yield* enforceVerdictStep({
@@ -537,152 +329,93 @@ export function runV7ConfessPhase(args: {
 
       if (enforced.denyDoors.length > 0) {
         yield* helpers.closeoutAndPrune('denied_door');
-        return {
-          kind: 'stop' as const,
-          reason: `Denied door(s) crossed in r${round}: ${enforced.denyDoors.join(', ')}`,
-        };
+        return { kind: 'stop' as const, reason: `Denied door(s) crossed in r${round}: ${enforced.denyDoors.join(', ')}` };
       }
 
       if (enforced.action === 'goal_met') {
         if (state.approvedTasteForRound && attempt <= ctx.maxRejections) {
-          const remindPush = yield* agent(`worker-r${round}-taste-remind-${attempt}`, {
-            thread: state.workerThread!,
-            brief: `Owner explicitly approved these optional bets: ${state.approvedTasteForRound}\n\nDo not skip them. Propose ONE cohesive cut implementing the top approved bet cleanly.`,
-            timeout: '4 hours',
-          });
-          workerReply = remindPush.value;
+          workerReply = (yield* sendBuilder(
+            `worker-r${round}-taste-remind-${attempt}`,
+            `Owner explicitly approved these optional bets: ${state.approvedTasteForRound}\n\nDo not skip them. Propose ONE cohesive cut implementing the top approved bet cleanly.`
+          )).value;
           continue;
         }
         const gate = yield* helpers.runMilestoneQualityGate({
-          tag: `exit-r${round}-a${attempt}`,
-          round,
-          isExitAttempt: true,
-          forceLandOnGaps: false,
+          tag: `exit-r${round}-a${attempt}`, round, isExitAttempt: true, forceLandOnGaps: false,
         });
-        if (gate.outcome === 'challenger_unavailable') {
-          yield* helpers.closeoutAndPrune('challenger_unavailable');
-          return {
-            kind: 'return' as const,
-            value: {
-              status: 'challenger_unavailable',
-              rounds: round - 1,
-              landedCuts: state.landedCuts,
-            },
-          };
-        }
-        if (gate.outcome === 'done') {
-          yield* helpers.closeoutAndPrune('goal_met');
-          return {
-            kind: 'return' as const,
-            value: { status: 'goal_met', rounds: round - 1, landedCuts: state.landedCuts },
-          };
-        }
+        const finished = yield* finishOnGateOutcome(gate, 'goal_met');
+        if (finished) return finished;
         if (gate.outcome === 'continue_with_taste' && gate.approvedTaste) {
           state.approvedTasteForRound = gate.approvedTaste;
           if (round === state.maxRounds && state.tasteRolloverBumps < 1) {
             state.maxRounds += 1;
             state.tasteRolloverBumps += 1;
           }
-          const tastePush = yield* agent(`worker-r${round}-taste-${attempt}`, {
-            thread: state.workerThread!,
-            brief: `Owner approved these optional bets to build next: ${gate.approvedTaste}\n\nDo NOT edit files yet. Give me your top cohesive cut(s).`,
-            timeout: '4 hours',
-          });
-          workerReply = tastePush.value;
+          workerReply = (yield* sendBuilder(
+            `worker-r${round}-taste-${attempt}`,
+            `Owner approved these optional bets to build next: ${gate.approvedTaste}\n\nDo NOT edit files yet. Give me your top cohesive cut(s).`
+          )).value;
           continue;
         }
         if (gate.outcome === 'gaps_remain' && attempt <= ctx.maxRejections) {
-          const gapLines = state.lastChallengerGaps
-            .map(
-              (g: ChallengerGap, i: number) =>
-                `${i + 1}. [${g.severity} ${g.layer}] ${g.summary} (${g.evidence}) -> ${g.fixDirection}`
-            )
-            .join('\n');
-          const gapPush = yield* agent(`worker-r${round}-challenger-${attempt}`, {
-            thread: state.workerThread!,
-            brief: `Hold on, independent verification found proven P0/P1 gaps still open:\n${gapLines}\n\nDo NOT edit files yet. Propose ONE cohesive cut fixing the highest-leverage gap cleanly from first principles.`,
-            timeout: '4 hours',
-          });
-          workerReply = gapPush.value;
+          workerReply = (yield* sendBuilder(
+            `worker-r${round}-challenger-${attempt}`,
+            `Hold on, independent verification found proven P0/P1 gaps still open:\n${formatChallengerGapLines(state.lastChallengerGaps).join('\n')}\n\nDo NOT edit files yet. Propose ONE cohesive cut fixing the highest-leverage gap cleanly from first principles.`
+          )).value;
           continue;
         }
         approvedVerdict = null;
         break;
       }
 
-      // v8/v9 only escalate to the owner when a real "ask" door is crossed; stall pivots run autonomously.
-      // v10 keeps autonomous pivots for rounds 1-4 of a stall, then triggers a sustained-plateau ask at >=5.
-      // v7 preserves its original 2-round stall pivot escalation for replay compatibility.
-      const v10SustainedPlateau =
-        isV10 && state.consecutiveStallRounds >= 5 && Boolean(roundScout?.plateauAlert);
-      const isStallPivot = isV10
-        ? (enforced.action === 'escalate_human' && enforced.askDoors.length > 0) ||
-          v10SustainedPlateau
-        : isV8
-          ? enforced.action === 'escalate_human' && enforced.askDoors.length > 0
-          : enforced.action === 'escalate_human' ||
-            (enforced.action === 'execute' &&
-              state.consecutiveStallRounds >= 2 &&
-              Boolean(roundScout?.plateauAlert));
+      const sustainedPlateau = state.consecutiveStallRounds >= 5 && Boolean(roundScout?.plateauAlert);
+      const needsOwnerAsk = (enforced.action === 'escalate_human' && enforced.askDoors.length > 0) || sustainedPlateau;
 
       if (
-        isV8 &&
-        !v10SustainedPlateau &&
+        !sustainedPlateau &&
         enforced.action === 'escalate_human' &&
-        enforced.askDoors.length === 0
+        enforced.askDoors.length === 0 &&
+        verdict.chosenCutTitle &&
+        verdict.founderMessage.trim()
       ) {
-        if (verdict.chosenCutTitle && verdict.founderMessage.trim()) {
-          state.consecutiveStallRounds = 0;
-          approvedVerdict = { ...verdict, action: 'execute' };
-          break;
-        }
+        state.consecutiveStallRounds = 0;
+        approvedVerdict = { ...verdict, action: 'execute' };
+        break;
       }
 
-      if (isStallPivot) {
-        const isStallOnly =
-          enforced.action !== 'escalate_human' || enforced.askDoors.length === 0;
-        const waitName = isStallOnly
-          ? `stall-pivot-r${round}-a${attempt}`
-          : `door-r${round}-a${attempt}`;
-        const cutLabel = (verdict.chosenCutTitle ?? init.slug).slice(0, 48);
-        const settledTitle = isStallOnly ? `pivot: ${init.slug}` : `${init.slug}: ${cutLabel}`;
-        const askKind = isStallOnly ? 'stall-pivot' : 'one-way-door';
-        const askDoorsList =
-          enforced.askDoors.length > 0 ? enforced.askDoors : ['stall-pivot'];
+      if (needsOwnerAsk) {
+        const isStallOnly = enforced.action !== 'escalate_human' || enforced.askDoors.length === 0;
+        const waitName = isStallOnly ? `stall-pivot-r${round}-a${attempt}` : `door-r${round}-a${attempt}`;
+        const settledTitle = isStallOnly ? `pivot: ${init.slug}` : `${init.slug}: ${(verdict.chosenCutTitle ?? init.slug).slice(0, 48)}`;
+        const askDoorsList = enforced.askDoors.length > 0 ? enforced.askDoors : ['stall-pivot'];
         const pivotSummary =
           verdict.humanDecisionSummary ??
           (isStallOnly
             ? `${state.consecutiveStallRounds} consecutive rounds stalled (${roundScout?.plateauReason || 'plateau detected'}). Proposed next cut: ${verdict.chosenCutTitle || '(unnamed)'}.\n\n${verdict.founderMessage}`
             : verdict.founderMessage);
 
-        yield* step(
+        yield* startConciergeStep(
           `notify-${waitName}`,
-          { returns: DoorNotifySchema },
-          Effect.tryPromise(async () => {
-            const prompt = buildDoorConciergePrompt({
-              slug: init.slug,
-              round,
-              cutTitle: verdict.chosenCutTitle ?? init.slug,
-              askDoors: askDoorsList,
-              summary: pivotSummary,
-              runId: ctx.runId,
-              waitName,
-              settledTitle,
-            });
-            return startConciergeThread(init.projectRoot, settledTitle, prompt);
+          init.projectRoot,
+          settledTitle,
+          buildDoorConciergePrompt({
+            slug: init.slug,
+            round,
+            cutTitle: verdict.chosenCutTitle ?? init.slug,
+            askDoors: askDoorsList,
+            summary: pivotSummary,
+            runId: ctx.runId,
+            waitName,
+            settledTitle,
           })
         );
 
         const answer = yield* ask(waitName, {
-          kind: askKind,
+          kind: isStallOnly ? 'stall-pivot' : 'one-way-door',
           title: `Pandora r${round}: ${verdict.chosenCutTitle ?? init.slug} (${askDoorsList.join(', ')})`,
           choices: [
             { value: 'approve', description: 'Approve and execute this cut/pivot' },
-            {
-              value: 'dig_deeper',
-              description: 'Reject this cut and push Builder for a different bet',
-              requireReason: true,
-            },
+            { value: 'dig_deeper', description: 'Reject this cut and push Builder for a different bet', requireReason: true },
             { value: 'stop', description: 'Stop this Pandora run', requireReason: true },
           ],
           data: { cut: verdict.chosenCutTitle, askDoors: askDoorsList, summary: pivotSummary },
@@ -697,8 +430,8 @@ export function runV7ConfessPhase(args: {
           };
         }
 
+        state.consecutiveStallRounds = 0;
         if (answer.value.choice === 'approve') {
-          state.consecutiveStallRounds = 0;
           const ownerNote = answer.value.reason?.trim();
           approvedVerdict = {
             ...verdict,
@@ -709,16 +442,10 @@ export function runV7ConfessPhase(args: {
           };
           break;
         }
-
-        state.consecutiveStallRounds = 0;
-        const push = yield* agent(`worker-r${round}-pushback-owner-${attempt}`, {
-          thread: state.workerThread!,
-          brief:
-            answer.value.reason ||
-            'Skip that cut. Give me a bolder whole-layer architectural cut inside our boundaries.',
-          timeout: '4 hours',
-        });
-        workerReply = push.value;
+        workerReply = (yield* sendBuilder(
+          `worker-r${round}-pushback-owner-${attempt}`,
+          answer.value.reason || 'Skip that cut. Give me a bolder whole-layer architectural cut inside our boundaries.'
+        )).value;
         continue;
       }
 
@@ -728,23 +455,13 @@ export function runV7ConfessPhase(args: {
           approvedVerdict = null;
           break;
         }
-        const push = yield* agent(`worker-r${round}-pushback-${attempt}`, {
-          thread: state.workerThread!,
-          brief: verdict.founderMessage,
-          timeout: '4 hours',
-        });
-        workerReply = push.value;
+        workerReply = (yield* sendBuilder(`worker-r${round}-pushback-${attempt}`, verdict.founderMessage)).value;
         continue;
       }
 
       if (enforced.action === 'reset_worker') {
         if (state.workerThread) {
-          yield* helpers.settleBuilderThread(
-            `settle-reset-r${round}`,
-            state.workerThread.threadId,
-            `⚪ ${init.slug} r${round}`,
-            'worker_reset'
-          );
+          yield* helpers.settleBuilderThread(`settle-reset-r${round}`, state.workerThread.threadId, `⚪ ${init.slug} r${round}`, 'worker_reset');
         }
         const reset = yield* agent(`worker-r${round}-reset`, {
           project: init.projectRoot,
@@ -765,9 +482,8 @@ export function runV7ConfessPhase(args: {
       break;
     }
 
-    if (!approvedVerdict) {
-      return { kind: 'continue' as const };
-    }
-    return { kind: 'execute' as const, approvedVerdict, roundScout };
+    return approvedVerdict
+      ? { kind: 'execute' as const, approvedVerdict, roundScout }
+      : { kind: 'continue' as const };
   });
 }

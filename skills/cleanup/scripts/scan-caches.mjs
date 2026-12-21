@@ -11,7 +11,7 @@ export const CACHE = /^\.next(-|$)/u;
 const SKIP_DIRS = new Set(['node_modules', '.git', '.claude', '.turbo']);
 
 export function findCaches(root, depth, worktrees) {
-  const others = worktrees.map((entry) => entry.path).filter((path) => path !== root);
+  const others = worktrees.map((e) => e.path).filter((p) => p !== root);
   const found = [];
   const walk = (dir, left) => {
     let entries;
@@ -23,48 +23,41 @@ export function findCaches(root, depth, worktrees) {
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const path = join(dir, entry.name);
-      if (others.includes(path)) continue;
+      const p = join(dir, entry.name);
+      if (others.includes(p)) continue;
       if (CACHE.test(entry.name)) {
-        if (!others.some((other) => within(other, path))) found.push(path);
-      } else if (left > 0 && !SKIP_DIRS.has(entry.name)) walk(path, left - 1);
+        if (!others.some((other) => within(other, p))) found.push(p);
+      } else if (left > 0 && !SKIP_DIRS.has(entry.name)) walk(p, left - 1);
     }
   };
   walk(root, depth);
   return found;
 }
 
-const isBuildPart = (path) => BUILD_PARTS.includes(basename(path)) && BUILD_OUTPUT.test(basename(dirname(path)));
+const isBuildPart = (p) => BUILD_PARTS.includes(basename(p)) && BUILD_OUTPUT.test(basename(dirname(p)));
+const isDevCache = (p) => PORT_CACHE.test(basename(p)) || (basename(p) === 'dev' && isBuildPart(p));
 
-const isDevCache = (path) => PORT_CACHE.test(basename(path)) || (basename(path) === 'dev' && isBuildPart(path));
+// next start serves a build output's own files, so only its dev and cache folders can go.
+export const cacheRows = (p) => (BUILD_OUTPUT.test(basename(p)) ? BUILD_PARTS.map((part) => join(p, part)).filter(existsSync) : [p]);
 
-// next start serves a build output's own files, so only its dev and cache
-// folders, which Next recreates, can go.
-export const cacheRows = (path) =>
-  BUILD_OUTPUT.test(basename(path)) ? BUILD_PARTS.map((part) => join(path, part)).filter(existsSync) : [path];
-
-export const cacheLocks = (path) => {
-  const owner = isBuildPart(path) ? dirname(path) : path;
+export const cacheLocks = (p) => {
+  const owner = isBuildPart(p) ? dirname(p) : p;
   return [join(owner, 'dev', 'lock'), join(owner, 'lock')];
 };
 
-export function cacheMtime(path) {
-  if (!isBuildPart(path)) return newestMtime([path, join(path, 'dev'), join(path, 'BUILD_ID'), ...cacheLocks(path)]);
-  // A dev server rewrites its manifests up to two levels down, which leaves
-  // the folder's own mtime alone.
-  const children = entriesOf(path);
-  return newestMtime([path, ...children, ...children.flatMap(entriesOf), join(dirname(path), 'BUILD_ID'), ...cacheLocks(path)]);
+export function cacheMtime(p) {
+  if (!isBuildPart(p)) return newestMtime([p, join(p, 'dev'), join(p, 'BUILD_ID'), ...cacheLocks(p)]);
+  const children = entriesOf(p);
+  return newestMtime([p, ...children, ...children.flatMap(entriesOf), join(dirname(p), 'BUILD_ID'), ...cacheLocks(p)]);
 }
 
-export function cacheFacts(path, now, inMain) {
-  return {
-    path,
-    inMain,
-    held: held(cacheLocks(path)),
-    production: existsSync(join(path, 'BUILD_ID')),
-    hoursIdle: (now - cacheMtime(path)) / HOUR,
-  };
-}
+export const cacheFacts = (p, now, inMain) => ({
+  path: p,
+  inMain,
+  held: held(cacheLocks(p)),
+  production: existsSync(join(p, 'BUILD_ID')),
+  hoursIdle: (now - cacheMtime(p)) / HOUR,
+});
 
 export function classifyCache(facts) {
   if (facts.held === null) return ['keep', 'lsof could not tell whether a server holds it'];
@@ -80,8 +73,7 @@ export function classifyCache(facts) {
   return ['safe', 'no server holds it'];
 }
 
-export function heldCaches(path, worktrees) {
-  const locks = findCaches(path, Number.POSITIVE_INFINITY, worktrees).flatMap(cacheLocks);
-  const open = held(locks);
+export function heldCaches(p, worktrees) {
+  const open = held(findCaches(p, Number.POSITIVE_INFINITY, worktrees).flatMap(cacheLocks));
   return open === null ? null : open ? 1 : 0;
 }

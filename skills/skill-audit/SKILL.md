@@ -8,45 +8,31 @@ metadata:
 
 # Skill audit
 
-Keep skills, playbooks, rules, and pstack overrides tight and non-overlapping. Keep a skill or rule only when it holds domain knowledge pstack cannot have or does a job pstack does not do. Stay read-only until the owner approves cuts unless asked to apply them.
+Keep skills, playbooks, rules, and pstack overrides tight and non-overlapping. Keep a skill or rule only when it holds domain knowledge pstack lacks or does a distinct job. Stay read-only until the owner approves cuts unless asked to apply them.
 
-## Scanner and inventory
+## Scanner
 
 ```sh
 node <skill>/scripts/audit.mjs <target> [--json] [--min <score>]
 node <skill>/scripts/ablation.mjs inventory <target> [--json]
 ```
 
-`audit.mjs` works on pstack projects, plain repos, and `udecode/ustack`: reports skill inventories, typed/route counts, stale ustack copies, size/line budgets (`audit.mjs` owns exact caps), retired refs, unmarked block rules, and overlap candidates. `ablation.mjs inventory` measures coding/vision/spec docs, splits `protected-ops` from `ablatable-coding`, and flags `>= 10 KB` context bombs.
+`audit.mjs` scans pstack projects, plain repos, and `udecode/ustack` for inventories, typed/route counts, stale ustack copies, size/line budgets (`audit.mjs` owns caps, incl. 500-line script cap excluding `*.test.*`), retired refs, unmarked block rules, and overlaps. `ablation.mjs inventory` splits `protected-ops` from `ablatable-coding` and flags `>= 10 KB` context bombs.
 
-## Surfaces
+## Surfaces & Verdicts
 
-1. **Custom skills, rules, and guides:** `.agents/rules/*.mdc` (+ `<name>/`), `.agents/skills/*` (+ `scripts/`), and workflow guides named in `AGENTS.md` (judge each guide as a potential restatement of the block).
-2. **Playbooks & pstack overrides:** `.agents/playbooks/*.md` vs upstream `poteto-mode/playbooks/*.md`; `AGENTS.md` `pstack:begin`/`pstack:end`, `.agents/pstack/rules/*.md`, unmarked entries missing `<!-- # overrides|relies|adds -->`, and pin drift.
-3. **`ustack` (`sync-pstack`):** `skills/*/SKILL.md`, `skills/*/scripts/`, `skills/sync-pstack/assets/`, `block-budget.mjs`, `budget-check.mjs`, and cross-skill overlap.
-4. **Workflow scripts & retired refs:** enforce the 500-line script cap (excluding `*.test.*`) and retired-infrastructure flags reported by `audit.mjs`.
-5. **Coding, vision, and spec docs (`pstack:no-prose`):** every pass runs `pstack:no-prose` Steps 1 and 2 on 1 to 2 bloated `ablatable-coding` files: delete shipped specs, encode enforceable rules into types, lints, or fast checks (`/pstack:correct`), delete replaced prose in the same commit, and `--lower` any prose-budget ratchet. Reserve Step 3 (blinded ablation) for major model bumps or `>= 10 KB` coding skills, scoped strictly to `ablatable-coding` (never `protected-ops`).
+1. **Custom skills, rules, guides:** `.agents/rules/*.mdc`, `.agents/skills/*`, and guides linked from `AGENTS.md`.
+2. **Playbooks & overrides:** `.agents/playbooks/*.md` vs upstream `poteto-mode/playbooks/*.md`; `AGENTS.md` `pstack:begin`/`end`, `.agents/pstack/rules/*.md`, unmarked `<!-- # overrides|relies|adds -->`, pin drift.
+3. **`ustack` (`sync-pstack`):** `skills/*/SKILL.md`, `skills/*/scripts/`, `skills/sync-pstack/assets/`, `block-budget.mjs`, `budget-check.mjs`.
+4. **Coding/vision/spec docs (`pstack:no-prose`):** run Steps 1-2 on 1-2 bloated `ablatable-coding` files (delete shipped specs, encode rules via `/pstack:correct`, delete replaced prose, `--lower` ratchets). Reserve Step 3 (blinded ablation) for major model bumps or `>= 10 KB` coding skills (never `protected-ops`).
 
-## Verdicts
+Read each skill's source and closest pstack peer, recording read-in-full vs searched:
+- **cut:** pstack/block/kept skill covers it or unused (check typed counts + routes first); record removed commands in `.agents/pstack.json` `dropped`.
+- **fold:** keep domain facts, delete duplicated pstack/block process; escalate conflicting copies to owner first.
+- **encode:** move recurring prose rule to a lint/hook/type/script and delete prose (for `/correct`, separate committed bugs from ones checks caught).
+- **keep:** name its distinct job or domain knowledge.
 
-Read each skill's source (`.agents/rules/<name>.mdc` when present, else `.agents/skills/<name>/SKILL.md`, plus references) and the closest pstack skill/playbook:
+## Safety & Apply
 
-- **cut:** pstack, the block, or another kept skill already does it, or nothing uses it. Name the replacement, affected typed commands/routes (add dropped commands to `.agents/pstack.json` `dropped`), and where kept rules land.
-- **fold:** domain knowledge stays, duplicated pstack/block process text goes. Quote each copy beside its owner; escalate conflicting copies to the owner before offering the fold.
-- **encode:** recurring prose rule belongs in a lint, hook, type, or script; encode it and delete the prose.
-- **keep:** holds domain knowledge pstack cannot have or a distinct job; name it.
-
-## Rules and safety
-
-- Record per verdict which files were read in full vs searched.
-- Treat overlap lines as candidates (intentional project overrides may repeat pstack). Every unmarked block/rule entry is a finding (`overrides` vs `adds`).
-- Check typed counts and playbook routes before calling a skill unused.
-- Never propose editing third-party skills; judge `keep` or `uninstall` (`npx --yes skills remove`).
-- Treat waivers/gates naming retired tools as owner policy questions, not renames.
-- When proposing `/correct`, list mistakes that reached a commit apart from those existing checks caught.
-
-## Apply and verify
-
-1. Present policy candidates via `ask_question` / `AskUserQuestion` (numbered options in Codex) with typed counts, route counts, and rule/gate impact.
-2. Execute approved cuts with a disposition table (old rule -> new home or `dropped`), record removed typed commands in `.agents/pstack.json` `dropped`, update `AGENTS.md` and guides, and uninstall dropped external skills.
-3. Verify with `sync-pstack verify <project>`, `scripts/validate-skills --all` on `ustack`, and the project's skill regeneration and check commands.
+- Overlap lines are candidates; unmarked block/rule entries are findings. Never edit third-party skills (`keep` or `npx --yes skills remove`). Treat waivers naming retired tools as owner policy questions.
+- Present policy cuts via `ask_question`/`AskUserQuestion` with typed counts, route counts, and rule/gate impact; apply with a disposition table (`old rule -> new home | dropped`), update `AGENTS.md`/guides, and verify with `sync-pstack verify <project>`, `scripts/validate-skills --all` on `ustack`, and project checks.
