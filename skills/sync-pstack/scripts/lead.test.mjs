@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -236,4 +236,33 @@ test('standalone antigravity/agy sessions resolve model, effort and real transcr
   }
   unknown(probeFindLead({ HOME: home, ANTIGRAVITY_APP_DATA_DIR: join(home, 'app') }, 'agy'));
   unknown(probeFindLead({ HOME: home, ANTIGRAVITY_CONVERSATION_ID: 'missing-id' }, 'agy'));
+});
+
+test('Codex findLead streams multi-chunk transcripts across chunk boundaries without whole-file readFileSync', () => {
+  const home = mkdtempSync(join(tmpdir(), 'lead-codex-stream-'));
+  try {
+    const thread = '01a28ede-307f-7302-a1c2-319998c54f3a';
+    const invocation = 'exec-12345678-1234-1234-1234-123456789abc';
+    const day = join(home, '.codex', 'sessions', '2026', '12', '22');
+    mkdirSync(day, { recursive: true });
+    const file = join(day, `rollout-2026-12-22T01-00-00-${thread}.jsonl`);
+    // Exceed CODEX_CHUNK (4 MiB) with multibyte UTF-8 across chunk boundaries and omit trailing newline on the final record.
+    const metaLine = JSON.stringify({ type: 'session_meta', payload: { id: thread, session_id: thread } });
+    const filler = JSON.stringify({ type: 'response_item', payload: { text: 'é'.repeat(2_200_000) } });
+    const oldContext = JSON.stringify({ type: 'turn_context', timestamp: '2026-12-22T01:00:01Z', payload: { turn_id: 'old', model: 'gpt-6.1-sol', effort: 'low' } });
+    const newContext = JSON.stringify({ type: 'turn_context', timestamp: '2026-12-22T02:00:00Z', payload: { turn_id: 'turn-2', model: 'gpt-6.3-astra', effort: 'high' } });
+    const execEvent = JSON.stringify({ type: 'event_msg', payload: { thread_id: thread, turn_id: 'turn-2', item: { id: invocation, type: 'CommandExecution', status: 'inProgress' } } });
+    writeFileSync(file, `${metaLine}\n${oldContext}\n${filler}\n${newContext}\n${filler}\n${execEvent}`);
+
+    const res = probeFindLead({ HOME: home, CODEX_THREAD_ID: thread, CODEX_SESSION_ID: thread, CODEX_TOOL_CALL_ID: invocation }, 'codex');
+    assert.deepEqual(res.run, { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'high', at: '2026-12-22T02:00:00Z', transcript: file });
+
+    // Also verify invocationRun file-path streaming directly rejects finished execution after chunked filler.
+    const finished = join(day, `rollout-finished-${thread}.jsonl`);
+    const doneEvent = JSON.stringify({ type: 'event_msg', payload: { thread_id: thread, turn_id: 'turn-2', item: { id: invocation, type: 'CommandExecution', status: 'completed' } } });
+    writeFileSync(finished, `${metaLine}\n${filler}\n${newContext}\n${doneEvent}\n`);
+    unknown(invocationRun({ runtime: 'codex', thread, session: thread, invocation }, [{ transcript: finished }]));
+  } finally {
+    rmSync(home, { force: true, recursive: true });
+  }
 });

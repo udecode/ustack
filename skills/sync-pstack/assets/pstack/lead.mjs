@@ -1,12 +1,8 @@
 #!/usr/bin/env node
-// Reads the model and reasoning effort a Claude Code or Codex session ran at
-// from its own transcript, because an agent cannot see its own effort.
-// Installed by sync-pstack.
-// Usage: node .agents/pstack/lead.mjs
-//        (prints this session's "<model> @<effort>", or exits 1 when no
-//        runtime identity can be verified against its transcript)
+// Reads the lead model and reasoning effort from the active runtime's transcript or T3.
+// Installed by sync-pstack. Usage: node .agents/pstack/lead.mjs
 
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -27,17 +23,19 @@ function filesUnder(dir, depth) {
   });
 }
 
-function tailLines(path) {
+function readTail(path, maxBytes) {
   const fd = openSync(path, 'r');
   try {
     const { size } = fstatSync(fd);
-    const buffer = Buffer.alloc(Math.min(size, MAX_UTF8_BYTES_PER_CODE_UNIT * TAIL_CHARS));
+    const buffer = Buffer.alloc(Math.min(size, maxBytes));
     readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-    const text = buffer.toString('utf8');
-    return text.slice(Math.max(0, text.length - TAIL_CHARS)).split('\n').filter(Boolean);
-  } finally {
-    closeSync(fd);
-  }
+    return buffer.toString('utf8');
+  } finally { closeSync(fd); }
+}
+
+function tailLines(path) {
+  const text = readTail(path, MAX_UTF8_BYTES_PER_CODE_UNIT * TAIL_CHARS);
+  return text.slice(Math.max(0, text.length - TAIL_CHARS)).split('\n').filter(Boolean);
 }
 
 const parse = (line) => { try { return JSON.parse(line); } catch { return null; } };
@@ -54,10 +52,7 @@ function claudeRun(lines, upTo = lines.length - 1) {
 export const claudeTranscript = (sessionId) => filesUnder(join(claudeHome(), 'projects'), 1).find((file) => basename(file) === `${sessionId}.jsonl`) ?? null;
 
 /** The model and effort a finished `claude -p --session-id <id>` run used. */
-export function claudeSessionRun(sessionId) {
-  const path = claudeTranscript(sessionId);
-  return path ? claudeRun(tailLines(path)) : null;
-}
+export const claudeSessionRun = (sessionId) => { const path = claudeTranscript(sessionId); return path ? claudeRun(tailLines(path)) : null; };
 
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u;
 
@@ -65,12 +60,8 @@ const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u;
 export const runtimeFromEnv = (env) => (env.CLAUDE_CODE_SESSION_ID ? 'claude' : env.CODEX_THREAD_ID ? 'codex' : env.T3CODE_THREAD_ID || env.ANTIGRAVITY_CONVERSATION_ID ? 'agy' : null);
 
 function nearestRuntime() {
-  if (process.platform === 'win32') {
-    const name = runtimeFromEnv(process.env);
-    return name && { name, pid: null, shell: null };
-  }
-  let pid = process.ppid;
-  let shell = null;
+  if (process.platform === 'win32') { const name = runtimeFromEnv(process.env); return name && { name, pid: null, shell: null }; }
+  let pid = process.ppid, shell = null;
   const seen = new Set();
   while (pid > 1 && !seen.has(pid)) {
     seen.add(pid);
@@ -99,8 +90,7 @@ export function bashCommandOf(shellArgv) {
   return null;
 }
 
-// A PreToolUse hook may rewrite a command before it runs, as rtk puts `rtk`
-// before a tool it knows, while the transcript keeps the model's text.
+// A PreToolUse hook may rewrite a command (e.g. `rtk` prefix) while the transcript keeps the model's text.
 export function ranAs(recorded, executed) {
   if (recorded === executed) return true;
   const words = recorded.split(/\s+/u).filter(Boolean);
@@ -111,12 +101,45 @@ export function ranAs(recorded, executed) {
   return matched === words.length;
 }
 
-export function runtimeFolder() {
-  const runtime = nearestRuntime();
-  if (!runtime) return null;
-  if (process.platform === 'linux') return readlinkSync(`/proc/${runtime.pid}/cwd`);
-  const fields = execFileSync('lsof', ['-a', '-d', 'cwd', '-p', String(runtime.pid), '-Fn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  return fields.split('\n').find((line) => line.startsWith('n'))?.slice(1) ?? null;
+const CODEX_CHUNK = 4 * 1024 * 1024, MAX_CODEX_LINE = 64 * 1024 * 1024;
+
+// Streams Codex rollouts in bounded chunks so >512 MiB sessions never hit V8's string length limit.
+function codexSummary(entry, invocation) {
+  let metaCount = 0, meta = null, execution = null, context = null;
+  const accept = (line) => {
+    const record = parse(line);
+    if (!record) return;
+    if (record.type === 'session_meta') { metaCount += 1; meta = record.payload; }
+    else if (record.type === 'event_msg' && record.payload?.item?.id === invocation) execution = record;
+    else if (record.type === 'turn_context') context = record;
+  };
+  if (typeof entry.text === 'string') {
+    for (const line of entry.text.split('\n')) accept(line);
+    return { metaCount, meta, execution, context };
+  }
+  const fd = openSync(entry.path ?? entry.transcript, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(Math.min(Math.max(fstatSync(fd).size, 4096), CODEX_CHUNK));
+    let parts = [], partBytes = 0, oversized = false;
+    const flush = (tail) => {
+      if (!oversized && partBytes + tail.length <= MAX_CODEX_LINE) {
+        const line = parts.length ? Buffer.concat(tail.length ? [...parts, tail] : parts) : tail;
+        if (line.length && (line.includes('session_meta') || line.includes('turn_context') || line.includes(invocation))) accept(line.toString('utf8'));
+      }
+      parts = []; partBytes = 0; oversized = false;
+    };
+    for (let read; (read = readSync(fd, buf, 0, buf.length, null)) > 0; ) {
+      const slice = buf.subarray(0, read);
+      let start = 0;
+      for (let nl; (nl = slice.indexOf(0x0a, start)) !== -1; start = nl + 1) flush(slice.subarray(start, nl));
+      if (start < read && !oversized) {
+        if (partBytes + read - start > MAX_CODEX_LINE) { parts = []; partBytes = 0; oversized = true; }
+        else { parts.push(Buffer.from(slice.subarray(start))); partBytes += read - start; }
+      }
+    }
+    if (parts.length) flush(Buffer.alloc(0));
+  } finally { closeSync(fd); }
+  return { metaCount, meta, execution, context };
 }
 
 export function invocationRun(identity, transcripts) {
@@ -125,18 +148,15 @@ export function invocationRun(identity, transcripts) {
   if (!ID.test(thread ?? '')) return { miss: 'CODEX_THREAD_ID holds no thread id' };
   if (!ID.test(session ?? '')) return { miss: 'CODEX_SESSION_ID holds no session id' };
   if (!/^exec-[a-f0-9-]{36}$/u.test(invocation ?? '')) return { miss: 'CODEX_TOOL_CALL_ID holds no exec call id' };
-  const results = transcripts.map(({ transcript, text }) => {
-    const records = text.split('\n').map(parse).filter(Boolean);
-    const metas = records.filter((record) => record.type === 'session_meta');
-    if (metas.length !== 1) return { miss: `${transcript} holds ${metas.length} session_meta records, not one` };
-    const meta = metas[0].payload;
+  const results = transcripts.map((entry) => {
+    const { transcript } = entry;
+    const { metaCount, meta, execution, context } = codexSummary(entry, invocation);
+    if (metaCount !== 1) return { miss: `${transcript} holds ${metaCount} session_meta records, not one` };
     if (meta?.id !== thread || meta.session_id !== session) return { miss: `${transcript} belongs to another thread or session` };
     if (thread !== session && meta.parent_thread_id !== session) return { miss: `${transcript} is not a child of session ${session}` };
-    const execution = records.findLast((record) => record.type === 'event_msg' && record.payload?.item?.id === invocation);
     if (execution && (execution.payload.thread_id !== thread || execution.payload.item.type !== 'CommandExecution' || execution.payload.item.status !== 'inProgress')) {
       return { miss: `${transcript} records this call as finished or in another thread` };
     }
-    const context = records.findLast((record) => record.type === 'turn_context');
     if (!context?.payload?.model || !context.payload.effort) return { miss: `${transcript} names no model or effort for its turn` };
     if (execution && execution.payload.turn_id !== context.payload.turn_id) return { miss: `${transcript} records this call in another turn` };
     return { run: { runtime, model: context.payload.model, effort: context.payload.effort, at: context.timestamp, transcript } };
@@ -161,11 +181,7 @@ function noticesOf(record) {
   return Array.isArray(content) ? content.map((block) => block.text) : [content];
 }
 
-// Claude Code appends a message's tool calls to the transcript once the whole
-// message is written, which can be seconds after the first of them starts, and
-// each call's result once that call ends. A background call's result comes as
-// soon as it starts, and the task notification that names it comes when it ends,
-// as a user message, a queued-command attachment or a queue operation.
+// Background calls emit a start tool_result immediately and end later via task-notification or output exit line.
 function openClaudeCalls(transcripts) {
   return transcripts.flatMap(({ transcript, text }) => {
     const open = new Map();
@@ -187,20 +203,8 @@ function openClaudeCalls(transcripts) {
   });
 }
 
-// TaskStop ends a background call with no notification, so the exit line
-// Claude Code appends to the call's output file ends it too.
-function outputEnded(path) {
-  if (!existsSync(path)) return true;
-  const fd = openSync(path, 'r');
-  try {
-    const { size } = fstatSync(fd);
-    const buffer = Buffer.alloc(Math.min(size, 64));
-    readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-    return EXIT_LINE.test(buffer.toString('utf8'));
-  } finally {
-    closeSync(fd);
-  }
-}
+// TaskStop ends a background call with no notification, so the exit line in its output file ends it too.
+const outputEnded = (path) => !existsSync(path) || EXIT_LINE.test(readTail(path, 64));
 
 // macOS ps prints argv through vis(3) with VIS_TAB | VIS_NL | VIS_NOSLASH: a
 // tab or newline as \011 or \012, another control character in caret form,
@@ -324,7 +328,7 @@ export function findLead() {
       if (claudeKey) return { miss: `codex runs this command, but ${claudeKey} is set` };
       const identity = { runtime, thread: process.env.CODEX_THREAD_ID, session: process.env.CODEX_SESSION_ID, invocation: process.env.CODEX_TOOL_CALL_ID };
       const files = ID.test(identity.thread ?? '') ? filesUnder(join(codexHome(), 'sessions'), 3).filter((file) => file.endsWith(`-${identity.thread}.jsonl`)) : [];
-      return invocationRun(identity, files.map((transcript) => ({ transcript, text: readFileSync(transcript, 'utf8') })));
+      return invocationRun(identity, files.map((transcript) => ({ transcript })));
     }
     if (process.env.T3_ACP_MCP_NODE && (process.env.T3CODE_THREAD_ID || process.env.ANTIGRAVITY_CONVERSATION_ID)) {
       const t3 = t3Lead(process.env);
@@ -373,8 +377,7 @@ export function pluginLag(runtime, root = process.cwd(), env = process.env) {
   const main = mainCheckout(root);
   const entry = entries.find((each) => each.scope === 'project' && each.projectPath === main) ?? entries.find((each) => each.scope === 'user');
   if (entry && versionOrder(entry.version, pin) >= 0) return null;
-  // Claude Code hides a marketplace whose settings entry and registry disagree, so only adding it at the pin
-  // lets the update reach the pinned tag.
+  // Claude Code hides a marketplace whose settings entry and registry disagree, so add at the pin first.
   const install = entry ? `update ${PSTACK} --scope ${entry.scope}` : `install ${PSTACK} --scope project`;
   return { pin, installed: entry?.version ?? null, cwd: main, command: `claude plugin marketplace add ${REPO}#v${pin} && claude plugin ${install}` };
 }
@@ -391,10 +394,7 @@ export function maxEffort(root = process.cwd()) {
 
 export const capEffort = (effort, max) => (max && EFFORTS.indexOf(effort) > EFFORTS.indexOf(max) ? max : effort);
 
-// A sheet without one of these lines falls back to pstack's own seat defaults, which name Claude models these
-// projects never dispatch. Any other model may take a seat, so a one-family sheet such as Codex-only passes, but
-// Sonnet, Haiku or a seat below high runs a weaker panel than the project asks for (owner's word, 2026-11-15). Seats
-// follow pstack's own defaults at high, below a project's maxEffort of xhigh (owner's word, 2026-11-20).
+// Missing seat roles fall back to pstack's Claude defaults; weak models or efforts below high violate project policy.
 const SEAT_ROLES = ['interrogate reviewers', 'arena runners'];
 const SEAT_FLOOR = 'high';
 const NEVER = /\b(?:sonnet|haiku|pro|flash|flash_lite)\b/gu;
@@ -414,8 +414,7 @@ export const modelsSheet = (runtime, env = process.env, root = process.cwd()) =>
 
 export function localOverrides(main) {
   const path = join(main, LOCAL_SHEET);
-  if (!existsSync(path)) return null;
-  return { path, lines: readFileSync(path, 'utf8').split('\n').filter((line) => ROLE_LINE.test(line)) };
+  return existsSync(path) ? { path, lines: readFileSync(path, 'utf8').split('\n').filter((line) => ROLE_LINE.test(line)) } : null;
 }
 
 export function effectiveModelsSheet(runtime, env = process.env, root = process.cwd(), main = mainCheckout(root)) {
