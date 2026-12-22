@@ -9,7 +9,7 @@ const forbiddenIndex = process.argv.indexOf('--forbid');
 const forbidden = forbiddenIndex < 0 ? null : new RegExp(process.argv[forbiddenIndex + 1], 'i');
 const upstream = JSON.parse(readFileSync(join(root, 'upstream-skills.json'), 'utf8'));
 const groups = {
-  'Review': ['bill-guard', 'skill-audit', 'check-audit', 'retro', 'sota'],
+  'Review': ['bill-guard', 'blind-arena', 'skill-audit', 'check-audit', 'retro', 'sota'],
   'Communication': ['clip', 'video-transcripts'],
   'Workflow': ['loop', 'pandora', 'passwords', 'redo', 'start'],
   'Maintenance': ['cleanup', 'migrate-t3', 'sync-pstack'],
@@ -18,6 +18,7 @@ const groups = {
 const explicitDependencies = {};
 const requirements = {
   'bill-guard': ['Node.js 22+'],
+  'blind-arena': ['Node.js 22+ (plus T3 Code `t3_project_list` + `delegate_task` across 3 model families for clean-room judging)'],
   'check-audit': ['Node.js 22+'],
   retro: ['Node.js 22+ and Git; optional sibling skill-audit/check-audit scanners, T3 CLI, and launchctl'],
   loop: ['Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/loop.ts)'],

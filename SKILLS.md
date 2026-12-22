@@ -1,12 +1,13 @@
 # ustack skills
 
-18 skills: 18 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
+19 skills: 19 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
 
-## Review (5)
+## Review (6)
 
 | Skill | Purpose |
 | --- | --- |
 | [bill-guard](skills/bill-guard/SKILL.md) | Audit billing, rate-limit, auth, and abuse-protection guardrails across Cloudflare, Vercel, GitHub Actions, Upstash, Puppeteer, and AI routes. |
+| [blind-arena](skills/blind-arena/SKILL.md) | Run a clean-room, anonymized multi-model blind shootout comparing your product against real competitors from a buyer, developer, or coding-agent perspective. Use for /blind-arena, blind competitor benchmarks, pricing/API/docs/perf/UI evaluations, or simulating external choice without repo bias. |
 | [skill-audit](skills/skill-audit/SKILL.md) | Audit custom skills, playbooks, AGENTS.md rules, coding/vision docs, sync-pstack assets, and pstack overrides for drift, overlap, dead routes, size bloat, and routing bloated coding prose to pstack:no-prose. |
 | [check-audit](skills/check-audit/SKILL.md) | Audit tests, landing speed, Local CI reliability, check tiers, verification hooks, and tooling scripts to cut bloat, flakes, and dead gates while keeping E2E, public boundary, and invariant coverage intact. |
 | [retro](skills/retro/SKILL.md) | Run an out-of-the-loop third-eye factory, codebase, or shipped-product audit (dynamic fact/dogfooding miners, Neon xhigh + cross-model judges, retro self-audit, interactive dashboard, and post-fix convergence loop) to catch bloat, missing gates, live UX/install breaks, and bold 50%+ cuts auto-/ceo misses. Use manually for /retro, /retro product, /factory-audit, "how is the queue / progress going? hhf", or "are we over-engineering?". |
@@ -59,6 +60,7 @@ Project rules govern testing, native tools and publication; do not fork an uncha
 These skills remain installed when a tool is absent; an unavailable live action or independent review is reported, never marked as passed.
 
 - **bill-guard:** Node.js 22+.
+- **blind-arena:** Node.js 22+ (plus T3 Code `t3_project_list` + `delegate_task` across 3 model families for clean-room judging).
 - **check-audit:** Node.js 22+.
 - **cleanup:** Node.js 22+, Git and lsof; a session tool that lists sessions with their folders, or a one-day wait before a worktree counts as unused.
 - **clip:** Bun, ffmpeg and ffprobe; Chromium for playwright-core, which the skill installs on first use.
