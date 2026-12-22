@@ -4,10 +4,10 @@ Disclosed reference for `blind-arena`. Load when authoring `spec.json`, setting 
 
 ## 1. Clean-room isolation rules
 
-1. **Zero repo leakage:** Query `t3_project_list` and pick a project with `repositoryIdentity === null` (typically `No project`). Pass its `id` as `target.projectId` on every `delegate_task` call so project `AGENTS.md`, `CLAUDE.md`, and git metadata stay out of judge context. If no neutral project exists, proceed only with an explicit `NON-CLEAN-ROOM` banner in the final report.
+1. **Zero repo leakage:** Local `delegate_task` inherits the parent thread's project and rejects `target.projectId` without a remote `target.environmentId`. For strict clean-room isolation (zero `AGENTS.md` / `CLAUDE.md` leakage), start the arena from a neutral `No project` thread (`repositoryIdentity === null` via `t3_project_list`) or target a remote environment's neutral project. When running inside a product repo thread, omit `target.projectId` and require judges to disclose loaded repo instructions with `"cleanRoom": false` so `unblind` prints `NON-CLEAN-ROOM WARNING`.
 2. **Zero tool leakage:** Instruct every judge to read zero files, run zero shell commands, and run zero web searches. All evidence lives inside `prompt.md` and anonymized attachments.
 3. **Visual / screenshot anonymization:** For UI or landing-page arenas, crop or mask logos, domains, and window titles, copy every screenshot into `<run-dir>/round-<n>/assets/` named `option-a.png`, `option-b.png`, ..., matching the shuffled order in `key.json` after `prepare` (or pass anonymized filenames listed in `attachments` with zero brand strings).
-4. **Symmetric detail parity:** Use the exact same section headers and factual granularity for every candidate. Keep adjectives out unless backed by a number or verifiable behavior. `arena.mjs prepare` enforces `maxWords / minWords <= 1.35` by default.
+4. **Symmetric detail and caveat parity:** Use the exact same section headers and factual granularity for every candidate, including an explicit **Constraints / caveats** bullet on every candidate (never list flaws for rivals while omitting your subject's trade-offs). Keep adjectives out unless backed by a number or verifiable behavior. `arena.mjs prepare` enforces `maxWords / minWords <= 1.35` by default.
 
 ## 2. `spec.json` schema
 
