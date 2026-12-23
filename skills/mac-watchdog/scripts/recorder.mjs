@@ -15,8 +15,10 @@ import {
   readFileSync,
   readSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -25,6 +27,9 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FOOTPRINT = join(HERE, 'footprint');
 const LOG_DIR = join(homedir(), 'Library/Logs/mac-watchdog');
+export const WS_PRESSURE_FILE = join(LOG_DIR, 'windowserver-pressure.json');
+export const ALERTS_CONFIG_FILE = join(homedir(), '.config/mac-watchdog/alerts.json');
+const ALERTS_LOG_FILE = join(LOG_DIR, 'alerts.log');
 const STORE = join(homedir(), 'Library/Application Support/Claude/claude-code-sessions');
 const APP_LOG = join(homedir(), 'Library/Logs/Claude/main.log');
 const INTERVAL_MS = 10_000;
@@ -297,14 +302,38 @@ function topSnapshot() {
 }
 
 // --- WindowServer Mach port growth & alerting ------------------------------
+export const WS_FORCE_SHARED_BROWSER_PORTS = 120_000;
+export const WS_PAUSE_BACKGROUND_BROWSERS_PORTS = 220_000;
 export const WS_ALERT_TIERS = [
-  { level: 'CRITICAL', limit: 200_000, cooldownMs: 10 * 60_000 },
-  { level: 'HIGH', limit: 120_000, cooldownMs: 30 * 60_000 },
-  { level: 'WARN', limit: 50_000, cooldownMs: 60 * 60_000 },
+  { level: 'CRITICAL', limit: 200_000, cooldownMs: 15 * 60_000, notify: true },
+  { level: 'HIGH', limit: 120_000, cooldownMs: 60 * 60_000, notify: true },
+  { level: 'WARN', limit: 50_000, cooldownMs: 60 * 60_000, notify: false },
 ];
 const WS_HISTORY_WINDOW_MS = 15 * 60_000;
 const WS_HISTORY_MIN_DT_MS = 45_000;
 const WS_TIER_RANK = { WARN: 1, HIGH: 2, CRITICAL: 3 };
+
+export function buildWindowServerPressure({ now, pid, ports, ratePerMin }) {
+  const tier = ports != null ? WS_ALERT_TIERS.find((t) => ports >= t.limit) ?? null : null;
+  return {
+    updatedAt: new Date(now).toISOString(),
+    pid: pid ?? null,
+    ports: ports ?? null,
+    ratePerMin: ratePerMin ?? null,
+    level: tier ? tier.level.toLowerCase() : 'normal',
+    forceSharedBrowser: ports != null && ports >= WS_FORCE_SHARED_BROWSER_PORTS,
+    pauseBackgroundBrowsers: ports != null && ports >= WS_PAUSE_BACKGROUND_BROWSERS_PORTS,
+  };
+}
+
+export function writeWindowServerPressure(state, filePath = WS_PRESSURE_FILE) {
+  try {
+    mkdirSync(dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
+    renameSync(tmp, filePath);
+  } catch {}
+}
 
 export function updateWindowServerRate(history, now, pid, ports) {
   if (ports == null || pid == null) return null;
@@ -362,16 +391,16 @@ export function evaluateWindowServerAlert(state, { now, pid, ports, ratePerMin, 
   const cooledDown = now - state.lastAt >= tier.cooldownMs;
 
   let notifyText = null;
-  if (escalated || cooledDown) {
+  if (tier.notify && (escalated || cooledDown)) {
     state.level = tier.level;
     state.lastAt = now;
     const action =
       tier.level === 'CRITICAL'
-        ? ' Log out and back in soon before macOS hits ~307k IPC limit.'
-        : tier.level === 'HIGH'
-          ? ' Reduce browser churn or plan a logout before 307k.'
-          : '';
+        ? ' Log out and back in soon before macOS hits ~307k IPC limit (background browser brake active at 220k+).'
+        : ' Shared-browser mode forced; plan a logout before 307k.';
     notifyText = `WindowServer ${tier.level}: ${ports.toLocaleString()} Mach ports${rateText}. Suspects: ${suspects}.${action}`;
+  } else if (escalated) {
+    state.level = tier.level;
   }
   return { level: tier.level, warn, notifyText };
 }
@@ -435,7 +464,7 @@ const LOGIN_ITEMS_LIMIT_MB = 256;
 const LOGIN_ITEMS_LIMIT_PORTS = 5000;
 const USER_PORTS_LIMIT = 25_000;
 const LAUNCHD_PORTS_WARN = 25_000;
-const LAUNCHD_WARN_COOLDOWN_MS = 30 * 60_000;
+const LAUNCHD_WARN_COOLDOWN_MS = 60 * 60_000;
 
 // Aggregate iOS Simulator (launchd_sim) and headless Android Emulator (qemu-system-* -avd) guard.
 export const SIM_WARN_MB = 25 * 1024;
@@ -452,12 +481,14 @@ export const EMU_WARN_COOLDOWN_MS = 2 * 60 * 60_000;
 export const EMU_SHUTDOWN_COOLDOWN_MS = 15 * 60_000;
 
 const HEADLESS_ANDROID_EMU = /\bqemu-system-[^\s]+(?=.*\s-avd\s+\S+)(?=.*(?:-no-window|-headless)\b)/;
+const IDLE_MOBILE_DAEMON = /\bagent-device\b.*(?:daemon(?:\.m?js)?|--daemon\b)/i;
 const ACTIVE_MOBILE_CMD =
   /\b(?:mobile-e2e|mobile:install|mobile:test|agent-device|xcodebuild|devicectl|detox|maestro|appium|wdaproxy|WebDriverAgent)\b|(?:^|\/|\s)(?:expo|metro|react-native|gradle|gradlew)(?:\s|$|\/bin\/)|\bsimctl\s+(?!shutdown\s+all\b)|\badb\s+(?:(?:-s\s+\S+\s+)?(?:install|shell|logcat|emu|instrument|push|pull|forward|reverse|wait-for-device))\b/;
 
 export function hasActiveMobileWork(procs) {
   for (const p of procs.values()) {
     if (!p.cmd) continue;
+    if (IDLE_MOBILE_DAEMON.test(p.cmd)) continue;
     if (ACTIVE_MOBILE_CMD.test(p.cmd)) return true;
   }
   return false;
@@ -552,13 +583,11 @@ export function evaluateSimAndEmu(
             g: 'top:launchd_sim',
             cmd: 'xcrun simctl shutdown all',
           });
-          notifyFn(`Shut down idle iOS Simulators (${gb} GB, ${sim.n} procs).`);
         }
       } else {
         warns.push(`launchd_sim idle high (${gb}G, ${sim.n} procs)`);
         if (now - state.lastSimWarnAt >= SIM_WARN_COOLDOWN_MS && now - state.lastSimShutdownAt >= SIM_SHUTDOWN_COOLDOWN_MS) {
           state.lastSimWarnAt = now;
-          notifyFn(`Idle iOS Simulators using ${gb} GB (${sim.n} procs). Run xcrun simctl shutdown all if unused.`);
         }
       }
     }
@@ -594,7 +623,6 @@ export function evaluateSimAndEmu(
               g: 'top:qemu-system-aar',
               cmd: e.cmd.slice(0, 400),
             });
-            notifyFn(`Shut down idle Android emulator ${e.serial} (${e.avd ?? 'avd'}, ${gb} GB, ${ageH}h old).`);
           }
         }
       } else {
@@ -603,7 +631,6 @@ export function evaluateSimAndEmu(
         warns.push(`android-emu idle (${oldEmus.length} emu, ${totalGB}G, maxAge=${maxH}h)`);
         if (now - state.lastEmuWarnAt >= EMU_WARN_COOLDOWN_MS && now - state.lastEmuShutdownAt >= EMU_SHUTDOWN_COOLDOWN_MS) {
           state.lastEmuWarnAt = now;
-          notifyFn(`${oldEmus.length} idle Android emulator(s) running up to ${maxH}h (${totalGB} GB).`);
         }
       }
     }
@@ -625,8 +652,127 @@ const mobileGuardState = {
   lastEmuShutdownAt: 0,
 };
 
+let cachedDmChannelId = null;
+
+function expandHome(p) {
+  return typeof p === 'string' && p.startsWith('~/') ? join(homedir(), p.slice(2)) : p;
+}
+
+function readEnvKey(text, key) {
+  const m = text.match(new RegExp(`^${key}=(.*)$`, 'mu'));
+  if (!m) return '';
+  const raw = m[1].trim();
+  return (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))
+    ? raw.slice(1, -1).trim()
+    : raw;
+}
+
+export function readAlertsConfig(filePath = ALERTS_CONFIG_FILE) {
+  try {
+    if (!existsSync(filePath)) return null;
+    const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (!raw || typeof raw !== 'object') return null;
+    let discordBotToken = typeof raw.discordBotToken === 'string' ? raw.discordBotToken.trim() : '';
+    if (!discordBotToken && typeof raw.discordTokenFile === 'string') {
+      const tf = expandHome(raw.discordTokenFile);
+      if (existsSync(tf)) discordBotToken = readEnvKey(readFileSync(tf, 'utf8'), 'DISCORD_BOT_TOKEN');
+    }
+    return {
+      discordBotToken: discordBotToken || null,
+      discordChannelId: typeof raw.discordChannelId === 'string' ? raw.discordChannelId.trim() || null : null,
+      discordUserId: typeof raw.discordUserId === 'string' ? raw.discordUserId.trim() || null : null,
+      macosNotify: raw.macosNotify !== false,
+      webhookUrl: typeof raw.webhookUrl === 'string' ? raw.webhookUrl.trim() || null : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function logAlert(line) {
+  try {
+    mkdirSync(LOG_DIR, { recursive: true });
+    appendFileSync(ALERTS_LOG_FILE, `${new Date().toISOString()} ${line}\n`);
+  } catch {}
+}
+
+export async function dispatchAlert(
+  text,
+  {
+    config = readAlertsConfig(),
+    fetchFn = globalThis.fetch,
+    logFn = logAlert,
+    osascriptFn = (msg) =>
+      execFileSync(
+        'osascript',
+        ['-e', `display notification ${JSON.stringify(msg)} with title "mac-watchdog" sound name "Submarine"`],
+        { encoding: 'utf8', timeout: 5000 },
+      ),
+  } = {},
+) {
+  const results = [];
+  const bodyText = `[mac-watchdog] ${text}`;
+
+  if (config?.webhookUrl && typeof fetchFn === 'function') {
+    try {
+      const res = await fetchFn(config.webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: bodyText }),
+      });
+      results.push(`webhook:${res.status}`);
+    } catch (err) {
+      results.push(`webhook:err:${err?.message ?? err}`);
+    }
+  } else if (config?.discordBotToken && (config.discordChannelId || config.discordUserId) && typeof fetchFn === 'function') {
+    try {
+      const headers = {
+        Authorization: `Bot ${config.discordBotToken}`,
+        'Content-Type': 'application/json',
+      };
+      let channelId = config.discordChannelId || cachedDmChannelId;
+      if (!channelId && config.discordUserId) {
+        const dmRes = await fetchFn('https://discord.com/api/v10/users/@me/channels', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ recipient_id: config.discordUserId }),
+        });
+        if (!dmRes.ok) {
+          results.push(`discord-dm-open:${dmRes.status}`);
+        } else {
+          const dm = await dmRes.json();
+          channelId = dm?.id ?? null;
+          cachedDmChannelId = channelId;
+        }
+      }
+      if (channelId) {
+        const msgRes = await fetchFn(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ content: bodyText }),
+        });
+        results.push(`discord:${msgRes.status}`);
+      }
+    } catch (err) {
+      results.push(`discord:err:${err?.message ?? err}`);
+    }
+  }
+
+  if (config?.macosNotify !== false) {
+    try {
+      osascriptFn(text);
+      results.push('macos:ok');
+    } catch (err) {
+      results.push(`macos:err:${err?.message ?? err}`);
+    }
+  }
+
+  logFn(`${results.join(' ')} | ${text}`);
+  return results;
+}
+
 function notify(text) {
-  run('osascript', ['-e', `display notification ${JSON.stringify(text)} with title "mac-watchdog"`]);
+  void dispatchAlert(text).catch((err) => logAlert(`dispatch:err:${err?.message ?? err} | ${text}`));
 }
 
 function shutdownIdleSimulators() {
@@ -737,17 +883,6 @@ export function guard(
         cmd: p.cmd.slice(0, 400),
       };
       kills.push(entry);
-      if (!t) {
-        const detail =
-          reason === 'login-items-leak'
-            ? `Stopped leaking LoginItems (${p.fpMB} MB${ports != null ? `, ${ports} ports` : ''}) to protect launchd.`
-            : reason === 'mach-ports'
-              ? `Stopped ${p.comm} at ${ports} Mach ports${s?.title ? ` from "${s.title}"` : ''}.`
-              : reason === 'orphaned-headless-browser'
-                ? `Stopped orphaned headless browser ${p.comm} (ppid=1, age ${p.age}).`
-                : `Stopped ${p.comm} at ${(p.fpMB / 1024).toFixed(0)} GB${s?.title ? ` from "${s.title}"` : ''}.`;
-        notifyFn(`${detail} Details: ${join(LOG_DIR, 'kills.jsonl')}`);
-      }
     }
   }
 
@@ -838,6 +973,14 @@ function sample() {
     const rate = updateWindowServerRate(wsHistory, started, topSnap.windowServerPid, topSnap.windowServerPorts);
     if (rate !== null) topSnap.windowServerRatePerMin = rate;
     rec.top = topSnap;
+    writeWindowServerPressure(
+      buildWindowServerPressure({
+        now: started,
+        pid: topSnap.windowServerPid,
+        ports: topSnap.windowServerPorts,
+        ratePerMin: topSnap.windowServerRatePerMin ?? null,
+      }),
+    );
   }
   const { kills, warn } = guard(procs, topSnap, {
     now: started,

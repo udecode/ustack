@@ -96,6 +96,4 @@ fi
 log "restarted new_pid=$new freed≈${mb}MB docker=$docker"
 if [[ $docker == FAILED ]]; then
   notify "Restarted fseventsd (freed ${mb} MB) but Docker stopped answering. Restart Docker Desktop."
-else
-  notify "Restarted fseventsd, freed ${mb} MB."
 fi

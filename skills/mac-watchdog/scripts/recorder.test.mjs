@@ -10,6 +10,10 @@ import {
   SIM_SHUTDOWN_MB,
   SIM_WARN_MB,
   SIM_WARN_PROCS,
+  WS_FORCE_SHARED_BROWSER_PORTS,
+  WS_PAUSE_BACKGROUND_BROWSERS_PORTS,
+  buildWindowServerPressure,
+  dispatchAlert,
   evaluateSimAndEmu,
   evaluateWindowServerAlert,
   guard,
@@ -62,7 +66,7 @@ test('updateWindowServerRate computes ports/min and resets on PID change', () =>
   assert.equal(updateWindowServerRate(history, t0 + 240_000, 70853, 4_220), 20);
 });
 
-test('evaluateWindowServerAlert escalates WARN -> HIGH -> CRITICAL with cooldowns and PID reset', () => {
+test('evaluateWindowServerAlert logs WARN silently, alerts loudly on HIGH and CRITICAL, and resets on PID change', () => {
   const state = { pid: null, level: null, lastAt: 0 };
   const t0 = 1_700_000_000_000;
 
@@ -71,19 +75,19 @@ test('evaluateWindowServerAlert escalates WARN -> HIGH -> CRITICAL with cooldown
   assert.equal(res.level, null);
   assert.equal(res.notifyText, null);
 
-  // Crossing WARN notifies immediately.
+  // Crossing WARN logs warning text without spamming alerts.
   res = evaluateWindowServerAlert(state, { now: t0 + 60_000, pid: 414, ports: 50_100, ratePerMin: 25, suspects: 'headless-browsers:4' });
   assert.equal(res.level, 'WARN');
-  assert.match(res.notifyText, /WARN.*50,100/);
+  assert.equal(res.notifyText, null);
   assert.match(res.warn, /suspects=\[headless-browsers:4\]/);
 
-  // Within WARN cooldown suppresses repeat notification while keeping warn text.
+  // Within WARN cooldown stays log-only.
   res = evaluateWindowServerAlert(state, { now: t0 + 120_000, pid: 414, ports: 55_000, ratePerMin: 25, suspects: 'headless-browsers:4' });
   assert.equal(res.level, 'WARN');
   assert.ok(res.warn);
   assert.equal(res.notifyText, null);
 
-  // Escalating WARN -> HIGH bypasses WARN cooldown immediately.
+  // Escalating WARN -> HIGH alerts immediately.
   res = evaluateWindowServerAlert(state, { now: t0 + 180_000, pid: 414, ports: 120_500, ratePerMin: 80, suspects: 'headless-browsers:8' });
   assert.equal(res.level, 'HIGH');
   assert.match(res.notifyText, /HIGH.*120,500/);
@@ -183,13 +187,23 @@ test('guard reaps old orphaned headless browsers while shielding active children
   assert.deepEqual(killed, [[1001, 'SIGTERM']]);
   assert.equal(res.kills.length, 1);
   assert.equal(res.kills[0].reason, 'orphaned-headless-browser');
-  assert.equal(notices.length, 1);
+  assert.equal(notices.length, 0);
 });
 
-test('hasActiveMobileWork detects real mobile commands and ignores idle adb fork-server', () => {
+test('hasActiveMobileWork detects real mobile commands and ignores idle adb fork-server and agent-device daemon', () => {
   const idle = new Map([
     [10, { pid: 10, ppid: 1, fpMB: 10, comm: 'adb', cmd: 'adb -L tcp:5037 fork-server server --reply-fd 4' }],
     [11, { pid: 11, ppid: 1, fpMB: 20, comm: 'node', cmd: 'node server.mjs' }],
+    [
+      12,
+      {
+        pid: 12,
+        ppid: 1,
+        fpMB: 64,
+        comm: 'node',
+        cmd: '/Users/dev/.local/share/fnm/node-versions/v24.14.1/installation/bin/node /Users/dev/.local/share/fnm/node-versions/v24.14.1/installation/lib/node_modules/agent-device/dist/src/daemon.js',
+      },
+    ],
   ]);
   assert.equal(hasActiveMobileWork(idle), false);
 
@@ -301,7 +315,8 @@ test('evaluateSimAndEmu enforces idle grace, warns at 25G/400 procs, shuts down 
   });
   assert.equal(simShutdowns, 0);
   assert.equal(killedSerials.length, 0);
-  assert.equal(notices.length, 2);
+  assert.equal(notices.length, 0);
+  assert.equal(res.warns.length, 2);
 
   // At >= 35 GB idle (and emulator >= 24h idle) -> clean shutdowns run.
   res = evaluateSimAndEmu(state, {
@@ -354,4 +369,46 @@ test('windowServerSuspects highlights headless automation browsers and top port 
   assert.match(s, /headless-browsers:2/);
   assert.match(s, /coreaudiod:3400p/);
   assert.match(s, /node\(45\)/);
+});
+
+test('buildWindowServerPressure flips forceSharedBrowser at 120k and pauseBackgroundBrowsers at 220k', () => {
+  const normal = buildWindowServerPressure({ now: 1_700_000_000_000, pid: 10, ports: 25_000, ratePerMin: 12 });
+  assert.equal(normal.level, 'normal');
+  assert.equal(normal.forceSharedBrowser, false);
+  assert.equal(normal.pauseBackgroundBrowsers, false);
+
+  const high = buildWindowServerPressure({ now: 1_700_000_000_000, pid: 10, ports: WS_FORCE_SHARED_BROWSER_PORTS, ratePerMin: 55 });
+  assert.equal(high.level, 'high');
+  assert.equal(high.forceSharedBrowser, true);
+  assert.equal(high.pauseBackgroundBrowsers, false);
+
+  const brake = buildWindowServerPressure({ now: 1_700_000_000_000, pid: 10, ports: WS_PAUSE_BACKGROUND_BROWSERS_PORTS, ratePerMin: 70 });
+  assert.equal(brake.level, 'critical');
+  assert.equal(brake.forceSharedBrowser, true);
+  assert.equal(brake.pauseBackgroundBrowsers, true);
+});
+
+test('dispatchAlert sends Discord DM for actionable alerts and skips macOS banner when disabled', async () => {
+  const calls = [];
+  const fakeFetch = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    if (url.endsWith('/users/@me/channels')) return { ok: true, status: 200, json: async () => ({ id: 'dm-123' }) };
+    return { ok: true, status: 200, json: async () => ({ id: 'msg-1' }) };
+  };
+  let osascriptCalls = 0;
+  const logs = [];
+  const res = await dispatchAlert('WindowServer CRITICAL: 210,000 Mach ports', {
+    config: { discordBotToken: 'tok', discordUserId: '999', macosNotify: false, webhookUrl: null, discordChannelId: null },
+    fetchFn: fakeFetch,
+    logFn: (l) => logs.push(l),
+    osascriptFn: () => {
+      osascriptCalls++;
+    },
+  });
+  assert.deepEqual(res, ['discord:200']);
+  assert.equal(osascriptCalls, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].body.recipient_id, '999');
+  assert.match(calls[1].body.content, /WindowServer CRITICAL/);
+  assert.equal(logs.length, 1);
 });
