@@ -343,9 +343,9 @@ export const isBannedLeadModel = (model) => /^gemini-4-hydrogen$/iu.test(String(
 export const leadLabel = (run) => `${run.model} @${run.effort}`;
 
 const PSTACK = 'pstack@pstack-claude';
-const MARKETPLACE = 'pstack-claude';
-const REPO = 'michael-denyer/pstack-claude';
-const versionOrder = (a, b) => {
+export const MARKETPLACE = 'pstack-claude';
+export const REPO = 'michael-denyer/pstack-claude';
+export const versionOrder = (a, b) => {
   const [x, y] = [a, b].map((version) => version.split('.').map(Number));
   return x.reduce((order, part, index) => order || part - (y[index] ?? 0), 0);
 };
@@ -365,7 +365,8 @@ export function pluginLag(runtime, root = process.cwd(), env = process.env) {
     const geminiHome = env.GEMINI_HOME ?? join(home, '.gemini');
     const meta = readJson(join(geminiHome, 'config/plugins/pstack/.antigravity-plugin/plugin.json')) ?? readJson(join(geminiHome, 'config/plugins/pstack/plugin.json'));
     if (meta?.version && versionOrder(meta.version, pin) >= 0) return null;
-    return { pin, installed: meta?.version ?? null, cwd: home, command: `agy plugin install ${REPO}@v${pin} && rm -rf ~/.gemini/config/plugins/pstack/agents` };
+    const quotedHome = /^[A-Za-z0-9_./:@+-]+$/u.test(geminiHome) ? geminiHome : `'${geminiHome.replaceAll("'", "'\\''")}'`;
+    return { pin, installed: meta?.version ?? null, cwd: root, command: `node .agents/pstack/setup.mjs install-agy --pin v${pin}${env.GEMINI_HOME ? ` --gemini-home ${quotedHome}` : ''}` };
   }
   if (runtime === 'codex') {
     const cache = join(env.CODEX_HOME ?? join(home, '.codex'), 'plugins/cache', MARKETPLACE, 'pstack');

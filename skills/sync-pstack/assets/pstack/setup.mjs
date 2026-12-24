@@ -18,8 +18,8 @@
 // each saved edit whose file still holds HEAD's bytes, and keeps the folder
 // and names it unless every edit came back.
 // When the session's pstack install is older than the tag .claude/settings.json
-// pins, a --hook run updates a Claude Code install and says to restart, and
-// prints the update command for a Codex one.
+// pins, a --hook run updates a Claude Code or Antigravity install and says to
+// restart, and prints the update command for a Codex one.
 // A Claude Code session also hears the role lines of the person's own
 // .claude/pstack-models.local.md in the main checkout, which override the
 // committed sheet's.
@@ -27,11 +27,63 @@
 // read-only, which sets PSTACK_READ_ONLY, it does nothing.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { hookPayload, sessionCheckout } from './checkout.mjs';
-import { localOverrides, pluginLag, runtimeFromEnv } from './lead.mjs';
+import { localOverrides, MARKETPLACE, pluginLag, REPO, runtimeFromEnv, versionOrder } from './lead.mjs';
 
+const readJsonSafe = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null);
+
+export function installAgyPstack({ pin, geminiHome, tarball, repo = REPO, root = process.cwd(), env = process.env } = {}) {
+  const rawPin = pin ?? readJsonSafe(join(root, '.claude/settings.json'))?.extraKnownMarketplaces?.[MARKETPLACE]?.source?.ref;
+  const version = String(rawPin ?? '').replace(/^v/u, '');
+  if (!/^\d+(?:\.\d+)*$/u.test(version)) throw new Error(`invalid pstack version: ${rawPin ?? '(missing)'}`);
+  const targetHome = geminiHome ?? env.GEMINI_HOME ?? join(env.HOME ?? homedir(), '.gemini');
+  const pluginsDir = join(targetHome, 'config', 'plugins');
+  mkdirSync(pluginsDir, { recursive: true });
+  const stage = mkdtempSync(join(pluginsDir, '.pstack-stage-'));
+  try {
+    let archive = tarball;
+    if (!archive) {
+      archive = join(stage, 'pstack.tar.gz');
+      const url = `https://github.com/${repo}/archive/refs/tags/v${version}.tar.gz`;
+      const fetch = spawnSync('curl', ['-fsSL', '--connect-timeout', '15', '--max-time', '60', url, '-o', archive], { encoding: 'utf8', timeout: 65_000 });
+      if (fetch.status !== 0) throw new Error(`curl failed for ${url}: ${(fetch.stderr || fetch.stdout || `exit ${fetch.status}`).trim()}`);
+    }
+    const unpacked = join(stage, 'unpacked');
+    mkdirSync(unpacked);
+    const unpack = spawnSync('tar', ['-xzf', archive, '-C', unpacked], { encoding: 'utf8', timeout: 60_000 });
+    if (unpack.status !== 0) throw new Error(`tar extract failed: ${(unpack.stderr || unpack.stdout || `exit ${unpack.status}`).trim()}`);
+    const entries = readdirSync(unpacked, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    const extracted = existsSync(join(unpacked, 'plugins', 'pstack'))
+      ? join(unpacked, 'plugins', 'pstack')
+      : entries.length === 1 && existsSync(join(unpacked, entries[0], 'plugins', 'pstack'))
+        ? join(unpacked, entries[0], 'plugins', 'pstack')
+        : null;
+    if (!extracted) throw new Error('archive does not contain plugins/pstack');
+    const meta = readJsonSafe(join(extracted, '.antigravity-plugin/plugin.json')) ?? readJsonSafe(join(extracted, 'plugin.json'));
+    if (!meta?.version || versionOrder(meta.version, version) < 0) {
+      throw new Error(`archive plugins/pstack version ${meta?.version ?? 'missing'} is older than v${version}`);
+    }
+    rmSync(join(extracted, 'agents'), { force: true, recursive: true });
+    const dest = join(pluginsDir, 'pstack');
+    const backup = existsSync(dest) ? join(stage, 'previous') : null;
+    if (backup) renameSync(dest, backup);
+    try {
+      renameSync(extracted, dest);
+    } catch (error) {
+      if (backup && existsSync(backup) && !existsSync(dest)) renameSync(backup, dest);
+      throw error;
+    }
+    return { dest, version: meta.version };
+  } finally {
+    rmSync(stage, { force: true, recursive: true });
+  }
+}
+
+function runSetupCli() {
 const git = (args, options = {}) => spawnSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 26, timeout: 30_000, ...options });
 const out = (...args) => {
   const run = git(args);
@@ -39,6 +91,32 @@ const out = (...args) => {
 };
 
 const args = process.argv.slice(2);
+if (args[0] === 'install-agy') {
+  const options = {};
+  for (let i = 1; i < args.length; i += 1) {
+    const flag = args[i];
+    const value = args[i + 1];
+    if (value === undefined) {
+      console.error('Usage: node .agents/pstack/setup.mjs install-agy [--pin v<version>] [--gemini-home <dir>] [--tarball <path>]');
+      process.exit(2);
+    }
+    if (flag === '--pin') options.pin = args[++i];
+    else if (flag === '--gemini-home') options.geminiHome = args[++i];
+    else if (flag === '--tarball') options.tarball = args[++i];
+    else {
+      console.error(`Unknown option: ${flag}`);
+      process.exit(2);
+    }
+  }
+  try {
+    const { dest, version } = installAgyPstack(options);
+    console.info(`Installed pstack v${version} to ${dest}`);
+    return;
+  } catch (error) {
+    console.error(`setup.mjs install-agy: ${error.message}`);
+    process.exit(1);
+  }
+}
 let install = null;
 let installs = null;
 let hook = false;
@@ -84,7 +162,7 @@ const runtime = runtimeFromEnv(process.env) ?? (hook ? 'claude' : null);
 const lag = pluginLag(runtime);
 if (lag) {
   const behind = `pstack ${lag.installed ?? 'is not installed'}${lag.installed ? ' is older than' : ', and'} .claude/settings.json pins v${lag.pin}`;
-  const run = hook && runtime === 'claude' ? spawnSync(lag.command, { shell: true, cwd: lag.cwd, encoding: 'utf8', timeout: 180_000 }) : null;
+  const run = hook && (runtime === 'claude' || runtime === 'agy') ? spawnSync(lag.command, { shell: true, cwd: lag.cwd, encoding: 'utf8', timeout: 180_000 }) : null;
   const tail = run ? `${run.stdout}${run.stderr}`.trim().split('\n').at(-1) : '';
   say(
     run?.status === 0
@@ -191,3 +269,8 @@ say(
     ? `setup.mjs: fast-forwarded ${branch} by ${behind} commit(s)${savedTo ? `, saving the local edits to ${savedTo}, because those commits delete them` : ''}`
     : `setup.mjs: fast-forward failed: ${failure}${savedTo ? `; the local edits to ${savedTo} were not all put back` : ''}`,
 );
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runSetupCli();
+}

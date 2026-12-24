@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { claudeSessionRun, effectiveModelsSheet, invocationRun, isBannedLeadModel, pluginLag } from '../assets/pstack/lead.mjs';
+import { installAgyPstack } from '../assets/pstack/setup.mjs';
 
 test('isBannedLeadModel blocks gemini-4-hydrogen and allows neon/opus/astra', () => {
   assert.equal(isBannedLeadModel('gemini-4-hydrogen'), true);
@@ -131,6 +132,23 @@ test('pluginLag checks main checkout install for worktrees, user fallback, and C
   assert.equal(pluginLag('codex', main, env).installed, '0.9.143');
   mkdirSync(join(home, '.codex/plugins/cache/pstack-claude/pstack/0.9.145'));
   assert.equal(pluginLag('codex', main, env), null);
+
+  const agyHome = join(home, 'agy space');
+  const agyLag = pluginLag('agy', main, { HOME: home, GEMINI_HOME: agyHome });
+  assert.equal(agyLag.cwd, main);
+  assert.equal(agyLag.command, `node .agents/pstack/setup.mjs install-agy --pin v0.9.145 --gemini-home '${agyHome}'`);
+
+  const src = mkdtempSync(join(tmpdir(), 'agy-tar-'));
+  mkdirSync(join(src, 'pstack-claude-0.9.145/plugins/pstack/.antigravity-plugin'), { recursive: true });
+  mkdirSync(join(src, 'pstack-claude-0.9.145/plugins/pstack/agents'), { recursive: true });
+  writeFileSync(join(src, 'pstack-claude-0.9.145/plugins/pstack/.antigravity-plugin/plugin.json'), JSON.stringify({ version: '0.9.145' }));
+  writeFileSync(join(src, 'pstack-claude-0.9.145/plugins/pstack/agents/drop.md'), 'drop');
+  const tarball = join(src, 'pstack.tar.gz');
+  execFileSync('tar', ['-czf', tarball, '-C', src, 'pstack-claude-0.9.145']);
+  const installed = installAgyPstack({ pin: 'v0.9.145', geminiHome: agyHome, tarball });
+  assert.equal(installed.version, '0.9.145');
+  assert.equal(existsSync(join(installed.dest, 'agents')), false);
+  assert.equal(pluginLag('agy', main, { HOME: home, GEMINI_HOME: agyHome }), null);
 });
 
 test('effectiveModelsSheet merges main checkout local overrides in trunk Claude worktrees only', () => {
