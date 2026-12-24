@@ -54,8 +54,20 @@ test('collectRetro runs end-to-end on a minimal repo with transcripts, timings, 
 
   const report = collectRetro(repo, { days: 3, home: fakeHome, includeExternal: false, includeScanners: false });
   assert.deepEqual(
-    [report.git.total, report.git.types.feat, report.ownerPrompts.counts.correction, report.stepTimings.slowest[0].step, report.stepTimings.last24h.slowest[0].step, report.stepTimings.last24h.mostFailing[0].step, report.stepTimings.last24h.runs, report.stepTimings.runs, report.history.priorRuns],
-    [1, 1, 1, 'plite-test', 'browser', 'browser', 2, 3, 0]
+    [
+      report.git.total,
+      report.git.types.feat,
+      report.ownerPrompts.counts.correction,
+      report.stepTimings.slowest[0].step,
+      report.stepTimings.last24h.slowest[0].step,
+      report.stepTimings.last24h.mostFailing[0].step,
+      report.stepTimings.last24h.runs,
+      report.stepTimings.runs,
+      report.history.priorRuns,
+      report.agentUsage.outcomes.verifiedGreenCommits,
+      report.agentUsage.outcomes.unverifiedLandedCommits,
+    ],
+    [1, 1, 1, 'plite-test', 'browser', 'browser', 2, 3, 0, null, null]
   );
   assert.equal(collectCheckTimings(path.join(repo, '.git'), Date.now() - 3 * 86_400_000).last24h.slowest[0].step, 'browser');
 

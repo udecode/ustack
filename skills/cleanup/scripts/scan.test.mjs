@@ -10,6 +10,7 @@ import {
   initRepo, landedOf, mkTemp, pstackFixture, quietGit, runScanJson, setupOrigin, startBgTail,
   unbundle, verdictOf, verdicts, writeFile,
 } from './scan-test-support.mjs';
+import { commitsAheadOf } from './scan-git.mjs';
 import { brief, deleteSafe, findCaches, removeLanded, scan } from './scan.mjs';
 
 test('scan classifies live/idle/pinned/unclaimed worktrees, Next.js caches, server locks, invoking worktree, quiet git vs recent files, and brief', async (t) => {
@@ -353,4 +354,78 @@ test('deleteSafe prunes orphaned companion worktree records and merged unattache
   assert.ok(!pubBranches.includes('merged-stale') && pubBranches.includes('next') && pubBranches.includes('unmerged-wip') && pubBranches.includes('active-wt-branch'));
   const privBranches = git(main, ...priv, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n');
   assert.ok(!privBranches.includes('priv-merged-stale') && privBranches.includes('next'));
+});
+
+test('commitsAheadOf treats squash-merged worktrees as landed while preserving unmerged worktrees', (t) => {
+  const root = mkTemp('cleanup-squash-');
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const bare = join(root, 'origin.git');
+  const main = join(root, 'repo');
+  git(root, 'init', '--bare', '-q', bare);
+  git(root, 'clone', '-q', bare, main);
+  git(main, 'checkout', '-qb', 'main');
+  git(main, 'config', 'user.email', 'test@example.com');
+  git(main, 'config', 'user.name', 'Test');
+  writeFile(join(main, 'a.txt'), 'base\n');
+  git(main, 'add', 'a.txt');
+  git(main, 'commit', '-qm', 'init');
+  git(main, 'push', '-qu', 'origin', 'main');
+  git(bare, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  git(main, 'remote', 'set-head', 'origin', 'main');
+
+  const squashedWt = join(root, 'wt-squashed');
+  const unmergedWt = join(root, 'wt-unmerged');
+  const whitespaceDiffWt = join(root, 'wt-whitespace-diff');
+  git(main, 'worktree', 'add', '-q', '-b', 'feat/squashed', squashedWt, 'origin/main');
+  writeFile(join(squashedWt, 'squashed.txt'), 'landed via squash\n');
+  git(squashedWt, 'add', 'squashed.txt');
+  git(squashedWt, 'commit', '-qm', 'feat: squashed work part 1');
+  writeFile(join(squashedWt, 'squashed-2.txt'), 'part 2\n');
+  git(squashedWt, 'add', 'squashed-2.txt');
+  git(squashedWt, 'commit', '-qm', 'feat: squashed work part 2');
+  const squashedHead = git(squashedWt, 'rev-parse', 'HEAD').trim();
+
+  // Branch whose only difference from main is whitespace inside a literal ("a b" vs "ab").
+  git(main, 'worktree', 'add', '-q', '-b', 'feat/ws-diff', whitespaceDiffWt, 'origin/main');
+  writeFile(join(whitespaceDiffWt, 'a.txt'), 'const s = "a b";\n');
+  git(whitespaceDiffWt, 'add', 'a.txt');
+  git(whitespaceDiffWt, 'commit', '-qm', 'feat: spaced literal');
+  const whitespaceDiffHead = git(whitespaceDiffWt, 'rev-parse', 'HEAD').trim();
+
+  // Squash-merge the identical diff onto origin/main under a distinct SHA plus a later commit,
+  // and commit the whitespace-distinct literal "ab" onto main so git cherry would collide.
+  writeFile(join(main, 'squashed.txt'), 'landed via squash\n');
+  writeFile(join(main, 'squashed-2.txt'), 'part 2\n');
+  git(main, 'add', 'squashed.txt', 'squashed-2.txt');
+  git(main, 'commit', '-qm', 'feat: squashed work (#101)');
+  writeFile(join(main, 'a.txt'), 'const s = "ab";\n');
+  writeFile(join(main, 'other.txt'), 'subsequent commit\n');
+  git(main, 'add', 'a.txt', 'other.txt');
+  git(main, 'commit', '-qm', 'chore: later commit with distinct literal');
+  git(main, 'push', '-q', 'origin', 'main');
+
+  git(main, 'worktree', 'add', '-q', '-b', 'feat/unmerged', unmergedWt, 'origin/main');
+  writeFile(join(unmergedWt, 'wip.txt'), 'not landed yet\n');
+  git(unmergedWt, 'add', 'wip.txt');
+  git(unmergedWt, 'commit', '-qm', 'wip: unmerged change');
+  const unmergedHead = git(unmergedWt, 'rev-parse', 'HEAD').trim();
+
+  assert.equal(commitsAheadOf(main, { HEAD: squashedHead }, 'refs/remotes/origin/main'), 0);
+  assert.equal(commitsAheadOf(main, { HEAD: unmergedHead }, 'refs/remotes/origin/main'), 1);
+  assert.equal(commitsAheadOf(main, { HEAD: whitespaceDiffHead }, 'refs/remotes/origin/main'), 1);
+
+  // A worktree whose landed SHA is recorded in pstack-landings.jsonl stays recognized as landed
+  // even after later commits on main overwrite the same lines, while a new commit on top is unmerged.
+  writeFile(join(main, 'squashed.txt'), 'overwritten by a later PR\n');
+  git(main, 'add', 'squashed.txt');
+  git(main, 'commit', '-qm', 'feat: overwrite squashed line');
+  git(main, 'push', '-q', 'origin', 'main');
+  assert.equal(commitsAheadOf(main, { HEAD: squashedHead }, 'refs/remotes/origin/main'), 2);
+  writeFile(join(main, '.git', 'pstack-landings.jsonl'), `${JSON.stringify({ branch: 'main', sha: squashedHead })}\n`);
+  assert.equal(commitsAheadOf(main, { HEAD: squashedHead }, 'refs/remotes/origin/main'), 0);
+  writeFile(join(squashedWt, 'extra.txt'), 'new unmerged commit after landing\n');
+  git(squashedWt, 'add', 'extra.txt');
+  git(squashedWt, 'commit', '-qm', 'wip: post-land commit');
+  const postLandHead = git(squashedWt, 'rev-parse', 'HEAD').trim();
+  assert.equal(commitsAheadOf(main, { HEAD: postLandHead }, 'refs/remotes/origin/main'), 3);
 });

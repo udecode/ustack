@@ -152,7 +152,10 @@ export function summarizeAgentUsage(
   if (denom > 0) totals.cacheHitPct = round1((totals.cachedInputTokens * 100) / denom);
 
   const landedCommits = commits.length;
-  const verifiedGreenCommits = commits.filter((c) => greenCommits.has(c.sha)).length;
+  const hasGreenTracking = greenCommits instanceof Set;
+  const verifiedGreenCommits = hasGreenTracking
+    ? commits.filter((c) => greenCommits.has(c.sha)).length
+    : null;
   const perCommit = (n) => (!usageSampled && n > 0 && totals.totalTokens > 0 ? Math.round(totals.totalTokens / n) : null);
   return {
     byProvider: providers,
@@ -161,8 +164,8 @@ export function summarizeAgentUsage(
       landedSessions: landedSessionIds.size,
       retries,
       tokensPerLandedCommit: perCommit(landedCommits),
-      tokensPerVerifiedGreenCommit: perCommit(verifiedGreenCommits),
-      unverifiedLandedCommits: landedCommits - verifiedGreenCommits,
+      tokensPerVerifiedGreenCommit: hasGreenTracking ? perCommit(verifiedGreenCommits) : null,
+      unverifiedLandedCommits: hasGreenTracking ? landedCommits - verifiedGreenCommits : null,
       verifiedGreenCommits,
     },
     totals,

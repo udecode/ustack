@@ -212,10 +212,42 @@ export function unlandedCommits(main, entry, reflog = true) {
   }
 }
 
+const landedShasCache = new Map();
+
+function landedShasFor(main, baseRef) {
+  const file = join(commonDir(main), 'pstack-landings.jsonl');
+  const stat = statOrNull(file);
+  if (!stat) return null;
+  const branch = baseRef.replace(/^refs\/(?:remotes\/[^/]+|heads)\//u, '');
+  const key = `${file}\0${branch}`;
+  const cached = landedShasCache.get(key);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.shas;
+  const shas = new Set();
+  try {
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const row = JSON.parse(line);
+        if (typeof row?.sha === 'string' && (!row.branch || row.branch === branch)) shas.add(row.sha);
+      } catch {}
+    }
+  } catch {}
+  landedShasCache.set(key, { mtimeMs: stat.mtimeMs, shas, size: stat.size });
+  return shas;
+}
+
 export function commitsAheadOf(main, entry, baseRef) {
   if (!baseRef || !entry.HEAD) return null;
   const out = tryGit(main, ['rev-list', '--count', `${baseRef}..${entry.HEAD}`]);
-  return out === null ? null : Number(out);
+  if (out === null) return null;
+  const count = Number(out);
+  if (count === 0) return 0;
+  if (landedShasFor(main, baseRef)?.has(entry.HEAD)) return 0;
+  if (tryGit(main, ['diff', '--quiet', baseRef, entry.HEAD]) !== null) return 0;
+  const baseTree = tryGit(main, ['rev-parse', `${baseRef}^{tree}`]);
+  const mergedTree = baseTree ? tryGit(main, ['merge-tree', '--write-tree', baseRef, entry.HEAD]) : null;
+  if (baseTree && mergedTree && mergedTree.split('\n')[0] === baseTree) return 0;
+  return count;
 }
 
 export function companionInfo(main) {

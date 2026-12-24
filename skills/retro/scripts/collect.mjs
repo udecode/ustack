@@ -60,7 +60,7 @@ export function collectRetro(
   const { commits, greenCommits } = collectCommitOutcomes(resolved, days, queue.localCi?.green ?? null);
   const agentUsage = summarizeAgentUsage(usageFiles ?? matchedFiles ?? [], {
     commits,
-    greenCommits,
+    greenCommits: queue.localCi ? greenCommits : null,
     retries: queue.localCiEvents?.counts?.['resume-failed'] ?? 0,
     sinceMs,
   });
