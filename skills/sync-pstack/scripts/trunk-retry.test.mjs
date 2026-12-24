@@ -237,3 +237,95 @@ test('land regenerates always entry across companion repo and deduplicates confi
   assert.equal(git(companion, 'show', 'next:tests/list.spec'), 'a.spec\nc.spec');
   assert.match(git(companion, 'log', '-1', '--format=%B', 'next'), new RegExp(`^Lands-With: ${git(remote, 'rev-parse', 'next')}$`, 'mu'));
 });
+
+test('land times out a hung companion push, kills its child group, retries immediately, and lands with Lands-With', async () => {
+  const fixture = trunk();
+  const { dir, remote, clone, message } = fixture;
+  const { companion } = split(fixture);
+  git(clone, 'config', 'pstack.delivery', 'push');
+  assert.equal(helper('land.mjs', clone, [], { PSTACK_LAND_NET_TIMEOUT_MS: '0' }).status, 2);
+
+  const once = join(dir, 'hung-once');
+  const pidFile = join(dir, 'hung-pid');
+  const compPrePush = join(clone, '.git-private/hooks/pre-push');
+  writeFileSync(compPrePush, `#!/bin/sh\nif [ ! -e '${once}' ]; then touch '${once}'; echo $$ > '${pidFile}'; exec sleep 60; fi\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(clone, 'a.txt'), 'two\n');
+  writeFileSync(join(clone, 'a.spec'), 'two\n');
+
+  const run = helper('land.mjs', clone, ['--message', message(GOOD)], { ...NO_WAIT, PSTACK_LAND_NET_TIMEOUT_MS: '600' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /git push origin HEAD:next in \.git-private stalled or timed out; trying again immediately/);
+  await until(() => !isAlive(Number(readFileSync(pidFile, 'utf8'))));
+  const landed = git(remote, 'rev-parse', 'next');
+  assert.equal(git(companion, 'show', 'next:a.spec'), 'two');
+  assert.equal(git(companion, 'log', '-1', '--format=%(trailers:key=Lands-With,valueonly)', 'next'), landed);
+});
+
+test('land retries companion push on empty GH006 and curl stall, and does not amend a newer commit when a timed-out push already landed', () => {
+  const fixture = trunk();
+  const { dir, remote, clone, message } = fixture;
+  const { companion, sideElsewhere } = split(fixture);
+  git(clone, 'config', 'pstack.delivery', 'push');
+
+  // Empty GH006 on companion push retries and lands.
+  declinePushes(companion, 2);
+  writeFileSync(join(clone, 'a.txt'), 'two\n');
+  writeFileSync(join(clone, 'a.spec'), 'two\n');
+  const gh006 = helper('land.mjs', clone, ['--message', message(GOOD)], NO_WAIT);
+  assert.equal(gh006.status, 0, gh006.stderr);
+  assert.match(gh006.stdout, /empty GH006; pushing again/);
+  assert.equal(git(companion, 'show', 'next:a.spec'), 'two');
+
+  // Curl low-speed stall on companion push retries immediately and lands.
+  const stallOnce = join(dir, 'stall-once');
+  const compPrePush = join(clone, '.git-private/hooks/pre-push');
+  writeFileSync(
+    compPrePush,
+    `#!/bin/sh\nif [ ! -e '${stallOnce}' ]; then touch '${stallOnce}'; echo "fatal: unable to access 'https://example.test/r.git/': Operation too slow. Less than 1000 bytes/sec transferred the last 60 seconds" >&2; exit 128; fi\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(clone, 'a.spec'), 'three\n');
+  const stalled = helper('land.mjs', clone, ['--message', message(GOOD)], NO_WAIT);
+  assert.equal(stalled.status, 0, stalled.stderr);
+  assert.match(stalled.stdout, /stalled or timed out; trying again immediately/);
+  assert.equal(git(companion, 'show', 'next:a.spec'), 'three');
+  chmodSync(compPrePush, 0o644);
+  writeFileSync(compPrePush, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+  // Companion push that updated remote before post-receive stalled and another commit landed on top finishes cleanly without amending the newer commit.
+  const other = sideElsewhere('other.spec', 'other\n', 'feat(o): landed after timeout');
+  const postOnce = join(dir, 'post-once');
+  writeFileSync(
+    join(companion, 'hooks', 'post-receive'),
+    `#!/bin/sh\nif [ ! -e '${postOnce}' ]; then\n  touch '${postOnce}'\n  env -u GIT_DIR -u GIT_WORK_TREE git -C '${other}' pull --quiet --rebase origin next\n  env -u GIT_DIR -u GIT_WORK_TREE git -C '${other}' push --quiet origin HEAD:next\n  exec sleep 60\nfi\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(clone, 'a.txt'), 'four\n');
+  writeFileSync(join(clone, 'a.spec'), 'four\n');
+  const ambiguous = helper('land.mjs', clone, ['--message', message(GOOD)], { ...NO_WAIT, PSTACK_LAND_NET_TIMEOUT_MS: '1500' });
+  assert.equal(ambiguous.status, 0, ambiguous.stderr);
+  assert.equal(git(companion, 'log', '-1', '--format=%s', 'next'), 'feat(o): landed after timeout');
+  assert.equal(git(companion, 'show', 'next:a.spec'), 'four');
+  assert.equal(git(companion, 'log', '-1', '--format=%(trailers:key=Lands-With,valueonly)', 'next~1'), git(remote, 'rev-parse', 'next'));
+});
+
+test('land times out a hung ls-remote and fetch, kills the fetch child group, and retries immediately', async () => {
+  const { dir, remote, clone, message } = trunk();
+  git(clone, 'config', 'pstack.delivery', 'push');
+  const countFile = join(dir, 'upload-count');
+  const pidFile = join(dir, 'fetch-pid');
+  const uploadPack = join(dir, 'slow-upload-pack.sh');
+  writeFileSync(
+    uploadPack,
+    `#!/bin/sh\nc=$(cat '${countFile}' 2>/dev/null || echo 0)\nc=$((c + 1))\necho "$c" > '${countFile}'\nif [ "$c" -eq 1 ]; then exec sleep 60; fi\nif [ "$c" -eq 2 ]; then echo $$ > '${pidFile}'; exec sleep 60; fi\nexec git-upload-pack "$@"\n`,
+    { mode: 0o755 },
+  );
+  git(clone, 'config', 'remote.origin.uploadpack', uploadPack);
+  writeFileSync(join(clone, 'a.txt'), 'two\n');
+
+  const run = helper('land.mjs', clone, ['--message', message(GOOD)], { ...NO_WAIT, PSTACK_LAND_NET_TIMEOUT_MS: '600' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /git fetch stalled or timed out; trying again immediately/);
+  await until(() => !isAlive(Number(readFileSync(pidFile, 'utf8'))));
+  assert.equal(git(remote, 'show', 'next:a.txt'), 'two');
+});

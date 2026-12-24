@@ -22,7 +22,7 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { effectiveModelsSheet, findLead, isBannedLeadModel, leadLabel, maxEffort, pluginLag, runtimeFromEnv, sheetMisses } from './lead.mjs';
 import { LAND_CHECK, reserve } from './proof.mjs';
-import { remoteWorkingBranch } from './working-branch.mjs';
+import { DEFAULT_NET_TIMEOUT_MS, gitNetAsync, isStall, isTransient, remoteWorkingBranch, spawnBounded } from './working-branch.mjs';
 import { findings } from './writing-check.mjs';
 
 const USAGE = 'Usage: node .agents/pstack/land.mjs [--message <file>] [--check <command>]... [--dry]';
@@ -49,8 +49,6 @@ const elapsed = () => spent + performance.now();
 const STOPS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const EX_TEMPFAIL = 75;
 const MOVED = /\[rejected\]|fetch first|non-fast-forward|cannot lock ref/u;
-// A 5xx or a lost connection can pass on a later try; a 4xx refuses the request.
-const TRANSIENT = /^fatal: unable to access '[^']*': (?!The requested URL returned error: 4)|^ssh: (?:connect to host|Could not resolve hostname) |^error: RPC failed; (?!HTTP 4)/mu;
 const RECHECK_LOCAL = 'The squashed commit stays local, so run land.mjs again with the same --check options and no --message; it rebases and checks it.';
 const session = process.env.CLAUDE_CODE_HOST_SESSION_ID || process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_SESSION_ID || process.env.T3CODE_THREAD_ID || '';
 
@@ -61,6 +59,9 @@ const fail = (message, code = 1) => {
 const scale = process.env.PSTACK_LAND_WAIT_SCALE ?? '1';
 if (!/^\d+(\.\d+)?$/u.test(scale)) fail(`PSTACK_LAND_WAIT_SCALE must be a decimal number of at least 0, not "${scale}"`, 2);
 const MINUTE = 60_000 * Number(scale);
+const netTimeoutEnv = process.env.PSTACK_LAND_NET_TIMEOUT_MS;
+if (netTimeoutEnv !== undefined && (!/^\d+$/u.test(netTimeoutEnv) || Number(netTimeoutEnv) < 1)) fail(`PSTACK_LAND_NET_TIMEOUT_MS must be a positive integer of milliseconds, not "${netTimeoutEnv}"`, 2);
+const NET_TIMEOUT_MS = netTimeoutEnv === undefined ? DEFAULT_NET_TIMEOUT_MS : Number(netTimeoutEnv);
 const git = (...args) => spawnSync('git', args, { encoding: 'utf8' });
 function signerNote(prefix = [], rerun = 'run land.mjs again with the same --check options and no --message, because its commit stays local') {
   const read = (...args) => spawnSync('git', [...prefix, 'config', ...args], { encoding: 'utf8' }).stdout?.trim() ?? '';
@@ -128,7 +129,7 @@ const forked = mode === 'pr' && git('remote', 'get-url', 'upstream').status === 
 const canonical = forked ? 'upstream' : 'origin';
 const upstream = `refs/remotes/${canonical}/${branch}`;
 const target = `${canonical}/${branch}`;
-const working = remoteWorkingBranch(canonical);
+const working = remoteWorkingBranch(canonical, Math.min(60_000, NET_TIMEOUT_MS));
 if (working && working !== branch) {
   fail(`this checkout's .agents/pstack.json lands on ${branch}, but ${canonical} now works on ${working}, so this checkout was cut from a retired branch. Run \`git rebase --onto ${canonical}/${working} ${canonical}/${branch}\`, then run land.mjs again`);
 }
@@ -171,13 +172,7 @@ if (pair && stopped(cgit)) fail(`a rebase or merge is in progress in ${pair.dir}
 const dirty = () => must('status', '--porcelain', '--untracked-files=all') !== '';
 const sideDirty = () => pair !== null && cmust('status', '--porcelain', '--untracked-files=no') !== '';
 
-const gitAsync = (args) =>
-  new Promise((resolve) => {
-    const child = spawn('git', args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    let stderr = '';
-    child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
-    child.on('close', (status) => resolve({ status, stderr }));
-  });
+const gitNet = (args) => gitNetAsync(args, NET_TIMEOUT_MS);
 
 let fetched;
 let share = null;
@@ -201,6 +196,16 @@ function waitOutOutage(command) {
   if (!waitOut(outages, `${command} failed on the connection or with a server error; trying again`)) return false;
   outages += 1;
   return true;
+}
+
+function retryTransient(run, command, state) {
+  if (!isTransient(run)) return false;
+  if (isStall(run) && !state.stallRetried && elapsed() < DEADLINE) {
+    state.stallRetried = true;
+    console.log(`${command} stalled or timed out; trying again immediately`);
+    return true;
+  }
+  return waitOutOutage(command);
 }
 
 async function rebaseOntoOrigin() {
@@ -240,7 +245,7 @@ async function restartOnRebasedHelpers(before, sideBefore = null) {
 async function fetchPastRaces(prefix, remote, ref, where) {
   const args = [...prefix, 'fetch', '--quiet', remote, `+refs/heads/${branch}:${ref}`];
   for (let attempt = 1; ; attempt += 1) {
-    const run = await gitAsync(args);
+    const run = await gitNet(args);
     if (run.status === 0 || attempt === 3 || !/cannot lock ref/u.test(run.stderr)) return run;
     console.log(`another fetch moved ${where} while land.mjs fetched it; fetching again (retry ${attempt} of 2)`);
   }
@@ -250,12 +255,13 @@ const fetchTheirs = () => fetchPastRaces(side, 'origin', cupstream, `${pair.dir}
 const fetchOwn = () => fetchPastRaces([], canonical, upstream, target);
 
 async function fetchCompanionFirst(rerun) {
+  const state = { stallRetried: false };
   let crun;
   let run;
   do {
     crun = pair ? await fetchTheirs() : null;
     run = await fetchOwn();
-  } while ([crun, run].some((one) => one && one.status !== 0 && TRANSIENT.test(one.stderr)) && waitOutOutage('git fetch'));
+  } while ([crun, run].some((one) => retryTransient(one, 'git fetch', state)));
   failFetch(run, `git fetch --quiet ${canonical} +refs/heads/${branch}:${upstream}`, rerun);
   if (crun) failFetch(crun, `git fetch --quiet origin +refs/heads/${branch}:${cupstream} in ${pair.dir}`, rerun);
   // FETCH_HEAD is per worktree. Every worktree shares the upstream refs, and another session's push moves them.
@@ -264,7 +270,7 @@ async function fetchCompanionFirst(rerun) {
 
 function failFetch(run, command, rerun) {
   if (run.status === 0) return;
-  if (!TRANSIENT.test(run.stderr)) fail(`${command} failed: ${run.stderr.trim()}`);
+  if (!isTransient(run)) fail(`${command} failed: ${run.stderr.trim()}`);
   fail(`${command} still failed on the connection or with a server error. ${rerun}\n${run.stderr.trim()}`, EX_TEMPFAIL);
 }
 
@@ -486,6 +492,7 @@ async function pushCompanion(lead, publicLanded, pushPublic) {
   const initial = cmust('log', '-1', '--format=%B');
   let pairedWith = publicLanded ? must('rev-parse', 'HEAD') : pairedPublic(initial, initial.split('\n')[0]);
   if (pairedWith) stampWith(pairedWith);
+  const state = { stallRetried: false };
   for (;;) {
     if (!publicLanded && landing.own && pushPublic) {
       await pushPublic();
@@ -493,11 +500,15 @@ async function pushCompanion(lead, publicLanded, pushPublic) {
       pairedWith = must('rev-parse', 'HEAD');
     }
     if (!publicLanded && (await publicMoved())) { await retry(target); continue; }
+    if (cgit('merge-base', '--is-ancestor', 'HEAD', fetched.theirs).status === 0) break;
     stampWith(pairedWith ?? must('rev-parse', 'HEAD'));
-    const run = cgit('push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
+    const run = await gitNet([...side, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`]);
     if (run.status === 0) break;
-    if (!MOVED.test(run.stderr)) fail(`git push of the ${pair.dir} commit failed after the rest of the task landed. That commit stays local, so run land.mjs again with no --message; it rebases and checks that commit, then pushes it.\n${run.stderr.trim()}`, EX_TEMPFAIL);
-    await retry(`${pair.dir}'s origin/${branch}`);
+    const declined = declinedWithoutReason(run.stderr);
+    if (MOVED.test(run.stderr)) await retry(`${pair.dir}'s origin/${branch}`);
+    else if (declined && waitOut(declines, `GitHub declined the push to ${pair.dir}'s ${branch} with an empty GH006; pushing again`)) declines += 1;
+    else if (retryTransient(run, `git push origin HEAD:${branch} in ${pair.dir}`, state)) continue;
+    else fail(`git push of the ${pair.dir} commit failed after the rest of the task landed. That commit stays local, so run land.mjs again with no --message; it rebases and checks that commit, then pushes it.\n${run.stderr.trim()}`, EX_TEMPFAIL);
   }
   console.log(`Landed ${cmust('rev-parse', '--short', 'HEAD')} on ${pair.dir}'s origin/${branch}`);
   return cmust('rev-parse', 'HEAD');
@@ -700,47 +711,19 @@ const stamp = () =>
   });
 
 // The check gets a process group of its own, so the deadline stops every step it started. A signal to land.mjs passes on to that group, then ends land.mjs as it would have, so the run log counts the run as stopped.
-function runCheck(command, { asLanding = true, messageFile: dryMessageFile = null } = {}) {
-  if (elapsed() >= DEADLINE) return Promise.resolve({ stopped: true });
-  return new Promise((resolve) => {
-    const env = { ...process.env };
-    if (asLanding) {
-      env[LAND_CHECK] = '1';
-      delete env.PSTACK_SLOT;
-    } else {
-      delete env[LAND_CHECK];
-    }
-    if (dryMessageFile) env.PSTACK_LAND_MESSAGE_FILE = dryMessageFile;
-    else delete env.PSTACK_LAND_MESSAGE_FILE;
-    const child = spawn(command, { shell: true, stdio: ['ignore', 'inherit', 'inherit'], detached: true, env });
-    const killGroup = (signal) => {
-      try {
-        process.kill(-child.pid, signal);
-      } catch (error) {
-        if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error;
-      }
-    };
-    const pass = (signal) => {
-      killGroup(signal);
-      for (const stop of STOPS) process.off(stop, pass);
-      process.kill(process.pid, signal);
-    };
-    for (const stop of STOPS) process.on(stop, pass);
-    let stopped = false;
-    const timer = setTimeout(() => {
-      stopped = true;
-      killGroup('SIGTERM');
-    }, DEADLINE - elapsed());
-    child.on('close', (status) => {
-      clearTimeout(timer);
-      for (const stop of STOPS) process.off(stop, pass);
-      if (!stopped) return resolve({ status });
-      setTimeout(() => {
-        killGroup('SIGKILL');
-        resolve({ stopped: true });
-      }, MINUTE / 2);
-    });
-  });
+async function runCheck(command, { asLanding = true, messageFile: dryMessageFile = null } = {}) {
+  if (elapsed() >= DEADLINE) return { stopped: true };
+  const env = { ...process.env };
+  if (asLanding) {
+    env[LAND_CHECK] = '1';
+    delete env.PSTACK_SLOT;
+  } else {
+    delete env[LAND_CHECK];
+  }
+  if (dryMessageFile) env.PSTACK_LAND_MESSAGE_FILE = dryMessageFile;
+  else delete env.PSTACK_LAND_MESSAGE_FILE;
+  const run = await spawnBounded(command, [], { timeoutMs: DEADLINE - elapsed(), killGraceMs: MINUTE / 2, stdio: ['ignore', 'inherit', 'inherit'], shell: true, env });
+  return run.timedOut ? { stopped: true } : { status: run.status };
 }
 
 let checkTimings = [];
@@ -815,16 +798,17 @@ const runPostLand = () => {
 if (mode === 'push') {
   const keptLocal = `The squashed commit stays local and land.mjs recorded it, so run land.mjs again with the same --check options and no --message; it skips the checks unless origin/${branch} has moved since this run last rebased onto it.`;
   const pushPublic = async () => {
+    const state = { stallRetried: false };
     while (landing.own) {
       if (pair && (await companionMoved())) { await retry(`${pair.dir}'s origin/${branch}`); continue; }
-      const run = git('push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
+      const run = await gitNet(['push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`]);
       if (run.status === 0) break;
       const declined = declinedWithoutReason(run.stderr);
       if (MOVED.test(run.stderr)) await retry(`origin/${branch}`);
       else if (declined && waitOut(declines, `GitHub declined the push to ${branch} with an empty GH006; pushing again`)) declines += 1;
       else if (declined) fail(`GitHub declined the push to ${branch} with an empty GH006 ${declines === 0 ? 'once' : `${declines + 1} times`}, over the ${Math.round(elapsed() / 60_000)} minutes land.mjs has run. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
-      else if (TRANSIENT.test(run.stderr)) {
-        if (waitOutOutage(`git push origin HEAD:${branch}`)) continue;
+      else if (isTransient(run)) {
+        if (retryTransient(run, `git push origin HEAD:${branch}`, state)) continue;
         fail(`git push origin HEAD:${branch} still failed on the connection or with a server error. ${keptLocal}\n${run.stderr.trim()}`, EX_TEMPFAIL);
       } else fail(`git push origin HEAD:${branch} failed: ${run.stderr.trim()}`);
     }
@@ -842,7 +826,11 @@ if (mode === 'push') {
   const topic = current && current !== branch ? current : `land/${slug}`;
   // Rendered before the push, because its links name HEAD, which is the commit pushed next, and a refusal then leaves nothing pushed.
   const body = prBody(plan, message.body);
-  const pushed = git('push', '--quiet', 'origin', `HEAD:refs/heads/${topic}`);
+  const prState = { stallRetried: false };
+  let pushed;
+  do {
+    pushed = await gitNet(['push', '--quiet', 'origin', `HEAD:refs/heads/${topic}`]);
+  } while (retryTransient(pushed, `git push origin HEAD:${topic}`, prState));
   if (pushed.status !== 0 && !forked && /denied|\b403\b/iu.test(pushed.stderr)) fail('this clone cannot push to origin: fork the repository, point origin at the fork, add the canonical repository as `upstream`, then run land.mjs again');
   if (pushed.status !== 0) fail(`git push origin HEAD:${topic} failed, and land.mjs never forces: ${pushed.stderr.trim()}\nPush follow-up commits to the open PR yourself, or land from a new branch.`);
   const head = forked ? `${repo('origin')[0]}:${topic}` : topic;
