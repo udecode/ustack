@@ -22,16 +22,16 @@ Keep the 6 core axes stable so `v1`, `v2`, and `v3` scores stay comparable. On e
 Reject any cut that triggers one or more Sev-1 blockers, regardless of overall score:
 
 1. Hero proof is illegible at 390 px phone width.
-2. Broken causality (`> 1.5 s` dead gap between trigger and payoff) or visible continuity error (wrong counter, clipped text, broken drag/accept, mismatched object across cut).
+2. Broken causality (`> 1.5 s` dead gap between trigger and payoff) or visible continuity error (blank flash frame, wrong counter, clipped text, broken drag/accept, mismatched object across cut).
 3. Faked product UI (static image or SVG cosplay where real mounted UI was promised).
-4. Visible dev chrome (`nextjs-portal`, debug HUDs, console toasts, build badges).
-5. Audio clipping (`> -1.0 dBTP`), missing audio, or an un-watched master.
-6. Unfocused sprawl (`> 3` disconnected ideas or features crammed into one film).
+4. Visible dev chrome (`nextjs-portal`, debug HUDs, console toasts, trace pills, build badges).
+5. Audio clipping (`> -1.0 dBTP`), harsh brittle high-frequency Foley (`> 7 kHz` static/crinkle bursts), missing audio, or an un-watched master.
+6. Unfocused sprawl (`> 3` disconnected ideas without a single causal story) or verbatim reference slogan/gag knockoff that makes the film read like a clone.
 
 ## Stop & Pivot Rule
 
-- **Ship (render 60 fps master):** Blind reviewer overall score `>= 8/10`, zero Sev-1 blockers, and clean full-audio watch by the lead model.
-- **Iterate (`v1 -> v2 -> v3`):** Send only the top 3 surgical timestamped fixes to the same persistent builder thread.
+- **Ship (render 60 fps master):** Blind Opus Picture/Story Critic overall score `>= 8/10`, zero Sev-1 blockers, and clean Neon full-audio watch.
+- **Iterate (`v1 -> v2 -> v3`):** Send only the top 3 surgical timestamped fixes (picture + audio merged) to the same persistent builder thread.
 - **Stop / Pivot:** Never exceed 3 rounds (`v1` to `v3`). Drop or pivot any lane that gains `< +1` point across two consecutive rounds.
 
 ## Live Benchmark Anchors (Refresh Every 60 to 90 Days)
