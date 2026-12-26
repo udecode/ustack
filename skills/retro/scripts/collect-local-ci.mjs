@@ -31,7 +31,21 @@ const isRealRunEvent = (e) => Boolean(e && !e.dry && !e.offNext && LOCAL_CI_RUN_
 
 const makeModeMap = () => ({ dev: { fails: 0, runs: 0, totalSec: 0 }, land: { fails: 0, runs: 0, totalSec: 0 }, localCi: { fails: 0, runs: 0, totalSec: 0 } });
 const makeTimingBucket = () => ({ byMode: makeModeMap(), byStep: new Map(), covered: 0, totalSec: 0 });
-const stepRunMode = (row) => (row.worktree === 'local-ci' || row.run ? 'localCi' : row.landing === true ? 'land' : 'dev');
+const stepRunMode = (row) => {
+  if (
+    row.worktree === 'local-ci' ||
+    row.run ||
+    row.mode === 'ci' ||
+    row.mode === 'local-ci' ||
+    row.mode === 'localCi'
+  ) {
+    return 'localCi';
+  }
+  if (row.mode === 'land' || row.landing === true) {
+    return 'land';
+  }
+  return 'dev';
+};
 
 function recordStepTiming(bucket, row) {
   const step = row.step ?? 'unknown';

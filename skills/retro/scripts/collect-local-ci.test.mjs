@@ -27,9 +27,9 @@ test('collectCheckTimings excludes covered cache hits, ranks heaviest by totalSe
   writeJsonl(path.join(dir, 'plate-check-steps.jsonl'), [
     { at: iso, covered: 'passed 2m ago', landing: true, step: 'www' },
     { at: iso, exit: 0, landing: true, seconds: 100, step: 'www' },
-    { at: iso, exit: 0, landing: true, seconds: 120, step: 'www' },
+    { at: iso, exit: 0, mode: 'land', seconds: 120, step: 'www' },
     { at: iso, exit: 1, landing: false, run: '2026-12-06-ci', seconds: 20, step: 'core-audits', worktree: 'local-ci' },
-    { at: iso, exit: 0, landing: false, run: '2026-12-06-ci', seconds: 20, step: 'core-audits', worktree: 'local-ci' },
+    { at: iso, exit: 0, landing: false, mode: 'ci', seconds: 20, step: 'core-audits' },
   ]);
   const timings = collectCheckTimings(dir, now - 86_400_000, now);
   assert.deepEqual([timings.covered, timings.runs, timings.truncated], [1, 4, false]);
