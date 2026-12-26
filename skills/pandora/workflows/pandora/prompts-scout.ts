@@ -28,6 +28,17 @@ ${args.mappingLines.map((line) => `   - ${line}`).join('\n')}
 4. Reply with one short line confirming the choice sent to Pandora.`;
 }
 
+const ARCHITECT_FANOUT_BLOCK = `
+3-MODEL @XHIGH ARCHITECT FAN-OUT (MANDATORY ON ROUND 1 & STALL PIVOTS):
+Before synthesizing your JSON report, run an independent 3-model architecture pass so no single model anchors on one premise:
+1. Call \`orchestrator_capabilities\`, then launch TWO read-only independent architect seats in parallel via \`delegate_task\` (\`mode: "async"\`, \`role: "design"\`, neutral non-cyber phrasing, quoting the goal, Vision laws, measurements, and roadmap):
+   - Seat 2 (Codex): \`codex\` / \`gpt-6.3-astra\` (\`reasoningEffort: "xhigh"\`)
+   - Seat 3 (Claude): \`claudeAgent\` / \`claude-opus-5-6\` (\`effort: "xhigh"\`)
+   Ask each seat to run read-only empirical probes (bundle metafiles, micro-benches, work counts, browser/DOM ablations, or repros) in scratch space, disprove any weak premise, and return its #1 smoking gun + 2 competing structural shapes. End your turn to wait for both seats (mark an unavailable seat skipped and continue).
+2. Run your own independent lead investigation + probes in parallel.
+3. Synthesize all returned seats into the output schema: fold every live-proven smoking gun, bug repro, and lower-level mechanism into \`smokingGun\`, \`stolenMechanisms\`, \`p0p1Gaps\`, and \`confessionDirective\` (dropping any premise another seat empirically disproved).
+`;
+
 export function buildConvergeScoutPrompt(args: {
   goal: string;
   visionDigest: string;
@@ -49,6 +60,7 @@ export function buildConvergeScoutPrompt(args: {
   const challengerBlock = args.challengerGaps.length
     ? `\nPREVIOUSLY FLAGGED BLIND-CHALLENGER PROVEN GAPS (re-verify in live source which remain open):\n${formatChallengerGapLines(args.challengerGaps).join('\n')}\n`
     : '';
+  const architectBlock = args.round === 1 || (args.consecutiveStallRounds ?? 0) >= 2 ? ARCHITECT_FANOUT_BLOCK : '';
   return `You are the read-only Convergence Scout for round ${args.round}.
 NEVER edit any repository files. Prevent inward-only tunnel vision and additive bloat by checking external peers, real downstream consumers, and first-principles simplicity.
 
@@ -84,7 +96,7 @@ YOUR 3-LENS CONVERGENCE AUDIT PROTOCOL:
    - Set \`plateauAlert: true\` when >=2 consecutive rounds failed to reduce open P0/P1 gaps (or kept patching the same glue).
    - Set \`readyForConvergenceCheck: true\` ONLY when \`p0p1Gaps\` is empty so the independent cross-model Blind Challenger can verify convergence.
    - Format \`targetsMined\` as \`peer-or-consumer :: subsystem (file:line)\`. Write \`confessionDirective\` as a blunt, concise 2am founder message (<=15 lines) injected verbatim into the Builder's confession turn; NEVER mention Pandora, scouts, workflows, synthetic founders, JSON schemas, or automation.
-
+${architectBlock}
 Submit strict JSON matching the output schema.`;
 }
 
@@ -141,6 +153,7 @@ export function buildScoutPrompt(args: {
   const visionBlock = args.visionDigest
     ? `\nVISION & FIRST-PRINCIPLES LAWS (mandatory):\n${truncateHead(args.visionDigest, 2200)}\n`
     : '';
+  const architectBlock = args.round === 1 || (args.consecutiveStallRounds ?? 0) >= 2 ? ARCHITECT_FANOUT_BLOCK : '';
   return `You are the read-only Dynamic External Architecture Scout for round ${args.round}.
 NEVER edit any repository files. Stop inward-only tunnel vision and surface deep lower-level architectures we can FUSE (combining the strongest invariants of winning systems + first-principles cuts deeper than any single repo).
 
@@ -170,7 +183,7 @@ YOUR 4-STEP DYNAMIC RESEARCH PROTOCOL:
    - **Slot 3 (Wildcard out-of-domain / Explore, mandatory anti-small-world slot):** A system COMPLETELY OUTSIDE editors/UI solving the exact CS bottleneck 10x better (HTTP engines, compilers/bundlers, storage B-trees, ECS/sparse-sets, V8/Bun monomorphic tricks, CRDT engines, or systems papers). Run at least one web/GitHub search when picking Slot 3.
 3. **Verify in REAL source code (never hand-wave from memory):** Inspect sibling repos in \`ls ..\`, \`node_modules/\`, local \`docs/research/\`, OR shallow-clone public OSS repos into \`/tmp/pandora-scout/<repo>\`. For data/query/ingestion paths with read-only DB/telemetry access, verify aggregate zero-PHI row counts, key fill rates, and skew (Production first; QA/staging only where Production has 0 rows; never mutate or emit PII/PHI/secrets). Read the inner hot loop where >50% of work happens. Format \`targetsMined\` as \`repo :: subsystem (file:line)\`.
 4. **Synthesize a FUSION + write \`confessionDirective\`:** Show how to fuse the strongest lower-level mechanism from each mined system PLUS deeper first-principles cuts tailored to our stack. Write \`confessionDirective\` as a blunt, concise 2am founder message (<=15 lines) injected verbatim into the Builder's confession turn; NEVER mention Pandora, scouts, workflows, synthetic founders, JSON schemas, or automation.
-
+${architectBlock}
 Submit strict JSON matching the output schema.`;
 }
 

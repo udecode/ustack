@@ -92,15 +92,15 @@ export function resolveActiveAntigravityInstanceId(fallback = 'antigravity'): st
   return pool.defaultInstanceId ?? pool.orderedEnabled[0]?.instanceId ?? fallback;
 }
 
-const CODEX_OVER_HIGH = new Set(['xhigh', 'max', 'ultra', 'persistent']);
+const CODEX_OVER_XHIGH = new Set(['max', 'ultra', 'persistent']);
 
 export function resolveAntigravityModel<
   T extends { instanceId: string; model: string; options?: ReadonlyArray<{ id: string; value: string | boolean }> }
 >(model: T): T {
   if (model.instanceId === 'codex' || model.model.startsWith('gpt-')) {
     const options = model.options?.map((o) =>
-      o.id === 'reasoningEffort' && typeof o.value === 'string' && CODEX_OVER_HIGH.has(o.value)
-        ? { ...o, value: 'high' }
+      o.id === 'reasoningEffort' && typeof o.value === 'string' && CODEX_OVER_XHIGH.has(o.value)
+        ? { ...o, value: 'xhigh' }
         : o
     );
     return options ? ({ ...model, options } as T) : model;

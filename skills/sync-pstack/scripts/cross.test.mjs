@@ -42,10 +42,11 @@ test('cross routes between Claude and Codex, enforces read-only/maxEffort/--bypa
   assert.equal(claudeFail.status, 1);
   assert.match(claudeFail.stderr, /^exit 1: You've hit your weekly limit$/mu);
 
-  // Effort cap from .agents/pstack.json + Codex hard @high cap even when maxEffort is xhigh.
+  // Effort cap from .agents/pstack.json: Codex defaults to @high, honors explicit --effort up to maxEffort.
   mkdirSync(join(dir, '.agents'));
   writeFileSync(join(dir, '.agents/pstack.json'), JSON.stringify({ maxEffort: 'xhigh' }));
-  assert.match(run(['--to', 'codex', '--model', 'gpt-6.1-sol', '--effort', 'xhigh', 'review it']).stdout, /-c model_reasoning_effort=high /);
+  assert.match(run(['--to', 'codex', '--model', 'gpt-6.1-sol', '--effort', 'xhigh', 'review it']).stdout, /-c model_reasoning_effort=xhigh /);
+  assert.match(run(['--to', 'codex', '--model', 'gpt-6.1-sol', '--effort', 'max', 'review it']).stdout, /-c model_reasoning_effort=xhigh /);
   assert.match(run(['--to', 'codex', '--model', 'gpt-6.1-sol', 'review it']).stdout, /-c model_reasoning_effort=high /);
 
   // --bypass and --reach lanes + mutually exclusive / retired / unknown flags.
