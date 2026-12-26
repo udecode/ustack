@@ -1,6 +1,6 @@
 # ustack skills
 
-19 skills: 19 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
+20 skills: 20 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
 
 ## Review (6)
 
@@ -13,11 +13,12 @@
 | [retro](skills/retro/SKILL.md) | Run an out-of-the-loop third-eye factory, codebase, or shipped-product audit (dynamic fact/dogfooding miners, Neon xhigh + cross-model judges, retro self-audit, interactive dashboard, and post-fix convergence loop) to catch bloat, missing gates, live UX/install breaks, and bold 50%+ cuts auto-/ceo misses. Use manually for /retro, /retro product, /factory-audit, "how is the queue / progress going? hhf", or "are we over-engineering?". |
 | [sota](skills/sota/SKILL.md) | Run an agile inward+outward SOTA architecture slice: cut dirty bridges and legacy bloat, test bold mechanisms in a throwaway control-arm pilot and formal check, lock a multi-model /architect blueprint with a hard freeze until measured triggers fire, and ship direct-to-trunk waves with Shift-Left gates. Use for /sota, /zero-bridge, SOTA pivots, bridge audits, package merges, or breaking first-principles redesigns. |
 
-## Communication (2)
+## Communication (3)
 
 | Skill | Purpose |
 | --- | --- |
 | [clip](skills/clip/SKILL.md) | Record, check and render demo clips or stacked before-and-after images/clips for chat, team posts, social posts, or bug repros. Use before recording any app clip or attaching before/after screenshots. |
+| [launch-film](skills/launch-film/SKILL.md) | Produce studio-grade product launch films and multi-clip X launch threads by dissecting fresh top launches, running a blind blueprint and multi-model arena on real mounted UI, and looping against an evolving 6-axis evaluation grid. Use for /launch-film, flagship launch videos, studio-grade product trailers, X launch threads, or grading a launch cut against current benchmarks. |
 | [video-transcripts](skills/video-transcripts/SKILL.md) | Extract one-frame-per-second stills, contact sheets, and speech audio from a local or linked video, transcribe them with the active agent or subagent (or unmodified headless agy from CLI runtimes), and verify the transcript against the frames. |
 
 ## Workflow (5)
@@ -64,6 +65,7 @@ These skills remain installed when a tool is absent; an unavailable live action 
 - **check-audit:** Node.js 22+.
 - **cleanup:** Node.js 22+, Git and lsof; a session tool that lists sessions with their folders, or a one-day wait before a worktree counts as unused.
 - **clip:** Bun, ffmpeg and ffprobe; Chromium for playwright-core, which the skill installs on first use.
+- **launch-film:** Node.js 22+, ffmpeg, ffprobe, and Gemini API access (or 1Password CLI via passwords) plus multi-model T3 Code delegation (`claude-opus-5-6` and `gpt-6.3-astra`).
 - **loop:** Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/loop.ts).
 - **mac-watchdog:** macOS with launchd, Node.js and the Xcode command line tools for cc; sudo once for the fseventsd watchdog.
 - **migrate-t3:** Node.js 22+, T3 Code, the agy (Antigravity) CLI, OpenCode browse (Chrome extension) and cua-driver (macOS); Claude Code and Codex CLIs for UI slices and multi-family panels.
