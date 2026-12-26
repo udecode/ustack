@@ -18,7 +18,7 @@ Extends pstack's Worktree and simulator cleanup playbook (this skill wins on dif
 - `scan.mjs --remove <worktree>...`: stop processes, save unique state, and remove archived worktrees.
 - `scan.mjs --drain [--interval-hours <n>]`: rate-limited background drain of clean, landed, inactive `SAFE` worktrees (triggered post-land by `land.mjs`).
 - `scan.mjs --brief --auto`: optional daily `SessionStart` hook (`auto cleanup: off` in `~/.claude/pstack-models.md` disables).
-- `machine.mjs [--delete]`: clears `SAFE` global caches (Bun transpiler, idle npx, `uv cache prune`, anonymous Docker volumes) and lists `ASK` items (pnpm store, named compose volumes).
+- `machine.mjs [--delete]`: clears `SAFE` global caches (Bun transpiler, idle npx, `uv cache prune`, anonymous Docker volumes), lists `ASK` items (pnpm store, named compose volumes), and reports `KEEP` agent state sizes (`~/.claude`, `~/.codex`, `~/.t3` excluding worktrees).
 - `daily.mjs install`: installs 05:30 daily cleanup (`dev.ustack.cleanup-daily`) + hourly drain (`dev.ustack.cleanup-drain`) across `~/git` (logs: `~/Library/Logs/cleanup-daily/`). Lock pinned worktrees with `git worktree lock`.
 
 ## Workflow (`/cleanup`, `/cleanup scan`, `/cleanup all`)

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Judges global package tool caches (Bun, npx, uv, pnpm) and unused Docker volumes.
+// Judges global package tool caches (Bun, npx, uv, pnpm), unused Docker volumes, and agent state dirs.
 //   node machine.mjs [--delete] [--json]
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { availableParallelism, homedir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 
@@ -11,6 +11,9 @@ import { entriesOf, firstLineError, gib, isMainModule } from './scan-common.mjs'
 
 const WEEK = 7 * 86_400_000;
 const UNITS = { B: 1, kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
+const MAX_DU_WORKERS = 8;
+const MAX_FANOUT_BRANCH = 64;
+const DU_BATCH_SIZE = 32;
 
 const mtime = (p) => {
   try {
@@ -20,13 +23,115 @@ const mtime = (p) => {
   }
 };
 
+const parseDuBytes = (stdout) =>
+  (stdout ?? '')
+    .split('\n')
+    .filter(Boolean)
+    .reduce((sum, line) => sum + Number(line.split('\t')[0]) * 1024, 0);
+
 const sizeOf = (paths) =>
   paths.length === 0
     ? 0
-    : (spawnSync('du', ['-sk', ...paths], { encoding: 'utf8', maxBuffer: 1024 ** 3 }).stdout ?? '')
-        .split('\n')
-        .filter(Boolean)
-        .reduce((sum, line) => sum + Number(line.split('\t')[0]) * 1024, 0);
+    : parseDuBytes(spawnSync('du', ['-sk', ...paths], { encoding: 'utf8', maxBuffer: 1024 ** 3 }).stdout);
+
+const duAsync = (paths) =>
+  paths.length === 0
+    ? Promise.resolve(0)
+    : new Promise((done) =>
+        execFile('du', ['-sk', '--', ...paths], { encoding: 'utf8', maxBuffer: 1024 ** 3 }, (_err, stdout) =>
+          done(parseDuBytes(stdout))
+        )
+      );
+
+function createPool(concurrency) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    while (active < concurrency && queue.length > 0) {
+      const { run, resolve, reject } = queue.shift();
+      active++;
+      Promise.resolve()
+        .then(run)
+        .then(resolve, reject)
+        .finally(() => {
+          active--;
+          next();
+        });
+    }
+  };
+  return (run) =>
+    new Promise((resolve, reject) => {
+      queue.push({ run, resolve, reject });
+      next();
+    });
+}
+
+function expandForDu(path, exclude, depth) {
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch {
+    return [];
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink() || depth <= 0) return [path];
+  let entries;
+  try {
+    entries = readdirSync(path, { withFileTypes: true });
+  } catch {
+    return [path];
+  }
+  const filtered = entries.filter((e) => !exclude.has(e.name));
+  if (filtered.length === 0) return exclude.size > 0 ? [] : [path];
+  if (exclude.size === 0 && filtered.length > MAX_FANOUT_BRANCH) return [path];
+  const out = [];
+  for (const entry of filtered) {
+    const child = join(path, entry.name);
+    if (entry.isDirectory() && !entry.isSymbolicLink() && depth > 1) {
+      out.push(...expandForDu(child, new Set(), depth - 1));
+    } else {
+      out.push(child);
+    }
+  }
+  return out;
+}
+
+async function parallelSizeOf(dir, { exclude = new Set(), depth = 6, schedule } = {}) {
+  const paths = expandForDu(dir, exclude, depth);
+  if (paths.length === 0) return 0;
+  const batchCount = Math.min(paths.length, Math.max(MAX_DU_WORKERS * 2, Math.ceil(paths.length / DU_BATCH_SIZE)));
+  const batches = Array.from({ length: batchCount }, () => []);
+  paths.forEach((p, i) => batches[i % batchCount].push(p));
+  const totals = await Promise.all(batches.map((batch) => schedule(() => duAsync(batch))));
+  return totals.reduce((sum, bytes) => sum + bytes, 0);
+}
+
+function claudeCleanupNote(claudeDir) {
+  try {
+    const raw = JSON.parse(readFileSync(join(claudeDir, 'settings.json'), 'utf8'));
+    if (Number.isInteger(raw?.cleanupPeriodDays) && raw.cleanupPeriodDays >= 1) {
+      return `cleanupPeriodDays=${raw.cleanupPeriodDays}d`;
+    }
+  } catch {}
+  return 'cleanupPeriodDays unset, default 30d';
+}
+
+const AGENT_DIRS = [
+  {
+    name: '.claude',
+    exclude: new Set(['worktrees']),
+    reason: (dir) => `Claude Code transcripts and state (${claudeCleanupNote(dir)})`,
+  },
+  {
+    name: '.codex',
+    exclude: new Set(['worktrees']),
+    reason: () => 'Codex sessions and state databases (excludes worktrees)',
+  },
+  {
+    name: '.t3',
+    exclude: new Set(['worktrees']),
+    reason: () => 'T3 Code state and provider histories (excludes worktrees)',
+  },
+];
 
 const commandLines = () => spawnSync('ps', ['-axo', 'command='], { encoding: 'utf8', maxBuffer: 1024 ** 3 }).stdout ?? '';
 const docker = (args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
@@ -90,20 +195,41 @@ const uvDir = () => {
 
 const pnpmStore = (home) => [join(home, 'Library', 'pnpm', 'store'), join(home, '.local', 'share', 'pnpm', 'store')].find(existsSync) ?? null;
 
-export function machineItems({ home = homedir(), env = process.env, now = Date.now(), running = commandLines() } = {}) {
+export async function machineItems({ home = homedir(), env = process.env, now = Date.now(), running = commandLines() } = {}) {
   const items = [];
   for (const dir of bunCaches({ home, env })) {
     const files = quietPiles(dir, now);
     if (files.length > 0) items.push({ kind: 'bun', path: dir, verdict: 'safe', reason: `${files.length} transpiled files nothing wrote for a week; Bun never evicts them`, bytes: files.reduce((s, f) => s + statSync(f).size, 0) });
   }
+  const schedule = createPool(Math.min(availableParallelism(), MAX_DU_WORKERS));
+  const tasks = [];
   const npx = npxDir({ home, env });
   const installs = quietNpx(npx, now, running);
-  if (installs.length > 0) items.push({ kind: 'npx', path: npx, verdict: 'safe', reason: `${installs.length} npx installs nothing wrote for a week and no running process uses`, bytes: sizeOf(installs) });
+  if (installs.length > 0) {
+    tasks.push(schedule(() => duAsync(installs)).then((bytes) => ({ kind: 'npx', path: npx, verdict: 'safe', reason: `${installs.length} npx installs nothing wrote for a week and no running process uses`, bytes })));
+  }
   const uv = uvDir();
-  if (uv) items.push({ kind: 'uv', path: uv, verdict: 'safe', reason: `uv cache prune removes the entries no package uses, out of ${gib(sizeOf([uv]))}`, bytes: null });
+  if (uv) {
+    tasks.push(schedule(() => duAsync([uv])).then((bytes) => ({ kind: 'uv', path: uv, verdict: 'safe', reason: `uv cache prune removes the entries no package uses, out of ${gib(bytes)}`, bytes: null })));
+  }
   const store = pnpmStore(home);
-  if (store) items.push({ kind: 'pnpm', path: store, verdict: 'ask', reason: 'the package store every checkout installs from; pnpm store prune removes the files no lockfile of a project pnpm knows names', bytes: sizeOf([store]) });
-  items.push(...volumeItems());
+  if (store) {
+    tasks.push(schedule(() => duAsync([store])).then((bytes) => ({ kind: 'pnpm', path: store, verdict: 'ask', reason: 'the package store every checkout installs from; pnpm store prune removes the files no lockfile of a project pnpm knows names', bytes })));
+  }
+  for (const spec of AGENT_DIRS) {
+    const dir = join(home, spec.name);
+    if (!existsSync(dir)) continue;
+    tasks.push(
+      parallelSizeOf(dir, { exclude: spec.exclude, schedule }).then((bytes) => ({
+        kind: 'agent',
+        path: dir,
+        verdict: 'keep',
+        reason: spec.reason(dir),
+        bytes,
+      }))
+    );
+  }
+  items.push(...(await Promise.all(tasks)), ...volumeItems());
   return items;
 }
 
@@ -129,19 +255,21 @@ export function clearItem(item, { home = homedir(), env = process.env, now = Dat
 }
 
 function render({ items, removed }) {
-  const order = { ask: 0, safe: 1 };
+  const order = { ask: 0, safe: 1, keep: 2 };
   const lines = [...items]
     .sort((a, b) => order[a.verdict] - order[b.verdict] || (b.bytes ?? 0) - (a.bytes ?? 0))
     .map((i) => [i.verdict.toUpperCase().padEnd(4), gib(i.bytes).padStart(7), i.kind.padEnd(8), i.path, i.reason].join('  '));
   const count = (v) => items.filter((i) => i.verdict === v).length;
-  lines.push('', `safe ${count('safe')}, ask ${count('ask')}`);
+  const parts = [`safe ${count('safe')}`, `ask ${count('ask')}`];
+  if (count('keep') > 0) parts.push(`keep ${count('keep')}`);
+  lines.push('', parts.join(', '));
   if (removed) lines.push(`cleared ${removed.length} items, ${gib(removed.reduce((s, i) => s + (i.bytes ?? 0), 0))}`);
   return lines.join('\n');
 }
 
 if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2);
-  const items = machineItems();
+  const items = await machineItems();
   let removed;
   if (argv.includes('--delete')) {
     removed = [];

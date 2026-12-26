@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { clearItem, machineItems, volumeRows } from './machine.mjs';
 
-test('quiet Bun transpiled files and idle npx installs go, and a running or fresh one stays', (t) => {
+test('quiet Bun transpiled files and idle npx installs go, and a running or fresh one stays', async (t) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-machine-')));
   const bin = join(home, 'bin');
   mkdirSync(bin);
@@ -29,7 +29,7 @@ test('quiet Bun transpiled files and idle npx installs go, and a running or fres
     if (quiet) utimesSync(join(npx, name), old, old);
   }
   const options = { home, env: {}, running: `node ${join(npx, 'running')}/node_modules/.bin/server\n` };
-  const items = Object.fromEntries(machineItems(options).map((i) => [i.kind, i]));
+  const items = Object.fromEntries((await machineItems(options)).map((i) => [i.kind, i]));
   assert.deepEqual(Object.keys(items).sort(), ['bun', 'npx', 'volume']);
   assert.deepEqual([items.bun.verdict, items.bun.bytes, items.npx.verdict], ['safe', 100, 'safe']);
   assert.match(items.npx.reason, /^1 npx installs/u);
@@ -52,4 +52,34 @@ test('an anonymous unused volume is safe, and named unused volumes are asked abo
     ['ask', 'docker compose project api', ['api_db', 'api_cache'], 2_500_000_000],
     ['ask', 'docker volume loose', ['loose'], 0],
   ]);
+});
+
+test('agent state directories report as keep, exclude worktrees, and surface Claude cleanupPeriodDays', async (t) => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-machine-agents-')));
+  const prevPath = process.env.PATH;
+  process.env.PATH = '/usr/bin:/bin';
+  t.after(() => { process.env.PATH = prevPath; });
+  const writeBlob = (rel, bytes) => {
+    const at = join(home, rel);
+    mkdirSync(join(at, '..'), { recursive: true });
+    writeFileSync(at, Buffer.alloc(bytes, 1));
+  };
+  writeBlob('.claude/projects/session.jsonl', 256 * 1024);
+  for (let i = 0; i < 20; i++) writeBlob(`.codex/sessions/run-${i}.jsonl`, 64 * 1024);
+  writeBlob('.codex/worktrees/big.bin', 4 * 1024 * 1024);
+  writeBlob('.t3/userdata/statev2.sqlite', 256 * 1024);
+  writeBlob('.t3/worktrees/big.bin', 4 * 1024 * 1024);
+
+  const withoutPeriod = (await machineItems({ home, env: {}, running: '' })).filter((i) => i.kind === 'agent');
+  const byPath = Object.fromEntries(withoutPeriod.map((i) => [i.path, i]));
+  assert.deepEqual(Object.keys(byPath).sort(), [join(home, '.claude'), join(home, '.codex'), join(home, '.t3')]);
+  for (const item of withoutPeriod) assert.equal(item.verdict, 'keep');
+  assert.ok(byPath[join(home, '.claude')].bytes >= 256 * 1024 && byPath[join(home, '.claude')].bytes < 1024 * 1024);
+  assert.ok(byPath[join(home, '.codex')].bytes >= 20 * 64 * 1024 && byPath[join(home, '.codex')].bytes < 2 * 1024 * 1024, `codex bytes=${byPath[join(home, '.codex')].bytes} must sum all 20 concurrent batches and exclude worktrees`);
+  assert.ok(byPath[join(home, '.t3')].bytes >= 256 * 1024 && byPath[join(home, '.t3')].bytes < 1024 * 1024);
+  assert.match(byPath[join(home, '.claude')].reason, /cleanupPeriodDays unset, default 30d/u);
+
+  writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ cleanupPeriodDays: 14 }));
+  const withPeriod = (await machineItems({ home, env: {}, running: '' })).find((i) => i.path === join(home, '.claude'));
+  assert.match(withPeriod.reason, /cleanupPeriodDays=14d/u);
 });
