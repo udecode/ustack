@@ -23,7 +23,7 @@ Reject any cut with one or more real defects:
 
 ## Stop Rule
 
-- **Ship (master at 60 fps):** Blind Opus Critic `>= 8/10` overall, zero blockers, and clean Neon full-audio watch.
+- **Ship (master at 60 fps):** Blind Critic `>= 8/10` overall, zero blockers, and clean Neon full-audio watch.
 - **Iterate (`v1` to `v3` max):** Send only the Top 3 surgical timestamped fixes (picture + audio merged) to the same persistent builder thread. Drop or pivot if a cut gains `< +1` point across two rounds.
 
 ## Blind Reviewer Output Format
