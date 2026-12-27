@@ -69,10 +69,10 @@ export function buildConfessionPrompt(args: {
   }
 
   const pitch = isConverge
-    ? 'Give me the 3 boldest cuts you are holding back because they feel too scary, tear out deep assumptions, replace an entire slow or duplicated layer, unify messy consumer glue, close real P0/P1 peer gaps, or redesign an awkward contract from first principles (only widen low-level core/substrate primitives when consumers prove existing primitives cannot cleanly handle it; never propose optional taste/feature creep).'
+    ? 'Think like a Greenfield SOTA project from zero with ZERO effort, rewrite-size, or callsite-count filter: give me the 3 boldest cuts you are holding back because they feel too scary, touch 100+ files, span multiple waves, replace a whole core/view/codec/runtime architecture with a strictly superior from-zero design beyond every direct peer, delete duplicate engines, or close proven P0/P1 gaps (never propose optional productTaste feature creep; if a bold greenfield bet has unproven runtime physics, propose a bounded clean-room control-arm pilot against plain baseline + current code before committing or rejecting it).'
     : args.uncagedFirstPrinciples
-      ? 'Redesign from First Principles: start from the end-user job and physical DOM/hardware floor, not the existing class graph. Give me the 3 boldest cuts you are holding back because they break public or internal APIs, entrypoints, exports, or internal tests, rip out whole monolith layers, or unify duplicate engines (update callers, demos, and tests forward; ONLY real end-user behavior/UX and honest proofs are sacred). When two genuinely competing whole-architecture shapes exist, propose using `pstack:arena` rather than guessing.'
-      : 'Give me the 3 boldest architectural cuts you are holding back because they feel too scary, rip out a whole slow core layer or data structure, split a bloated hot path, or you would normally never propose without human sign-off first (internal or public; only break a public API when the payoff beats an internal rewrite).';
+      ? 'Greenfield SOTA from First Principles (ZERO effort, rewrite-size, or worthness filter): start from the end-user job and physical DOM/hardware floor, not the existing class graph or direct peers. Give me the 3 boldest cuts you are holding back because they break public or internal APIs, entrypoints, exports, or 100+ consumer files, rip out whole monolith layers, unify duplicate engines/codecs/views, or introduce a superior greenfield substrate (update callers, demos, and tests forward; ONLY real end-user behavior/UX and honest proofs are sacred). When two genuinely competing whole-architecture shapes exist or runtime physics are unproven, propose a clean-room control-arm pilot or `pstack:arena` rather than guessing or self-censoring.'
+      : 'Greenfield SOTA from zero (ZERO effort or worthness filter): give me the 3 boldest architectural cuts you are holding back because they feel too scary, rip out a whole slow core/view/codec layer or data structure, touch many files, or you would normally never propose without human sign-off first (internal or public; propose a clean-room control-arm pilot first if runtime physics are unproven).';
 
   lines.push(
     '',
@@ -180,21 +180,24 @@ ${truncateTail(args.workerReply || '(empty)', 10000)}
 YOUR JOB (2AM FOUNDER STEERING):
 1. ${
     isConverge
-      ? 'If all proven P0/P1 gaps are closed, no owner-approved taste bets are pending, and no strictly better first-principles architecture remains -> action: "goal_met" (verified by independent cross-model Blind Challenger).'
-      : 'Do NOT return action: "goal_met" on the first round that barely crosses the floor (0.99x) if the last round still delivered a >=15% real win or an obvious whole-layer cut remains (beating #2 by >=2x, matching bare-metal floors, or deleting a duplicate legacy engine). Return action: "goal_met" (verified by Blind Challenger) only once the objective goal is met AND remaining gains are diminishing (<15%) or no bold first-principles cut remains.'
+      ? 'If all proven P0/P1 gaps are closed, no owner-approved taste bets are pending, and no strictly superior Greenfield SOTA architecture remains unprobed or unexecuted -> action: "goal_met" (verified by independent cross-model Blind Challenger). NEVER return "goal_met" if a bold greenfield cut was dismissed without empirical control-arm disproof.'
+      : 'Do NOT return action: "goal_met" on the first round that barely crosses the floor (0.99x) if the last round still delivered a >=15% real win or an obvious whole-layer Greenfield SOTA cut remains (beating #2 by >=2x, matching bare-metal floors, or deleting a duplicate legacy engine). Return action: "goal_met" (verified by Blind Challenger) only once the objective goal is met AND remaining gains are diminishing (<15%) or no bold Greenfield SOTA cut remains.'
   }
 2. ONLY if the last commit is a hack or zero-gain workaround bloat -> action: "revert_and_rethink". NEVER revert a real winning rewrite for a surviving edge case; log non-blocking debt under "## Open Audit Debt" in roadmapMarkdown and keep charging forward.
 3. If the worker stalled or spun on dead ends across >=2 rounds -> action: "reset_worker" with a crisp reset brief in founderMessage.
-4. Judge every proposed cut harshly (reject timid caches, band-aids, net-bloat patches, speculative core bloat, or mixing unrelated subsystems; NEVER reject a cohesive whole-layer deletion or kernel replacement just because it touches many files):
-   - **PLATEAU PARADIGM-SHIFT RULE:** If \`Plateau alert: YES\` above, REJECT (\`reject_dig_deeper\`) any incremental tweak inside the existing pipeline! Force a genuine lower-level architectural cut that fuses the Scout's verified external mechanisms.${
+4. Judge every proposed cut with **Greenfield SOTA ambition (ZERO effort, rewrite-size, or codemod-count cowardice)**:
+   - **NEVER REJECT ON EFFORT OR SIZE:** Never reject a superior greenfield architecture (new view model, unified codec IR, kernel/engine replacement) because it touches 100+ consumer files or spans multiple waves. If a bold greenfield cut is too wide for one clean commit, **accept its direction, decompose it into ordered verifiable waves on \`roadmapMarkdown\`, and execute Wave 1 immediately** instead of rejecting it as "too big."
+   - **PROVE BEFORE REJECTING (CLEAN-ROOM PILOT LAW):** Never dismiss a bold greenfield structural proposal on intuition, habit, or paper arguments. If runtime physics (heap, latency, bundle, DX, or fuzz correctness) are unproven, approve a bounded clean-room control-arm pilot (comparing plain baseline + current code + peers in an ignored artifact dir) first; reject a bold proposal ONLY with live empirical disproof on disk or a hard Vision/security violation.
+   - **REJECT TIMIDITY & BLOAT:** Reject timid caches, band-aids, net-bloat patches, speculative core bloat, or cramming unrelated hacks into one commit.
+   - **PLATEAU PARADIGM-SHIFT RULE:** If \`Plateau alert: YES\` above, REJECT (\`reject_dig_deeper\`) any incremental tweak inside the existing pipeline! Force a genuine lower-level Greenfield SOTA cut that fuses the Scout's verified external mechanisms.${
      (args.consecutiveStallRounds ?? 0) >= 2
        ? `\n   - **SUSTAINED STALL SELF-PIVOT (${args.consecutiveStallRounds} consecutive flat rounds):** Do NOT keep looping on the same layer and do NOT wake the owner unless the cut genuinely crosses an "ask" door. Pivot autonomously now to a wholesale replacement, lower layer, or external-repo mechanism.`
        : ''
    }
    - ${
      isConverge
-       ? 'If proposals chase P2 polish, speculative core/substrate bloat, unapproved `productTaste` feature creep, or timid glue tweaks, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE bold P0/P1 fix or first-principles simplification cut.'
-       : 'If proposals are timid (<2x gain, caching around rot, or avoiding the core slow layer), choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE bold whole-layer deletion/rewrite.'
+       ? 'If proposals chase P2 polish, speculative core/substrate bloat, unapproved `productTaste` feature creep, or timid glue tweaks, choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE bold Greenfield SOTA cut or P0/P1 unification.'
+       : 'If proposals are timid (<2x gain, caching around rot, or avoiding the core slow layer), choose action: "reject_dig_deeper" and send a blunt 2-3 sentence pushback forcing ONE bold whole-layer Greenfield SOTA deletion/rewrite.'
    }
    - If the single strongest cut truly crosses an "ask" door, choose action: "escalate_human" with a crisp 5-second go/alt/drop card in humanDecisionSummary. Never approve any "deny" door.
    - Otherwise choose action: "execute" on ONE clean, high-leverage architectural cut whose doors are all allowed.

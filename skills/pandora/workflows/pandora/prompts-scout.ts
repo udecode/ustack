@@ -29,14 +29,17 @@ ${args.mappingLines.map((line) => `   - ${line}`).join('\n')}
 }
 
 const ARCHITECT_FANOUT_BLOCK = `
-3-MODEL @XHIGH ARCHITECT FAN-OUT (MANDATORY ON ROUND 1 & STALL PIVOTS):
-Before synthesizing your JSON report, run an independent 3-model architecture pass so no single model anchors on one premise:
+3-MODEL @XHIGH ARCHITECT FAN-OUT — GREENFIELD SOTA DUEL (MANDATORY ON ROUND 1 & STALL PIVOTS):
+Before synthesizing your JSON report, run an independent 3-model architecture pass with ZERO effort, rewrite-size, or codemod-count filtering so no single model anchors on the existing codebase:
 1. Call \`orchestrator_capabilities\`, then launch TWO read-only independent architect seats in parallel via \`delegate_task\` (\`mode: "async"\`, \`role: "design"\`, neutral non-cyber phrasing, quoting the goal, Vision laws, measurements, and roadmap):
    - Seat 2 (Codex): \`codex\` / \`gpt-6.3-astra\` (\`reasoningEffort: "xhigh"\`)
    - Seat 3 (Claude): \`claudeAgent\` / \`claude-opus-5-6\` (\`effort: "xhigh"\`)
-   Ask each seat to run read-only empirical probes (bundle metafiles, micro-benches, work counts, browser/DOM ablations, or repros) in scratch space, disprove any weak premise, and return its #1 smoking gun + 2 competing structural shapes. End your turn to wait for both seats (mark an unavailable seat skipped and continue).
-2. Run your own independent lead investigation + probes in parallel.
-3. Synthesize all returned seats into the output schema: fold every live-proven smoking gun, bug repro, and lower-level mechanism into \`smokingGun\`, \`stolenMechanisms\`, \`p0p1Gaps\`, and \`confessionDirective\` (dropping any premise another seat empirically disproved).
+   Ask each seat to run read-only empirical probes (bundle metafiles, micro-benches, work counts, browser/DOM ablations, or repros) in scratch space, disprove any weak premise, and duel TWO explicit shapes with ZERO effort/worthness censorship:
+   - **Shape G (Greenfield SOTA from zero):** What you would build from scratch today fusing primitives *beyond* every direct peer (adjacent systems engines, compilers, storage B-trees, CRDT/OT papers, browser specs) regardless of effort or callsite count.
+   - **Shape E (Hard-Cut Evolution):** Deepest structural cut on the current substrate, explicitly naming every permanent ceiling left behind vs Shape G.
+   End your turn to wait for both seats (mark an unavailable seat skipped and continue).
+2. Run your own independent lead investigation + probes in parallel (including out-of-domain systems beyond direct peers).
+3. Synthesize all returned seats into the output schema: fold every live-proven smoking gun, bug repro, Greenfield SOTA mechanism, and contested Shape G bet needing a clean-room control-arm pilot into \`smokingGun\`, \`stolenMechanisms\`, \`p0p1Gaps\`, and \`confessionDirective\` (dropping a bold premise ONLY when a seat empirically disproved it on real runtime data, never on rewrite effort).
 `;
 
 export function buildConvergeScoutPrompt(args: {
@@ -85,12 +88,12 @@ LAST LANDED ROUND (${args.lastCommitMsg || 'none yet'}):
 ${truncateTail(args.lastDiffStat || '(none yet)', 1500)}
 \`\`\`
 ${challengerBlock}${args.researchHints ? `\nOPTIONAL RESEARCH SEEDS:\n${truncateTail(args.researchHints, 1200)}\n` : ''}
-YOUR 3-LENS CONVERGENCE AUDIT PROTOCOL:
-1. **Lens 1 (External Reference Peers + Macro Architecture Weight):** Compare shipped code against ${peerLine} (check sibling repos in \`ls ..\`, local \`docs/research/\`, installed \`node_modules/\`, or shallow clones in \`/tmp/pandora-scout/<repo>\`). Compare BOTH user-facing capability AND macro architecture weight (hot-path LOC, file count, bundle overhead).
+YOUR 3-LENS GREENFIELD SOTA CONVERGENCE AUDIT PROTOCOL:
+1. **Lens 1 (Greenfield SOTA Beyond Direct Peers + Macro Architecture Weight):** Do NOT cap ambition at matching direct peers. First ask: if built from zero today with zero effort/codemod filter, what Greenfield SOTA architecture beats BOTH our repo AND ${peerLine} (fusing primitives from adjacent systems domains: code editors, storage B-trees, CRDT/OT papers, compilers, layout engines, browser specs)? Compare shipped code against ${peerLine} (check sibling repos in \`ls ..\`, local \`docs/research/\`, installed \`node_modules/\`, or shallow clones in \`/tmp/pandora-scout/<repo>\`) on BOTH capability AND macro weight (hot-path LOC, file count, bundle size).
 2. **Lens 2 (Downstream Consumer Adoption, Live Data Reality & Real Bugs):** Walk actual call sites in ${consumerLine}. Check unwired flows, broken edge cases, duplicate app glue, and dead abstractions. Whenever the target reads DBs, external API payloads, stored docs, or enforces row caps, inspect live shapes, null/fill rates, nesting, and volumes via read-only aggregate zero-PHI queries (never mutate data or emit PII/PHI/secrets) instead of trusting types, OpenAPI, mocks, or fixtures. **Prefer Production over QA/staging**; inspect QA/staging only for collections with 0 rows in Production (label staging-only).
-3. **Lens 3 (First-Principles Subtraction & No Substrate Bloat):** Enforce Vision boundaries strictly. Never propose speculative core/substrate additions when framework/app wiring suffices; equally, flag systemic substrate bugs hidden behind app glue. Check if a cleaner unified primitive deletes 50%+ of glue.${(args.consecutiveStallRounds ?? 0) >= 1 ? `\n- **Stall tracker:** ${args.consecutiveStallRounds} consecutive stall/flat round(s) observed. Diagnose the root architectural wall instead of pitching another small tweak.` : ''}
+3. **Lens 3 (First-Principles Greenfield Replacement & Subtraction — Zero Effort Cowardice):** Enforce Vision boundaries strictly. Never add speculative core bloat for nonexistent jobs, AND never defend a bloated or duplicate core/view/codec architecture because replacing it touches hundreds of files or takes multiple waves. If a Greenfield SOTA replacement (unified codec IR, DOM-owned shell + slots, new data structure, single engine) cuts 50%+ of glue or lifts a permanent ceiling, surface it as a P0/P1 gap (recommending a bounded clean-room control-arm pilot first whenever runtime physics are unproven, or multi-wave decomposition when already proven).${(args.consecutiveStallRounds ?? 0) >= 1 ? `\n- **Stall tracker:** ${args.consecutiveStallRounds} consecutive stall/flat round(s) observed. Diagnose the root architectural wall instead of pitching another small tweak.` : ''}
 4. **Classify EVERY finding into 3 strict buckets (zero blending):**
-   - \`p0p1Gaps\`: ONLY proven \`P0\`/\`P1\` live bugs, architectural ceilings, unambiguous consumer wiring holes, or >=30% first-principles deletion cuts (cite exact \`file:line\`).
+   - \`p0p1Gaps\`: Proven \`P0\`/\`P1\` live bugs, Greenfield SOTA architectural ceilings (including contested bold bets needing a clean-room control-arm pilot before accepting or rejecting), unambiguous consumer wiring holes, or >=30% first-principles deletion cuts (cite exact \`file:line\`).
    - \`askTasteItems\`: Optional user-facing capabilities, \`productTaste\` UI/feature bets, or cross-app policy conflicts (surfaced as one batched owner card, never silently added).
    - \`p2OrBlocked\`: Diminishing-returns polish, rare edge cases, or external blocks. Log once and NEVER loop on them.
    - Set \`plateauAlert: true\` when >=2 consecutive rounds failed to reduce open P0/P1 gaps (or kept patching the same glue).
@@ -132,7 +135,7 @@ ${truncateTail(args.roadmap || '(none)', 3500)}
 
 VERIFICATION STANDARD:
 1. Inspect live source code across core packages AND ${consumerLine} right now. Never guess from prose or roadmap claims. When the change touches DB loaders, schemas, external payload parsers, or row caps and read-only DB access exists, verify aggregate zero-PHI field names, null/fill rates, and volumes directly, preferring Production over QA/staging (QA/staging only for collections empty in Production, labeled staging-only; never mutate data or emit PII/PHI/secrets). Never return \`converged\` while a parser key or row cap is assumed only from types, OpenAPI, mocks, or QA fixtures.
-2. Flag a gap in \`majorGaps\` ONLY if proven from real files/tests as: (a) P0/P1 live bug or data/state corruption, (b) major architectural ceiling where a peer (${peerLine}) or first-principles redesign clearly beats our design without bloat, (c) missing unambiguous consumer wiring or duplicate glue in ${consumerLine}, or (d) severe Vision/bloat violation (speculative core/substrate bloat, parallel duplicate engines, workaround-bloated files).
+2. Flag a gap in \`majorGaps\` ONLY if proven from real files/tests as: (a) P0/P1 live bug or data/state corruption, (b) major Greenfield SOTA architectural ceiling where a peer (${peerLine}) or from-zero first-principles redesign clearly beats our design — including any bold structural bet that was dismissed on effort/codemod fear without an empirical control-arm pilot disproof, (c) missing unambiguous consumer wiring or duplicate glue in ${consumerLine}, or (d) severe Vision/bloat violation (speculative core/substrate bloat, parallel duplicate engines, workaround-bloated files).
 3. Put optional \`productTaste\` additions, niche P2 polish, speculative abstractions, and Out-of-Scope/Blocked items in \`remainingP2AndBlocked\`.
 4. Return \`verdict: "converged"\` with \`majorGaps: []\` when no proven P0/P1 gap or strictly better architecture remains; otherwise \`verdict: "gaps_remain"\` with concrete \`file:line\`-cited \`majorGaps\`.
 
