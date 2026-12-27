@@ -1,48 +1,50 @@
 # Launch Film Evaluation Grid
 
-Grade every cut directly against the fresh studio reference sheets pulled for this run (default benchmark: Claude's airy full-window kinetic style), paired with the lead model's full-audio watch.
+Split **binary technical QA** from **cold benchmark taste**. Text-only critics (Astra / Opus) CANNOT watch motion or hear audio, so they own **Pass/Fail QA only** and never assign a 1 to 10 film score. Only `gemini-4-neon @high/@xhigh` watching the rendered MP4 side-by-side with audio against 2 to 3 real viral references (`Skyfall`, `Inspicado`, `Bob`, `Linear`, `Claude`) assigns the 1 to 10 Launch Score.
 
-## 5 Axes (Score 1 to 10 Each)
+## Gate 1: Technical QA (Binary Pass / Fail, Blind Astra Critic)
 
-| Axis | 9 to 10 (Studio Launch) | 5 to 6 (Dev Demo) | 1 to 4 (Cut / Pivot) |
-| --- | --- | --- | --- |
-| **1. Hook & Momentum** | Immediate visual interest and energy; pulls you straight into a live world without sluggish ramps or generic hero chrome. | Clean opening that takes too long to move or parks on one shot. | Static title card, logo intro, or slow screencast. |
-| **2. Story & Taste** | One cohesive real-world project or human scenario; causal flow (`but`/`therefore`), withheld `2 + 2` payoff, retellable in one sentence; zero feature checklists or reference knockoffs. | Decent premise that drifts into disconnected controls or over-explains the joke. | Feature tour, SaaS checklist, or reference clone. |
-| **3. Framing & Motion Parity** | Matches studio reference breathing room and dynamism: crisp floating `1.0x` app windows, brief `1.4x to 1.8x` push-ins only on focal actions, fluid lateral pans/pull-outs, lively multi-cursor energy, cohesive palette. | Good art trapped in cramped `3x` macro zooms, static parked framings, or stiff slide-deck fades. | Claustrophobic crops, jerky camera, mismatched styles, or static mockups. |
-| **4. Real Product Proof** | Real mounted product UI performing authentic actions with immediate visual payoff and clean continuity on every transition. | Real UI works, but slow dead pauses or cluttered layout blunt the payoff. | Faked UI, blank flashes, clipped text, broken controls, or continuity errors. |
-| **5. Audio & Close** | Original upbeat score with natural ending and tactile Foley (`-14.0 LUFS`, `<= -2.0 dBTP`), clean sparse closing lockup matching the landing page's first click. | Clean loudness with generic or synthetic Foley, or cluttered closing card. | Clipping (`> -1.0 dBTP`), harsh brittle noise, abrupt audio cuts, or broken close. |
+Reject any cut with one or more real defects (no score given; report Pass or Fail + exact timestamps):
 
-## Blockers (Automatic No-Ship)
-
-Reject any cut with one or more real defects:
-
-1. Blank or flash frames, clipped text, broken controls, or continuity glitches across cuts.
+1. Blank frames, flash frames, single-frame layout/color jumps, clipped text, broken controls, or continuity glitches.
 2. Faked product UI where real mounted UI was promised, or visible dev chrome (`nextjs-portal`, debug HUDs, stray toasts).
-3. Audio clipping (`> -1.0 dBTP`), harsh/broken Foley, missing audio, or an unwatched master.
-4. Verbatim reference slogan or gag knockoff.
+3. Audio clipping (`> -1.0 dBTP`), loudness off target (`-14.0 LUFS`, `<= -2.0 dBTP`), sample drift (`> 20 ms`), or harsh/broken Foley.
+4. Verbatim reference slogan/gag knockoff or off-brand closing mark (must match the owner's brand rules, e.g. pure neutral black Plate mark on light ground).
+
+## Gate 2: Cold Side-by-Side Launch Score (1 to 10, Lead Neon Video+Audio Watch)
+
+Watch our rendered MP4 back-to-back with the top 20k-bookmark reference MP4s. Grade cold against real studio launches, never against our previous worse cut.
+
+**Hard ceiling:** Any obvious "agent-made tell" (rigid 2-frame cartoon PNG cutouts sliding in CSS, frozen AI photos with a 3% zoom, flat browser-capture lighting, or soft upscaled DOM text) caps the cut at **`<= 5/10`** automatically.
+
+| Axis | 9 to 10 (Top-5 `bestlaunchvideos.com` Studio) | 5 to 6 (Agent / Indie Demo) | 1 to 4 (Cut / Pivot) |
+| --- | --- | --- | --- |
+| **1. Hook & Momentum** | Stops a scrolling developer in under 2 s; crisp pace, zero filler frames, instant visual tension. | Slow ramp, parked shots, or sluggish transitions. | Static title card or screencast. |
+| **2. Story & Taste** | One sharp unifying thesis or memorable developer/human twist; zero feature-soup clutter or cheesy mascots. | Over-explained, cute storybook detour, or weak punchline. | SaaS checklist or reference clone. |
+| **3. Craft & Motion Parity** | Indistinguishable from a motion studio: crisp retina UI, real ray-traced/3D lighting, tactile spring physics, bold deliberate typography, cohesive non-generic palette. | Soft DOM zooms, flat CSS slides, cartoon cutouts, or frozen AI photo slideshows. | Claustrophobic crops, jerky motion, or mismatched assets. |
+| **4. Real Product Proof** | Real mounted product UI doing unmistakable, authentic work at clean legible scale across every beat. | Real UI works, but cramped or unclear what happened on mute. | Faked UI or unreadable frames. |
+| **5. Audio & Close** | Original music-first score with natural ending and balanced tactile Foley (`-14.0 LUFS`), sparse clean brand lockup matching the landing page. | Generic stock feel, abrupt ending, or cluttered close. | Clipping, harsh noise, or unwatched master. |
 
 ## Stop Rule
 
-- **Ship (master at 60 fps):** Blind Critic `>= 8/10` overall, zero blockers, and clean Neon full-audio watch.
-- **Iterate (`v1` to `v3` max):** Send only the Top 3 surgical timestamped fixes (picture + audio merged) to the same persistent builder thread. Drop or pivot if a cut gains `< +1` point across two rounds.
+- **Ship (master at 60 fps):** Gate 1 **PASS** (zero blockers) AND Gate 2 cold side-by-side score **`>= 8/10`** with zero agent-made tells.
+- **Iterate (`v1` to `v3` max):** Send only the Top 3 surgical timestamped fixes (QA + cold visual/audio taste merged) to the same persistent Opus builder thread. Cut or pivot if a cut fails to break `>= 7.5/10` by v2.
 
-## Blind Reviewer Output Format
+## Blind QA Reviewer Output Format (Gate 1, Pass / Fail Only)
 
 ```markdown
-Overall: X/10
-Verdict: Ship | Iterate | Pivot
+QA Verdict: PASS | FAIL
 
-| Axis | Score | Evidence (timestamp / frame) |
-| --- | --- | --- |
-| 1. Hook & Momentum | X/10 | ... |
-| 2. Story & Taste | X/10 | ... |
-| 3. Framing & Motion Parity | X/10 | ... |
-| 4. Real Product Proof | X/10 | ... |
-| 5. Audio & Close | X/10 (lockup + meters only if muted) | ... |
+Blockers (must be empty to PASS):
+- [t=..s / f..] ...
 
-Blockers: none (or bulleted list with exact timestamps)
+Checks:
+- Video & Blank/Flash Scan: ...
+- Clipped Text / Continuity / UI Proof: ...
+- Closing Brand Mark & Centering: ...
+- Audio Meters & Onset Alignment (measured only): ...
 
-Top 3 Surgical Fixes (highest score leverage first):
+Top 3 Surgical Fixes (highest leverage first):
 1. [t=..s] ...
 2. [t=..s] ...
 3. [t=..s] ...
