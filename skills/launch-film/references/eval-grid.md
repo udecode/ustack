@@ -6,7 +6,7 @@ Split **binary technical QA** from **cold benchmark taste**. Text-only critics (
 
 Reject any cut with one or more real defects (no score given; report Pass or Fail + exact timestamps):
 
-1. Blank frames, flash frames, single-frame layout/color jumps, clipped text, broken controls, or continuity glitches.
+1. Blank frames, flash frames, single-frame layout/color jumps, clipped text, broken controls, continuity glitches, or sub-60fps stepped card drags/ink strokes lagging behind a 60 fps cursor on 60 fps masters.
 2. Faked product UI where real mounted UI was promised, or visible dev chrome (`nextjs-portal`, debug HUDs, stray toasts).
 3. Audio clipping (`> -1.0 dBTP`), loudness off target (`-14.0 LUFS`, `<= -2.0 dBTP`), sample drift (`> 20 ms`), or harsh/broken Foley.
 4. Verbatim reference slogan/gag knockoff or off-brand closing mark (must match the owner's brand rules, e.g. pure neutral black Plate mark on light ground).
@@ -14,6 +14,8 @@ Reject any cut with one or more real defects (no score given; report Pass or Fai
 ## Gate 2: Cold Side-by-Side Launch Score (1 to 10, Lead Neon Video+Audio Watch)
 
 Watch our rendered MP4 back-to-back with the top 20k-bookmark reference MP4s. Grade cold against real studio launches, never against our previous worse cut.
+
+**Pairwise Taste Ranking (Anti-Density-Bias):** When comparing multiple cuts, run a forced pairwise ranking before assigning numbers: pick the single cut that feels most effortless, cohesive, and native on mute and with sound, and call out anything that feels try-hard or reskinned. Reward calm visual harmony over gimmick density.
 
 **Hard ceiling:** Any obvious "agent-made tell" (rigid 2-frame cartoon PNG cutouts sliding in CSS, frozen AI photos with a 3% zoom, flat browser-capture lighting, or soft upscaled DOM text) caps the cut at **`<= 5/10`** automatically.
 
