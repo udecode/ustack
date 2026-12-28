@@ -20,7 +20,7 @@ Keep one plain conversational sentence per beat so muted viewers follow every se
 4. **The Twist (`13 to 20.5 s`):** Slim top statement (`"The AI forgot an option. So I edit its UI."`) while the pointer/keyboard performs the unexpected live edit and both panes + trace bar update on the exact same frame.
 5. **Under the Hood (`20.5 to 30 s`):** Cut to a 2-lane architectural drafting diagram comparing **Naive failure** (vermilion X, broken output) vs **Product architecture** (emerald check, clean convergence). Prove both lanes with a real runnable test against trunk before rendering.
 6. **Live Payoff (`30 to 35 s`):** Cut back to the real mounted app for the irreversible lock/submit/export payoff while the trace bar logs the final revision.
-7. **2-Line Code & Morph Close (`35 to 42 s`):** Type 2 real importable API primitives with package paths in a crisp hairline card, then contract the card's horizontal divider directly into the brand mark (`— Brand` + URL), holding completely still for `>= 2.5 s`.
+7. **2-Line Code & Morph Close (`35 to 42 s`):** Type 2 real importable API primitives with package paths in a crisp hairline card, then contract the card's horizontal divider directly into the brand mark (`— Brand` + eternal root domain only, e.g. `platejs.org` with no mutable `/blocks/...` subpath), holding completely still for `>= 2.5 s`. Put deep demo links in the post or reply copy so the video stays eternal if routes move.
 
 ## Motion & Diagram Precision Rules
 
@@ -29,12 +29,12 @@ Keep one plain conversational sentence per beat so muted viewers follow every se
 - **Clean caret wraps:** Finish the last letter of a word on line 1 before moving the caret to line 2; never wrap an unfinished word or land two glyphs on one frame.
 - **Clean pointer boundaries:** Fade the pointer in and out inside the UI window so it never crosses over the trace bar text.
 
-## Zero-Music Dry Foley Audio Spec
+## Zero-Music Dry Foley Audio Spec (Zelda Feather House Sound)
 
-Synthesize or place dry tactile Foley from one shared `timeline.mjs` clock (zero background music, zero reverb wash, zero room-tone hiss):
+Synthesize or place weightless, organic dry Foley from one shared `timeline.mjs` clock (zero background music, zero reverb wash, zero room-tone hiss, zero heavy low-end typing rumble):
 
-- **Mechanical keystrokes:** Slightly varied per-key pitch/body (warm `1.0 to 1.5 kHz` click + subtle case thump, heavier spacebar and Enter), aligned within `<= 15 ms` of each glyph frame.
-- **Diagram & UI cues:** Crisp `3 to 8 ms` drafting tap on box/node snaps, two-stage lever+contact click on switches, heavy low press on primary submit, low muted thud on the failure lane (`>= 140 Hz` harmonics so phone speakers play it), clean two-note harmonic chime on convergence and final payoff.
+- **Syllable-gated weightless keystrokes:** Never fire a heavy thump on every character at 25 to 35 chars/sec. Gate rapid caption bursts to a calm BotW dialogue cadence (`~8 to 12/sec`, roughly every 3rd rapid glyph; `~12 to 15/sec` on live typing) using feather-light `>650 Hz` bamboo-and-parchment whispers (`1.3 ms` decay, rounded `0.6 ms` rise, `-31 to -32 dB`, zero bass thump, zero click glare).
+- **Light organic UI & hero cues:** Keep card snaps, switches, book settles, and diagram ticks light and airy (porcelain/stone ticks, trimmed-bass settles, hollow double-knock `A4 -> F#4` on failure) so luminous rosewood-glass droplets and plucked harp/celesta payoff chords (`D5 -> A5`, `G4-D5-A5`) float cleanly out front.
 - **Silence & meters:** True peak `<= -2.0 dBTP`, zero clipping, byte-identical AAC between master and watch copy, and **genuine digital silence** (`<= -70 dBFS`, exact zero outside AAC frame bleed) across all pauses (`>= 40%` of duration).
 
 ## Gate 1 QA Additions (Blind Astra)
