@@ -44,18 +44,27 @@ done
 find packages/*/src -type f \( -name '*.ts' -o -name '*.tsx' \) ! -name '*.test.*' ! -name '*.spec.*' -exec wc -l {} + | sort -rn | head -n 30
 ```
 
-## 2. Raw-source saturation research contract
+## 2. Stage 0a (20 parallel literature scouts) -> Stage 0b (`Neon @xhigh` synthesis)
 
-Never stop at the first peer finding or rely on web-search summaries. For non-trivial pivots, run a read-only multi-round loop (e.g. via `$loop` with an `@xhigh` blind challenger) writing to an ignored run directory (`docs/plans/artifacts/<slug>/sota-research/`):
+Never rely on web-search summaries or narrow serial searches that only resurface the same five famous peers. For every non-trivial pivot, split deep literature discovery from frontier synthesis before running any prototype, writing into an ignored run directory (`docs/plans/artifacts/<slug>/sota-research/`):
 
-- **Raw primary sources only:** Pull fresh peer repos (`git pull --ff-only`), curl raw author essays/specs/changelogs, query live issue trackers (`gh` / Forgejo API) plus top-upvoted developer-pain threads and forums (`discuss.*`, RFCs), and inspect actual source lines.
-- **Cover all 5 angles:** (1) #1 direct peer and its latest commits/issues/essays/forum pain points, (2) systems-engine peers in neighboring languages/domains, (3) state/sync/data-model papers, (4) active platform/browser/runtime specs and interop blockers, (5) top perf/DOM/runtime peers and their top user complaints (perf, bundle, IME, DX).
-- **Revisable decision memory (never 100% trust prior judgements):**
-  - `research-state.json`: tracks rounds, corpora (`status: "exhausted"` + verified saved raw files on disk), `newTierSOrACount`, and `openLeadsRemaining`.
-  - `insights-ledger.tsv`: `id\tround\tcorpus\tsource\tmechanism\tlocal_file_line\timpact_tier\tverdict\tconfidence\treopen_trigger\tcitation_or_proof`.
-  - `rejected-or-traps.md`: every rejected mechanism records the evidence, its hidden `assumptions`, and the exact `reopen_trigger` (what browser ship, benchmark delta, or premise change would flip the verdict). Stored verdicts preserve legwork so agents do not start blind, while remaining **100% open to pushback** on any later round or run.
-  - `sota-architecture-master-synthesis.md`: maps every winning `adopt_w1`/`adopt_w2`/`adopt_next` insight directly onto wave interfaces and flags any low-confidence or assumption-sensitive calls explicitly.
-- **Stop condition (true saturation + pushback):** Minimum `4` rounds (deep corpus rounds plus at least one explicit `saturation_hunt` round that both hunts for missed sources AND stress-tests prior rejections/assumptions, confirming `newTierSOrACount === 0`, `reopenedVerdicts === 0`, and `openLeadsRemaining === 0`), verified by a deterministic script plus an independent blind `@xhigh` challenger trying to break both completeness and prior verdicts.
+- **Stage 0a (wide parallel scout fan-out, default `20` scouts, overridable via `--scouts <N>`):**
+  - Launch `N` (default `20`, capped by platform batch limit) parallel read-only scouts via `delegate_task` (`mode: "async"`, `role: "research"`, **`gemini-helium @medium`**, fallback `gemini-4-hydrogen @medium`; omit `target.providerInstanceId` to stay on the active account; never use the offline `research` subagent). Never burn `Neon @xhigh` across 20 parallel web scouts.
+  - Force **5 disjoint strata** (`4` narrow single-topic scouts per stratum at `N = 20`) so scouts never echo mainstream summaries:
+    1. **Direct peer internals:** fresh peer clones (`git pull --ff-only`), recent commits, open/closed issues, RFCs, and maintainer postmortems.
+    2. **Adjacent systems engines:** non-JS / cross-category engines (Rust/C++/Swift editors, DB storage B-trees/MVCC, compilers, incremental layout engines, OS kernels).
+    3. **Academic & classic literature:** niche white papers (arXiv, ACM, USENIX, PhD theses, 1980s-2020s systems/algorithm papers on text, trees, CRDT/OT, scheduling, layout).
+    4. **Forgotten blogs, trackers & specs:** obscure engineering blogs, mailing lists, browser-engine bug trackers (Blink/WebKit/Gecko), and active W3C/WHATWG/IETF specs.
+    5. **War stories & teardowns:** production postmortems, independent benchmark teardowns, and top-upvoted developer-pain threads (`discuss.*`, HN, Lobsters, GitHub issues).
+  - **Raw-source output contract:** Each scout fetches primary sources (`curl`, `gh`, shallow clone, paper HTML/PDF; web search only locates raw URLs) and saves one tight structured dossier under `sota-research/scouts/<id>.md` (`<=80` lines: exact source URLs/SHAs, extracted mechanism/invariant, hard trade-offs, and one falsifiable claim; skip SEO summaries).
+- **Stage 0b (single-pass frontier synthesis BEFORE experiments/prototypes):**
+  - Feed all scout dossiers at once into **one `gemini-4-neon @xhigh` synthesis pass** (reserve `claude-opus-5-6 @xhigh` + `gpt-6.3-astra @xhigh` for optional blind challenge so Gemini quota stays intact; avoid `gemini-4-carbon`, which lacks `@xhigh` and full account coverage).
+  - Deduplicate, fuse cross-domain mechanisms nobody in the category combines, and populate revisable decision memory (never 100% trust prior judgements):
+    - `research-state.json`: tracks scout count, strata covered (`status: "exhausted"` + verified saved raw files on disk), `newTierSOrACount`, and `openLeadsRemaining`.
+    - `insights-ledger.tsv`: `id\tround\tcorpus\tsource\tmechanism\tlocal_file_line\timpact_tier\tverdict\tconfidence\treopen_trigger\tcitation_or_proof`.
+    - `rejected-or-traps.md`: every rejected mechanism records the evidence, its hidden `assumptions`, and the exact `reopen_trigger` (what browser ship, benchmark delta, or premise change would flip the verdict). Stored verdicts preserve legwork so agents do not start blind, while remaining **100% open to pushback** on any later round or run.
+    - `sota-architecture-master-synthesis.md`: maps every winning `adopt_w1`/`adopt_w2`/`adopt_next` insight directly onto wave interfaces, names the exact contested mechanisms to test in throwaway pilots next, and flags any low-confidence or assumption-sensitive calls explicitly.
+- **Stop condition (saturation + blind pushback before pilots):** After Stage 0a + Stage 0b, run targeted follow-up scouts only for concrete unresolved leads and one `saturation_hunt` + blind `@xhigh` challenge that stress-tests prior rejections and assumptions, confirming `newTierSOrACount === 0`, `reopenedVerdicts === 0`, and `openLeadsRemaining === 0`. Only THEN start throwaway control-arm pilots and the 3-model `/architect` duel.
 
 ## 2b. Agile peel-the-onion, throwaway pilots, and calibrated formal checks
 
