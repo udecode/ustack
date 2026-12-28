@@ -55,6 +55,7 @@ export interface PandoraContext {
   attachPhase: 'fresh' | 'wait_confess' | 'wait_exec';
   runAudit: boolean;
   runScout: boolean;
+  scouts: number;
   productTasteDenied: boolean;
 }
 

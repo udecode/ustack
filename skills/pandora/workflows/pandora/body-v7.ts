@@ -89,6 +89,7 @@ export function makePandoraBody() {
       attachPhase,
       runAudit: payload.review ?? payload.audit ?? true,
       runScout: payload.scout ?? true,
+      scouts: Math.max(0, Math.trunc(payload.scouts ?? 20)),
       productTasteDenied: /\bproductTaste:\s*deny\b/i.test(init.policyTable),
     };
 

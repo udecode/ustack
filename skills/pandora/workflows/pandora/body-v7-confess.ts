@@ -148,6 +148,7 @@ export function runConfessPhase(args: {
           lastDiffStat: state.lastDiffStat, lastCommitMsg: state.lastCommitMsg,
           researchHints: payload.researchHints ?? '', round, visionDigest: ctx.visionDigest,
           consecutiveStallRounds: state.consecutiveStallRounds,
+          scouts: ctx.scouts,
         };
         const scoutBrief =
           state.activeMode === 'converge'
@@ -161,7 +162,7 @@ export function runConfessPhase(args: {
           runtimeMode: 'full-access',
           title: `🔭 pandora-scout r${round}`,
           returns: ScoutSchema,
-          timeout: '25 minutes',
+          timeout: '35 minutes',
         });
         if (scoutAttempt.outcome === 'done') {
           roundScout = scoutAttempt.value;

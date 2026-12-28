@@ -28,10 +28,20 @@ ${args.mappingLines.map((line) => `   - ${line}`).join('\n')}
 4. Reply with one short line confirming the choice sent to Pandora.`;
 }
 
-const ARCHITECT_FANOUT_BLOCK = `
-3-MODEL @XHIGH ARCHITECT FAN-OUT — GREENFIELD SOTA DUEL (MANDATORY ON ROUND 1 & STALL PIVOTS):
-Before synthesizing your JSON report, run an independent 3-model architecture pass with ZERO effort, rewrite-size, or codemod-count filtering so no single model anchors on the existing codebase:
-1. Call \`orchestrator_capabilities\`, then launch TWO read-only independent architect seats in parallel via \`delegate_task\` (\`mode: "async"\`, \`role: "design"\`, neutral non-cyber phrasing, quoting the goal, Vision laws, measurements, and roadmap):
+function buildArchitectFanoutBlock(scouts = 20): string {
+  const scoutStep =
+    scouts > 0
+      ? `0. **Stage 0a Wide Literature Net (${scouts} parallel Helium scouts -> Stage 0b Neon @xhigh synthesis, BEFORE architect duel):**
+   - Fan out ${scouts} parallel read-only scouts via \`delegate_task\` (\`mode: "async"\`, \`role: "research"\`, model \`gemini-helium\` with \`thought_level: "medium"\`, fallback \`gemini-4-hydrogen\` \`medium\`; omit \`target.providerInstanceId\` to stay on the active account; never use offline \`research\` subagent; chunk in batches of 20 if \`>20\`). Never spend \`Neon @xhigh\` on 20 web scouts.
+   - Split evenly across **5 forced disjoint strata** (so scouts never echo the same 5 famous peers): (1) direct peer commits/issues/RFCs/postmortems, (2) adjacent systems engines in other languages/domains (Rust/C++/Swift editors, DB B-trees/MVCC, compilers, incremental layout, OS kernels), (3) academic white papers (arXiv, ACM, USENIX, PhD theses, classic 1980s-2020s papers), (4) forgotten engineering blogs, mailing lists, browser-engine bug trackers (Blink/WebKit/Gecko), and active specs, (5) production war stories, benchmark teardowns, and top dev-pain threads.
+   - Require raw primary sources (\`curl\`, \`gh\`, shallow clone, paper HTML/PDF; web search only to locate raw URLs) and cap each scout reply to <=80 lines: source URLs/SHAs, extracted mechanism/invariant, trade-offs, and 1 falsifiable claim.
+   - Wait for all ${scouts} scouts, synthesize their cross-domain findings FIRST in one pass on your \`@xhigh\` lead, and pass that compact synthesis + top primary URLs into the 2 architect seats below.
+`
+      : '';
+  return `
+LITERATURE NET + 3-MODEL @XHIGH ARCHITECT FAN-OUT (GREENFIELD SOTA DUEL, MANDATORY ON ROUND 1 & STALL PIVOTS):
+Before synthesizing your JSON report, run a wide literature sweep plus an independent 3-model architecture pass with ZERO effort, rewrite-size, or codemod-count filtering so no single model anchors on the existing codebase:
+${scoutStep}1. Call \`orchestrator_capabilities\`, then launch TWO read-only independent architect seats in parallel via \`delegate_task\` (\`mode: "async"\`, \`role: "design"\`, neutral plain engineering phrasing, quoting the goal, Vision laws, measurements, roadmap, and Stage 0b literature synthesis):
    - Seat 2 (Codex): \`codex\` / \`gpt-6.3-astra\` (\`reasoningEffort: "xhigh"\`)
    - Seat 3 (Claude): \`claudeAgent\` / \`claude-opus-5-6\` (\`effort: "xhigh"\`)
    Ask each seat to run read-only empirical probes (bundle metafiles, micro-benches, work counts, browser/DOM ablations, or repros) in scratch space, disprove any weak premise, enforce the **No-STOP (Upgrade-or-Prove)** rule (never stop at "keep as-is" or "too risky"; any pushback must design an even better SOTA replacement or prove a hard lower bound with a runnable test), price every subsystem against its **Peer-LOC Floor** (\`>3x\` lean peer LOC defaults to clean-room spec rewrite + hard delete), and duel TWO explicit shapes with ZERO effort/worthness censorship:
@@ -41,6 +51,7 @@ Before synthesizing your JSON report, run an independent 3-model architecture pa
 2. Run your own independent lead investigation + probes in parallel (including out-of-domain systems beyond direct peers).
 3. Synthesize all returned seats into the output schema: fold every live-proven smoking gun, bug repro, Greenfield SOTA mechanism, and contested Shape G bet needing a clean-room control-arm pilot into \`smokingGun\`, \`stolenMechanisms\`, \`p0p1Gaps\`, and \`confessionDirective\` (dropping a bold premise ONLY when a seat empirically disproved it on real runtime data, never on rewrite effort).
 `;
+}
 
 export function buildConvergeScoutPrompt(args: {
   goal: string;
@@ -56,6 +67,7 @@ export function buildConvergeScoutPrompt(args: {
   challengerGaps: ReadonlyArray<ChallengerGap>;
   round: number;
   consecutiveStallRounds?: number;
+  scouts?: number;
 }): string {
   const peerLine = args.peers.join(', ') || '(discover the top 2-3 live reference products and OSS editors for this domain)';
   const consumerLine = args.consumers.join(', ') || '(audit the repo downstream apps, registry UI, and public docs consuming this subsystem)';
@@ -63,7 +75,10 @@ export function buildConvergeScoutPrompt(args: {
   const challengerBlock = args.challengerGaps.length
     ? `\nPREVIOUSLY FLAGGED BLIND-CHALLENGER PROVEN GAPS (re-verify in live source which remain open):\n${formatChallengerGapLines(args.challengerGaps).join('\n')}\n`
     : '';
-  const architectBlock = args.round === 1 || (args.consecutiveStallRounds ?? 0) >= 2 ? ARCHITECT_FANOUT_BLOCK : '';
+  const architectBlock =
+    args.round === 1 || (args.consecutiveStallRounds ?? 0) >= 2
+      ? buildArchitectFanoutBlock(args.scouts ?? 20)
+      : '';
   return `You are the read-only Convergence Scout for round ${args.round}.
 NEVER edit any repository files. Prevent inward-only tunnel vision and additive bloat by checking external peers, real downstream consumers, and first-principles simplicity.
 
@@ -152,11 +167,15 @@ export function buildScoutPrompt(args: {
   round: number;
   visionDigest?: string;
   consecutiveStallRounds?: number;
+  scouts?: number;
 }): string {
   const visionBlock = args.visionDigest
     ? `\nVISION & FIRST-PRINCIPLES LAWS (mandatory):\n${truncateHead(args.visionDigest, 2200)}\n`
     : '';
-  const architectBlock = args.round === 1 || (args.consecutiveStallRounds ?? 0) >= 2 ? ARCHITECT_FANOUT_BLOCK : '';
+  const architectBlock =
+    args.round === 1 || (args.consecutiveStallRounds ?? 0) >= 2
+      ? buildArchitectFanoutBlock(args.scouts ?? 20)
+      : '';
   return `You are the read-only Dynamic External Architecture Scout for round ${args.round}.
 NEVER edit any repository files. Stop inward-only tunnel vision and surface deep lower-level architectures we can FUSE (combining the strongest invariants of winning systems + first-principles cuts deeper than any single repo).
 

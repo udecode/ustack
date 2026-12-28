@@ -71,6 +71,7 @@ export const PayloadSchema = Schema.Struct({
   review: OptBool,
   audit: OptBool,
   scout: OptBool,
+  scouts: OptNum,
   researchHints: OptStr,
   builderModel: OptModel,
   workerModel: OptModel,
