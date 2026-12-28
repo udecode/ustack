@@ -108,7 +108,27 @@ Encode these mechanical gates into the wave verifier **before** Wave 1 edits cod
 3. **Fast cross-browser / platform failure-cluster canary:** Run the targeted specs covering top real platform failure clusters (e.g. WebKit + Firefox + mobile) pre-land on every wave instead of waiting for closeout.
 4. **Runtime perf canary + mid-pivot peer speed check + hillclimb:** Run a 1-round perf smoke pre-land on every wave, a targeted 5-to-10-min solo peer runtime check after major structural cuts, and a dedicated runtime-perf hillclimb pass before locking final ratchets whenever any lane is `>1.25x` behind the #1 peer (saving the full multi-suite `--docs` run for final publish).
 5. **Full async-CI failure slice pre-land:** Every suite that can revert trunk post-land runs blocking before landing.
-6. **One-concern waves + challenge-before-land:** Keep each wave to one primary architectural concern: never combine a multi-thousand-callsite AST codemod with aggressive bundle/LOC diet caps in one loop. Workers commit to their wave branch only (never run `land.mjs` before challenge); only after local gates AND blind `@xhigh` challenge (`done: true`) + live metafile X-ray pass does the branch land directly onto trunk (`land.mjs` / PR), with a hard 2-round stop per wave and automatic supervisor wake on `challenge.done === false`.
+6. **One-concern waves + challenge-before-land:** Keep each wave to one primary architectural concern: never combine a multi-thousand-callsite AST codemod with aggressive bundle/LOC diet caps in one loop. Workers commit to their wave branch only (never run `land.mjs` before challenge); only after local gates AND blind `@max` cross-model challenge (`done: true`) + live metafile X-ray pass does the branch land directly onto trunk (`land.mjs` / PR), with a hard 2-round stop per wave and automatic supervisor wake on `challenge.done === false`.
+
+## 4b. Cutover model tiering, zero-sidecar AST gates, and mid-flight third-eye audit
+
+1. **Model and effort tiering (throughput without shortcuts):**
+   - **Deep engine rewrites and zero-shortcut hard cuts (kernel, codecs, sync, DOM/React):** Run on `claude-opus-5-6 @xhigh` or `gpt-6.3-astra @xhigh` (parallelize disjoint hard cuts across the two providers). Avoid `@max` on long coding waves where repeated self-fuzzing stalls wall-clock throughput, and avoid fast `@high` lanes on open-ended multi-subsystem engine replacements where shadow sidecars sneak past green tests.
+   - **Short blind cross-model diff reviews before `land.mjs`:** Run at `@max` on the opposite provider from the builder. Read-only diff review is bounded, so top effort pays off fast and catches real release blockers.
+   - **Bounded consumer waves once frozen contracts and AST guards live on trunk:** Fan out in parallel on `gemini-4-neon @xhigh` for stateful/complex domains (review ledgers, rich bidirectional codecs) and `gemini-4-neon @high` for mechanical caller, template, and migration waves, still gated by cross-model blind review before landing.
+2. **Zero-legacy-leftover law and AST zero-sidecar gate:**
+   - Delete every displaced legacy engine in the cut; never leave old engines behind "for safety" and never raise existing size ratchets to hide un-deleted code.
+   - Ship an AST binding verifier (`bindings.mjs` or equivalent) that enforces live factory wiring at declared host sites and fails on: detached or hidden mirror hosts (`mirrorHost` or off-DOM `createElement('div')` mounts), `try/catch` fallbacks around the new engine, discarded handles, or empty no-op `Program`/hook stubs (`admit: () => null`, `before: () => {}`, `after: () => {}`).
+   - Tree-shake optional distributed, review, and grid modules out of minimal local entrypoints (`openSession <= 20 KiB` class) before wiring `core` so single-user builds stay well below unchanged size caps and only pay for collaboration, review, or grid when imported.
+3. **Un-fakeable slice ordering for multi-engine swaps:**
+   - Never throw five interdependent engine replacements (`core` + `history` + `sync` + `dom` + `react`) into a single worker prompt. Sequence cuts so each slice unblocks clean deletion of the next without keeping legacy shims alive:
+     1. Decouple minimal session bundle + wire and delete legacy `core`/`history` storage and stacks.
+     2. Wire `sync` (`openAuthority`, `connectReplica`) + review ledger (`openLedger`) and delete legacy OT/rebase engines (`core/ot/`, replay/rebase loops).
+     3. Collapse now-unpinned duplicate `core` validator, session, pipeline, and step-mapping wrappers under unchanged bundle and substrate LOC ratchets.
+     4. Cut `view`/`dom`/`react` onto the mounted view kernel and delete the legacy DOM engine.
+4. **Mandatory coordinator mid-flight third-eye code audit (do not wait for the owner):**
+   - Never trust `"tests pass"` progress messages during a long cutover wave. Mid-run, inspect live code directly: `git diff --shortstat`, per-owner production LOC (`wc -l` excluding tests), and `rg` around actual factory wiring sites (`openSession`, `openAuthority`, `mount`) reading 30 lines of surrounding code.
+   - If a worker mounts into a detached mirror host, wraps the new engine in `try/catch`, passes empty dummy hooks, or grows total engine LOC while keeping legacy engines active: **cancel immediately**, preserve clean salvageable files on disk, and relaunch a narrower single-boundary slice with the AST zero-sidecar check enforced from step 1.
 
 ## 5. Commercial and product guardrail
 
