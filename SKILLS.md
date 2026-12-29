@@ -18,7 +18,7 @@
 | Skill | Purpose |
 | --- | --- |
 | [clip](skills/clip/SKILL.md) | Record, check and render demo clips or stacked before-and-after images/clips for chat, team posts, social posts, or bug repros. Use before recording any app clip or attaching before/after screenshots. |
-| [launch-film](skills/launch-film/SKILL.md) | Produce studio-grade product launch films and multi-clip X launch threads by dissecting fresh top launches, directing on real mounted UI with Claude-style airy kinetic framing, and looping blind critiques to 60 fps masters. Use for /launch-film, flagship launch videos, studio-grade product trailers, X launch threads, or grading a launch cut against current benchmarks. |
+| [launch-film](skills/launch-film/SKILL.md) | Produce studio-grade product launch films, raw zero-music technical explainers, and multi-clip X launch threads by dissecting fresh top launches, directing on real mounted UI, and looping blind QA plus full-audio watches to 60 fps masters. Use for /launch-film, flagship launch videos, raw architectural explainers, X launch threads, or grading a launch cut against current benchmarks. |
 | [video-transcripts](skills/video-transcripts/SKILL.md) | Extract one-frame-per-second stills, contact sheets, and speech audio from a local or linked video, transcribe them with the active agent or subagent (or unmodified headless agy from CLI runtimes), and verify the transcript against the frames. |
 
 ## Workflow (5)
