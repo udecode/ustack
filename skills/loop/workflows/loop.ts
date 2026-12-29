@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, resolve } from 'node:path';
 
@@ -26,6 +26,12 @@ const PayloadSchema = Schema.Struct({
   workerThreadId: Schema.optional(Schema.String),
   runDir: Schema.optional(Schema.String),
   goalCmd: Schema.optional(Schema.String),
+  scoreCmd: Schema.optional(Schema.String),
+  scoreDirection: Schema.optional(Schema.String),
+  scoreTarget: Schema.optional(Schema.Number),
+  minImprovementPct: Schema.optional(Schema.Number),
+  plateauRounds: Schema.optional(Schema.Number),
+  pruneWorktreeOnExit: Schema.optional(Schema.Boolean),
   maxIterations: Schema.optional(Schema.Number),
   maxChallenges: Schema.optional(Schema.Number),
   peers: Schema.optional(Schema.Array(Schema.String)),
@@ -832,6 +838,162 @@ export async function waitForActiveWorktreeJobs(
   }
 }
 
+export type ScoreDirection = 'higher' | 'lower';
+
+export type ScoreState = {
+  baseline: number | null;
+  best: number | null;
+  last: number | null;
+  consecutiveFlatRounds: number;
+  direction: ScoreDirection;
+  minImprovementPct: number;
+  plateauRounds: number;
+  target: number | null;
+};
+
+export function normalizeScoreDirection(raw: string | undefined): ScoreDirection {
+  return raw?.trim().toLowerCase() === 'higher' ? 'higher' : 'lower';
+}
+
+export function parseScoreOutput(output: string): number | null {
+  const clean = output.replace(/\x1b\[[0-9;]*m/g, '');
+  const lines = clean
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    const tagged = /(?:^|[\s,{])score\s*[:=]\s*(-?\d+(?:\.\d+)?)/i.exec(line);
+    if (tagged) {
+      const n = Number(tagged[1]);
+      if (Number.isFinite(n)) return n;
+    }
+    if (line.startsWith('{') && line.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        for (const key of ['score', 'metric', 'value']) {
+          const val = parsed[key];
+          if (typeof val === 'number' && Number.isFinite(val)) return val;
+        }
+      } catch {}
+    }
+  }
+  const tail = lines[lines.length - 1];
+  if (!tail) return null;
+  const nums = tail.match(/-?\d+(?:\.\d+)?/g);
+  if (!nums || nums.length === 0) return null;
+  const lastNum = Number(nums[nums.length - 1]);
+  return Number.isFinite(lastNum) ? lastNum : null;
+}
+
+export function evaluateScoreStep(
+  state: ScoreState,
+  currentScore: number
+): {
+  nextState: ScoreState;
+  improved: boolean;
+  deltaPct: number | null;
+  targetMet: boolean;
+  plateauTriggered: boolean;
+  summary: string;
+} {
+  const baseline = state.baseline ?? currentScore;
+  const prevBest = state.best;
+  let improved = false;
+  let deltaPct: number | null = null;
+
+  if (prevBest === null) {
+    improved = true;
+    deltaPct = 0;
+  } else {
+    const rawGain =
+      state.direction === 'higher' ? currentScore - prevBest : prevBest - currentScore;
+    if (prevBest !== 0) {
+      deltaPct = (rawGain / Math.abs(prevBest)) * 100;
+      improved =
+        state.minImprovementPct > 0
+          ? deltaPct >= state.minImprovementPct
+          : rawGain > 0;
+    } else {
+      improved = rawGain > 0;
+      deltaPct = improved ? 100 : rawGain < 0 ? -100 : 0;
+    }
+  }
+
+  const best = improved ? currentScore : prevBest ?? currentScore;
+  const consecutiveFlatRounds = improved ? 0 : state.consecutiveFlatRounds + 1;
+  const targetMet =
+    state.target === null
+      ? true
+      : state.direction === 'higher'
+        ? currentScore >= state.target
+        : currentScore <= state.target;
+  const plateauTriggered =
+    state.plateauRounds > 0 && consecutiveFlatRounds >= state.plateauRounds;
+
+  const deltaLabel =
+    deltaPct === null ? 'n/a' : `${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(2)}%`;
+  const summary = `score=${currentScore} (best=${best}, baseline=${baseline}, gain=${deltaLabel}, flat=${consecutiveFlatRounds}/${state.plateauRounds}${state.target !== null ? `, target=${state.target}` : ''})`;
+
+  return {
+    nextState: {
+      ...state,
+      baseline,
+      best,
+      last: currentScore,
+      consecutiveFlatRounds,
+    },
+    improved,
+    deltaPct,
+    targetMet,
+    plateauTriggered,
+    summary,
+  };
+}
+
+export async function pruneCleanLandedWorktree(args: {
+  projectRoot: string;
+  worktreePath: string;
+  baseRef: string;
+  branch: string;
+  execFn?: ExecFn;
+}): Promise<{ pruned: boolean; reason: string }> {
+  const execFn = args.execFn ?? execAsync;
+  if (!args.worktreePath) return { pruned: false, reason: 'missing-worktree' };
+  const resolvedRoot = normalizeRealPath(args.projectRoot);
+  const resolvedWt = normalizeRealPath(args.worktreePath);
+  if (resolvedWt === resolvedRoot) return { pruned: false, reason: 'main-checkout' };
+  if (!existsSync(args.worktreePath)) return { pruned: true, reason: 'already-removed' };
+
+  const dirty = await checkDirtyWorktree(args.worktreePath, execFn);
+  if (dirty.dirty) return { pruned: false, reason: 'dirty-worktree' };
+
+  const headRes = await execFn('git', ['rev-parse', 'HEAD'], args.worktreePath, 15_000);
+  const headSha = headRes.stdout.trim();
+  if (headRes.exitCode !== 0 || !headSha) return { pruned: false, reason: 'no-head' };
+
+  const ancRes = await execFn(
+    'git',
+    ['merge-base', '--is-ancestor', headSha, args.baseRef],
+    args.worktreePath,
+    15_000
+  );
+  if (ancRes.exitCode !== 0) return { pruned: false, reason: 'unlanded' };
+
+  const rmRes = await execFn(
+    'git',
+    ['worktree', 'remove', args.worktreePath],
+    args.projectRoot,
+    30_000
+  );
+  if (rmRes.exitCode !== 0) return { pruned: false, reason: 'worktree-remove-failed' };
+
+  if (args.branch && args.branch !== 'main' && args.branch !== 'next') {
+    await execFn('git', ['branch', '-d', args.branch], args.projectRoot, 15_000);
+  }
+  return { pruned: true, reason: 'pruned' };
+}
+
 function makeLoopBody() {
   return Effect.fn(function* (payload: typeof PayloadSchema.Type, run?: { readonly id?: string }) {
     const projectRoot = resolve(payload.project);
@@ -846,6 +1008,16 @@ function makeLoopBody() {
     let workerThread = payload.workerThreadId ? { threadId: payload.workerThreadId } : undefined;
     let feedback = '';
     let challengePass = 0;
+    let scoreState: ScoreState = {
+      baseline: null,
+      best: null,
+      last: null,
+      consecutiveFlatRounds: 0,
+      direction: normalizeScoreDirection(payload.scoreDirection),
+      minImprovementPct: payload.minImprovementPct ?? 0,
+      plateauRounds: payload.plateauRounds ?? 2,
+      target: payload.scoreTarget ?? null,
+    };
 
     const resolveWorktreeFromThread = (stepLabel: string, threadId: string) =>
       step(stepLabel, { returns: MetaSchema }, Effect.tryPromise(async () => {
@@ -864,6 +1036,26 @@ function makeLoopBody() {
     yield* title(`🔁 Loop: ${slug}`);
     yield* tags(['loop', slug]);
     yield* step('init', { returns: Schema.Void }, Effect.sync(() => { mkdirSync(runDir, { recursive: true }); }));
+
+    if (payload.scoreCmd) {
+      const baseline = yield* step(
+        'score-baseline',
+        { returns: ShellResultSchema },
+        Effect.tryPromise(() => runShell(payload.scoreCmd!, worktreePath || projectRoot))
+      );
+      if (baseline.exitCode === 0) {
+        const parsedBase = parseScoreOutput(baseline.output);
+        if (parsedBase !== null) {
+          scoreState = { ...scoreState, baseline: parsedBase, best: parsedBase, last: parsedBase };
+          yield* step('save-score-baseline', { returns: Schema.Void }, Effect.sync(() => {
+            appendFileSync(
+              resolve(runDir, 'score-history.jsonl'),
+              `${JSON.stringify({ iter: 0, score: parsedBase, baseline: parsedBase, best: parsedBase, at: new Date().toISOString() })}\n`
+            );
+          }));
+        }
+      }
+    }
 
     for (let iter = 1; iter <= maxIterations; iter += 1) {
       const stopNow = yield* step(`controls-${iter}`, { returns: Schema.Struct({ stop: Schema.Boolean, max: Schema.Number }) }, Effect.sync(() => ({
@@ -954,6 +1146,7 @@ function makeLoopBody() {
                 `Follow pstack normally for reviews, verification, and landing.`,
                 `Goal:\n${payload.goal}`,
                 payload.goalCmd ? `Verification gate (must exit 0): \`${payload.goalCmd}\`` : '',
+                payload.scoreCmd ? `Score command (${scoreState.direction} is better${scoreState.baseline !== null ? `, baseline=${scoreState.baseline}` : ''}${scoreState.target !== null ? `, target=${scoreState.target}` : ''}): \`${payload.scoreCmd}\`` : '',
                 payload.peers?.length ? `Reference peers to beat or learn from: ${payload.peers.join(', ')}` : '',
                 `Commit cleanly on \`${branch}\` (and land if requested in the goal) before finishing your turn.`,
               ].filter(Boolean).join('\n\n')
@@ -1047,6 +1240,41 @@ function makeLoopBody() {
         }
       }
 
+      if (payload.scoreCmd) {
+        const scored = yield* step(
+          `score-${iter}`,
+          { returns: ShellResultSchema },
+          Effect.tryPromise(() => runShell(payload.scoreCmd!, worktreePath || projectRoot))
+        );
+        if (scored.exitCode !== 0) {
+          feedback = `\`${payload.scoreCmd}\` failed (exit ${scored.exitCode}):\n\`\`\`\n${scored.output}\n\`\`\``;
+          continue;
+        }
+        const parsedScore = parseScoreOutput(scored.output);
+        if (parsedScore !== null) {
+          const evalRes = evaluateScoreStep(scoreState, parsedScore);
+          scoreState = evalRes.nextState;
+          yield* step(`save-score-${iter}`, { returns: Schema.Void }, Effect.sync(() => {
+            appendFileSync(
+              resolve(runDir, 'score-history.jsonl'),
+              `${JSON.stringify({ iter, score: parsedScore, best: scoreState.best, deltaPct: evalRes.deltaPct, improved: evalRes.improved, flat: scoreState.consecutiveFlatRounds, at: new Date().toISOString() })}\n`
+            );
+          }));
+          if (evalRes.plateauTriggered) {
+            scoreState = { ...scoreState, consecutiveFlatRounds: 0 };
+            feedback = [
+              `PLATEAU PIVOT (${evalRes.summary}): ${scoreState.plateauRounds} consecutive flat/regressed rounds.`,
+              `Stop making small local tweaks. Run a fresh \`$sota\` Stage 0a/0b literature & peer scout pass right now (build a Rosetta-Stone jargon table, search non-SEO sources like Marginalia, Clew, OpenAlex reverse citations, HN Algolia, and 2-hop engineer link graphs, and inspect top peers), diagnose the root architectural wall, and execute a structural cut or mechanism swap.`,
+            ].join('\n\n');
+            continue;
+          }
+          if (!evalRes.targetMet) {
+            feedback = `Score check after round ${iter}: ${evalRes.summary}. Target not met yet; inspect the primary bottleneck and push the next structural win.`;
+            continue;
+          }
+        }
+      }
+
       if (planEachRound && (resumeDirtyOnStart || (roundPlan && !roundPlan.done))) {
         const summaryLabel = roundPlan?.summary ?? 'in-progress round resumed and settled';
         feedback = `Completed round ${iter}: ${summaryLabel}. Re-read fresh live state and plan the next highest-leverage slice, or return done=true if saturated.`;
@@ -1082,6 +1310,21 @@ function makeLoopBody() {
         }
       }
 
+      if (payload.pruneWorktreeOnExit && worktreePath) {
+        yield* step(
+          'prune-worktree',
+          { returns: Schema.Struct({ pruned: Schema.Boolean, reason: Schema.String }) },
+          Effect.tryPromise(() =>
+            pruneCleanLandedWorktree({
+              projectRoot,
+              worktreePath,
+              baseRef,
+              branch,
+            })
+          )
+        );
+      }
+
       return { status: 'goal_met', iterations: iter, challenges: challengePass, worktreePath };
     }
 
@@ -1093,4 +1336,6 @@ workflow('loop', { version: 1, payload: PayloadSchema }, makeLoopBody());
 
 workflow('loop', { version: 2, payload: PayloadSchema }, makeLoopBody());
 
-export default workflow('loop', { version: 3, payload: PayloadSchema }, makeLoopBody());
+workflow('loop', { version: 3, payload: PayloadSchema }, makeLoopBody());
+
+export default workflow('loop', { version: 4, payload: PayloadSchema }, makeLoopBody());

@@ -11,7 +11,7 @@ const upstream = JSON.parse(readFileSync(join(root, 'upstream-skills.json'), 'ut
 const groups = {
   'Review': ['bill-guard', 'blind-arena', 'skill-audit', 'check-audit', 'retro', 'sota'],
   'Communication': ['clip', 'launch-film', 'video-transcripts'],
-  'Workflow': ['loop', 'pandora', 'passwords', 'redo', 'start'],
+  'Workflow': ['loop', 'passwords', 'redo', 'start'],
   'Maintenance': ['cleanup', 'migrate-t3', 'sync-pstack'],
   'Monitoring': ['mac-watchdog', 'pstack-doctor', 'pstack-pulse'],
 };
@@ -22,7 +22,6 @@ const requirements = {
   'check-audit': ['Node.js 22+'],
   retro: ['Node.js 22+ and Git; optional sibling skill-audit/check-audit scanners, T3 CLI, and launchctl'],
   loop: ['Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/loop.ts)'],
-  pandora: ['Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/pandora.ts)'],
   passwords: ['macOS login Keychain, 1Password CLI and an account with service-account access; authorized browser or native-app controls that can consume credentials without exposing them'],
   clip: ['Bun, ffmpeg and ffprobe; Chromium for playwright-core, which the skill installs on first use'],
   'launch-film': ['Node.js 22+, ffmpeg, ffprobe, and Gemini API access (or 1Password CLI via passwords) plus multi-model T3 Code delegation (`claude-opus-5-6` and `gpt-6.3-astra`)'],

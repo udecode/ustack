@@ -44,19 +44,22 @@ done
 find packages/*/src -type f \( -name '*.ts' -o -name '*.tsx' \) ! -name '*.test.*' ! -name '*.spec.*' -exec wc -l {} + | sort -rn | head -n 30
 ```
 
-## 2. Stage 0a (20 parallel literature scouts) -> Stage 0b (`Neon @xhigh` synthesis)
+## 2. Stage 0a (20 entropy-seeded literature scouts) -> Stage 0b (`Neon @xhigh` synthesis)
 
-Never rely on web-search summaries or narrow serial searches that only resurface the same five famous peers. For every non-trivial pivot, split deep literature discovery from frontier synthesis before running any prototype, writing into an ignored run directory (`docs/plans/artifacts/<slug>/sota-research/`):
+Never rely on web-search summaries or narrow serial searches that only resurface the same five famous peers and post-2022 SEO slop. For every non-trivial pivot (or `loop` plateau pivot), separate high-entropy literature discovery from frontier synthesis before running any prototype, writing into an ignored run directory (`docs/plans/artifacts/<slug>/sota-research/`):
 
+- **Pre-fanout Entropy Manifest (`sota-research/entropy-manifest.md`, kills mid-tail collapse):**
+  - Before launching scouts, write one compact **Rosetta-Stone jargon table** translating the target problem into 4-5 alien fields' native terms (Cowen's Law: e.g. editor tree/undo/OT -> DB MVCC/LSM/differential dataflow, compiler incremental red-green trees/salsa, game-engine ECS/archetypes, OS page caches) so scouts search unfamiliar literature instead of echoing prompt keywords.
+  - Assign every scout a **disjoint seed tuple**: `(stratum, alien jargon terms, era slice, primary index/endpoint)`. Split era slices explicitly between **pre-2022 classics** (`1980..2021` papers, theses, pre-LLM blogs) and **2024-2026 frontier** (recent commits, RFCs, browser trackers, new papers). Skip ungrounded random-token noise and never bypass paywalls.
 - **Stage 0a (wide parallel scout fan-out, default `20` scouts, overridable via `--scouts <N>`):**
   - Launch `N` (default `20`, capped by platform batch limit) parallel read-only scouts via `delegate_task` (`mode: "async"`, `role: "research"`, **`gemini-helium @medium`**, fallback `gemini-4-hydrogen @medium`; omit `target.providerInstanceId` to stay on the active account; never use the offline `research` subagent). Never burn `Neon @xhigh` across 20 parallel web scouts.
-  - Force **5 disjoint strata** (`4` narrow single-topic scouts per stratum at `N = 20`) so scouts never echo mainstream summaries:
+  - Force **5 disjoint strata** (`4` narrow single-topic scouts per stratum at `N = 20`):
     1. **Direct peer internals:** fresh peer clones (`git pull --ff-only`), recent commits, open/closed issues, RFCs, and maintainer postmortems.
-    2. **Adjacent systems engines:** non-JS / cross-category engines (Rust/C++/Swift editors, DB storage B-trees/MVCC, compilers, incremental layout engines, OS kernels).
-    3. **Academic & classic literature:** niche white papers (arXiv, ACM, USENIX, PhD theses, 1980s-2020s systems/algorithm papers on text, trees, CRDT/OT, scheduling, layout).
-    4. **Forgotten blogs, trackers & specs:** obscure engineering blogs, mailing lists, browser-engine bug trackers (Blink/WebKit/Gecko), and active W3C/WHATWG/IETF specs.
-    5. **War stories & teardowns:** production postmortems, independent benchmark teardowns, and top-upvoted developer-pain threads (`discuss.*`, HN, Lobsters, GitHub issues).
-  - **Raw-source output contract:** Each scout fetches primary sources (`curl`, `gh`, shallow clone, paper HTML/PDF; web search only locates raw URLs) and saves one tight structured dossier under `sota-research/scouts/<id>.md` (`<=80` lines: exact source URLs/SHAs, extracted mechanism/invariant, hard trade-offs, and one falsifiable claim; skip SEO summaries).
+    2. **Adjacent systems engines:** non-JS / cross-category engines (Rust/C++/Swift editors, DB storage B-trees/MVCC, compilers, incremental layout engines, OS kernels) searched strictly under Rosetta-Stone alien jargon.
+    3. **Academic & reverse-citation literature:** primary papers and PhD theses via `https://export.arxiv.org/api/query?search_query=...` and `https://api.openalex.org/works?search=...`; follow OpenAlex `cited_by_api_url` and `referenced_works` (reverse citations) to catch modern successors, replications, and refutations of classic mechanisms, plus `filetype:pdf` and `site:archive.org` for buried proceedings.
+    4. **Small-web blogs, link-graph walks, trackers & specs:** query independent non-SEO indexes (`https://marginalia-search.com/search?query=...`, `https://clew.se/search?q=...`), browser-engine bug trackers (Blink/WebKit/Gecko), mailing lists, and active W3C/WHATWG/IETF specs. Assign **2-3 dedicated Link-Graph Walkers** to skip keyword search entirely: start from one respected domain engineer's essay or paper and walk **2 hops outward** along their outbound links, references, and blogroll.
+    5. **War stories & teardowns:** production postmortems, independent benchmark teardowns, and top developer-pain threads via `https://hn.algolia.com/api/v1/search?query=...`, Lobsters, `discuss.*`, and GitHub issues, excluding SEO farms (`-site:medium.com -site:dev.to -site:geeksforgeeks.org`) on general web queries.
+  - **Raw-source output contract:** Each scout fetches primary sources (`curl`, `gh`, shallow clone, paper HTML/PDF; web search only locates raw URLs) and saves one tight structured dossier under `sota-research/scouts/<id>.md` (`<=80` lines: durable canonical URLs/DOIs/SHAs with zero ephemeral `?token=` links, extracted mechanism/invariant, hard trade-offs, and one falsifiable claim; skip SEO summaries).
 - **Stage 0b (single-pass frontier synthesis BEFORE experiments/prototypes):**
   - Feed all scout dossiers at once into **one `gemini-4-neon @xhigh` synthesis pass** (reserve `claude-opus-5-6 @xhigh` + `gpt-6.3-astra @xhigh` for optional blind challenge so Gemini quota stays intact; avoid `gemini-4-carbon`, which lacks `@xhigh` and full account coverage).
   - Deduplicate, fuse cross-domain mechanisms nobody in the category combines, and populate revisable decision memory (never 100% trust prior judgements):

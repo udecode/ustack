@@ -1,6 +1,6 @@
 # ustack skills
 
-20 skills: 20 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
+19 skills: 19 maintained in ustack, plus 0 unchanged upstream skills installed with named npx skills add commands. The engineering method (poteto-mode, its playbooks, the principle skills and pstack's review skills) comes from the pstack plugin, not from ustack. Methods load only when relevant; tool access is separate from installation.
 
 ## Review (6)
 
@@ -11,7 +11,7 @@
 | [skill-audit](skills/skill-audit/SKILL.md) | Audit custom skills, playbooks, AGENTS.md rules, coding/vision docs, sync-pstack assets, and pstack overrides for drift, overlap, dead routes, size bloat, and routing bloated coding prose to pstack:no-prose. |
 | [check-audit](skills/check-audit/SKILL.md) | Audit tests, landing speed, Local CI reliability, check tiers, verification hooks, and tooling scripts to cut bloat, flakes, and dead gates while keeping E2E, public boundary, and invariant coverage intact. |
 | [retro](skills/retro/SKILL.md) | Run an out-of-the-loop third-eye factory, codebase, or shipped-product audit (dynamic fact/dogfooding miners, Neon xhigh + cross-model judges, retro self-audit, interactive dashboard, and post-fix convergence loop) to catch bloat, missing gates, live UX/install breaks, and bold 50%+ cuts auto-/ceo misses. Use manually for /retro, /retro product, /factory-audit, "how is the queue / progress going? hhf", or "are we over-engineering?". |
-| [sota](skills/sota/SKILL.md) | Establish the Greenfield SOTA ceiling from zero (no worthness filter), run Stage 0a 20-scout literature research and Stage 0b synthesis, front-load a 3-model /architect panel to catch major misses before writing code, prove surviving bets in parallel 2-round control-arm pilots and formal checks, lock a hard freeze, and ship direct-to-trunk waves with Shift-Left gates. Use for /sota, /zero-bridge, Greenfield SOTA design, SOTA pivots, bridge audits, package merges, or breaking first-principles redesigns. |
+| [sota](skills/sota/SKILL.md) | Establish the Greenfield SOTA ceiling from zero (no worthness filter), run entropy-seeded Stage 0a 20-scout literature research (Rosetta-Stone jargon, non-SEO indexes, reverse citations, 2-hop link-graph walks) and Stage 0b synthesis, front-load a 3-model /architect panel before code, prove surviving bets in parallel 2-round control-arm pilots and formal checks, lock a hard freeze, and ship direct-to-trunk waves (or unattended Loop metric hillclimbs) with Shift-Left gates. Use for /sota, /zero-bridge, Greenfield SOTA design, SOTA pivots, bridge audits, package merges, multi-round convergence, or breaking first-principles redesigns. |
 
 ## Communication (3)
 
@@ -21,12 +21,11 @@
 | [launch-film](skills/launch-film/SKILL.md) | Produce studio-grade product launch films, raw zero-music technical explainers, and multi-clip X launch threads by dissecting fresh top launches, directing on real mounted UI, and looping blind QA plus full-audio watches to 60 fps masters. Use for /launch-film, flagship launch videos, raw architectural explainers, X launch threads, or grading a launch cut against current benchmarks. |
 | [video-transcripts](skills/video-transcripts/SKILL.md) | Extract one-frame-per-second stills, contact sheets, and speech audio from a local or linked video, transcribe them with the active agent or subagent (or unmodified headless agy from CLI runtimes), and verify the transcript against the frames. |
 
-## Workflow (5)
+## Workflow (4)
 
 | Skill | Purpose |
 | --- | --- |
-| [loop](skills/loop/SKILL.md) | Run a lightweight persistent goal loop via T3 Workflows (worker -> deterministic goalCmd -> finish-line "Nothing forgot / Is that best?" challenge, delegating code reviews and landing to pstack). Use for /loop, persistent mode, "go all phases without pause", or multi-turn goals with a clear check command. |
-| [pandora](skills/pandora/SKILL.md) | Run Pandora's Box v10 via T3 Workflows (Greenfield SOTA ambition with zero effort filter, clean-room pilot before rejecting bold bets, verifyCmd gate, durable land checks, stop-after-round, 5-round plateau pause, 3-model review + Blind Challenger). |
+| [loop](skills/loop/SKILL.md) | Run a lightweight persistent goal loop or metric hillclimb via T3 Workflows (worker -> deterministic goalCmd/scoreCmd -> plateau SOTA pivot -> finish-line "Nothing forgot / Is that best?" challenge, delegating code reviews and landing to pstack). Use for /loop, persistent mode, metric hillclimbs, "go all phases without pause", or multi-turn goals with a clear check or score command. |
 | [passwords](skills/passwords/SKILL.md) | Set up unattended 1Password access on a Mac or sign in to websites and apps without repeated human approvals. Use for new-device setup, passwords, authenticator codes, email or SMS verification, passkey alternatives, and blocked logins. |
 | [redo](skills/redo/SKILL.md) | Redo a prior pstack run at a higher effort or stronger model, treating its plan as a draft and rerunning only units below target. Use for \"redo <plan, page or PR>\" or a Babysit levels failure. |
 | [start](skills/start/SKILL.md) | Launch one or more standalone top-level T3 Code worktree threads (`t3_thread_launch` / `create_threads`) from a short prompt or the current chat's agreed plan. Use for /start, /start <task>, or spinning off independent work. |
@@ -69,7 +68,6 @@ These skills remain installed when a tool is absent; an unavailable live action 
 - **loop:** Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/loop.ts).
 - **mac-watchdog:** macOS with launchd, Node.js and the Xcode command line tools for cc; sudo once for the fseventsd watchdog.
 - **migrate-t3:** Node.js 22+, T3 Code, the agy (Antigravity) CLI, OpenCode browse (Chrome extension) and cua-driver (macOS); Claude Code and Codex CLIs for UI slices and multi-family panels.
-- **pandora:** Node.js 22+, Git, and T3 Code (with Labs Workflows enabled for ~/.t3/workflows/pandora.ts).
 - **passwords:** macOS login Keychain, 1Password CLI and an account with service-account access; authorized browser or native-app controls that can consume credentials without exposing them.
 - **pstack-doctor:** Node.js 22+, Git and ripgrep; pstack-pulse for live session state, Antigravity ACP transcripts for Gemini 4 Neon sessions, and a session tool that lists sessions for the rest.
 - **pstack-pulse:** macOS with launchd and the Keychain, Node.js 22+ and sqlite3; an ActivitySmith account and key; Tailscale Funnel for the session list.
