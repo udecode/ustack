@@ -92,6 +92,15 @@ Avoid waterfall paper-architecture loops AND avoid building pilots on unchalleng
 5. **Architecture + #1 runtime first, final bundle diet last:** Keep bytes and LOC measure-only during pilots and cutover waves (while keeping correctness, linear work counts, speed, zero unwanted browser npm inputs, `0` lazy chunks, and `0` dynamic imports hard-enforced) so workers never burn rounds golfing throwaway prototype or coexistence bytes. Fuse codemod + hard-delete waves whenever deleting legacy types lets the typechecker prove zero residue in one pass. Run one dedicated app-metafile bundle diet pass last on the clean finished architecture.
 6. **Public contract freeze before large consumer codemods:** Before migrating 100+ consumer files, verify public props and feature options carry zero engine-leaking parameter names (e.g. naming an engine file you plan to delete), zero duplicate boolean/enum spellings, and that opt-in features own their engine so unused callers pay `0 B`.
 
+## 2c. Stage 0c Pre-Cut Kill-List Gate (Wave 0 before Wave 1)
+
+Demanding a 50%+ zero-bridge cut while keeping 100% of pre-GA exports and white-box tests is mathematically contradictory: builders wrap every new engine in 30k-line compat bridges just to keep old exports and white-box tests green. Eliminate that contradiction BEFORE Wave 1 writes code:
+
+1. **Launch two parallel read-only Kill-List Audits (`gemini-4-neon @high`)** writing executable manifests to `docs/plans/artifacts/<slug>/`:
+   - **API & Wrapper Kill List (`api-kill-list.md`):** Inventory every public entrypoint and symbol against live external/app callers (`apps`, `private-apps`, `packages`). Tag each symbol `NATIVE` (minimal zero-bridge API on the new engine), `REDESIGN` (exact native replacement signature + codemod), or `CUT` (0-caller or pre-GA compat wrapper, duplicate AST, or internal leak).
+   - **Test & Gate Kill List (`test-kill-list.md`):** Classify every test suite as `KEEP-LAW` (black-box user/editor behavior, 3-browser gauntlets, round-trip corpora, real app E2E), `MIGRATE-TO-GAUNTLET` (real user law trapped in heavy legacy test harnesses), or `DELETE-WHITEBOX` (pins removed internals, path steps, object identity, internal DOM markup, or redundant wrappers). Enumerate every land gate that blocks intentional pre-GA deletions (hardcoded entrypoint counts, temporary gzip/LOC ratchets, internal-doc export greps, slow sync `landChecks`).
+2. **Land Wave 0 first:** Unblock the flagged pre-GA land gates (keeping DAG, `sideEffects: false`, zero-leak closures, TS declaration emit, and security/prod guards strict) and execute immediate `DELETE-WHITEBOX` deletions BEFORE Wave 1 starts cutting production code.
+
 ## 3. Bridge, monolith, and anti-cowardice taxonomy (what to hunt)
 
 1. **Dual-engine hydration bridge:** A lean kernel wired to a legacy monolith via global registries (`attachLegacy*`, `installFull*`, `isLean*` dispatch).
@@ -135,9 +144,14 @@ Encode these mechanical gates into the wave verifier **before** Wave 1 edits cod
      2. Wire `sync` (`openAuthority`, `connectReplica`) + review ledger (`openLedger`) and delete legacy OT/rebase engines (`core/ot/`, replay/rebase loops).
      3. Collapse now-unpinned duplicate `core` validator, session, pipeline, and step-mapping wrappers under unchanged bundle and substrate LOC ratchets.
      4. Cut `view`/`dom`/`react` onto the mounted view kernel and delete the legacy DOM engine.
-4. **Mandatory coordinator mid-flight third-eye code audit (do not wait for the owner):**
-   - Never trust `"tests pass"` progress messages during a long cutover wave. Mid-run, inspect live code directly: `git diff --shortstat`, per-owner production LOC (`wc -l` excluding tests), and `rg` around actual factory wiring sites (`openSession`, `openAuthority`, `mount`) reading 30 lines of surrounding code.
-   - If a worker mounts into a detached mirror host, wraps the new engine in `try/catch`, passes empty dummy hooks, or grows total engine LOC while keeping legacy engines active: **cancel immediately**, preserve clean salvageable files on disk, and relaunch a narrower single-boundary slice with the AST zero-sidecar check enforced from step 1.
+4. **Autonomous Third-Eye Anti-Footgun Watchdog (wave-boundary + heartbeat) and Zero-Bridge Blind-Review Law:**
+   - Never trust `"tests pass"` progress messages and never wait for the owner to spot shyness or bridge smuggling. Run a fresh read-only third-eye check automatically on **every wave handback (before blind review/landing)** AND on **active-run heartbeats** (inspecting real per-owner `wc -l`, `git diff --shortstat`, and actual factory wiring sites) against **five hard kill triggers**:
+     1. **Shyness trigger:** Net LOC cut misses `>50%` of the wave's target (e.g. promising `-59%` and delivering `-1.7%` by leaving old wrapper layers around a new engine). **Block landing** and route straight to a zero-bridge wrapper deletion pass.
+     2. **Bridge / dual-engine trigger:** Any surviving translation bridge (`bridge.ts`, per-commit `toJSON()`, intermediate legacy ASTs like `mdast`/`remark`, `inlineReview` bypasses, duplicate parsers/renderers, detached mirror hosts, `try/catch` fallbacks, empty dummy hooks, or untyped contract side-channels). **Cancel or block immediately**, salvage clean files, and cut the bridge directly.
+     3. **Fake-compat trigger:** Keeping 0-caller pre-GA exports or adding compat glue just to pass white-box tests instead of deleting the dead export and its white-box test per `api-kill-list.md` / `test-kill-list.md`.
+     4. **Double-migration trigger:** Landing a temporary adapter bridge onto trunk when an active sibling pilot is already replacing that layer cleanly. Park the temporary bridge, harvest only its clean layer fixes as a donor, and land one unified zero-bridge cut instead of migrating callers twice.
+     5. **Golf-thrash trigger:** A worker spending heavy turn counts micro-golfing temporary bundle-KB ratchets or legacy test quirks instead of cutting the root layer. Steer immediately to wrap up cleanly or shift the cut to the true bottleneck layer.
+   - **Zero-Bridge Blind-Review Law (mandatory in every blind-review prompt on pre-GA branches):** Gate strictly on real user/editor/multiplayer/review/security/a11y correctness, black-box behavioral laws (`tooling/gauntlet/`), real app needs, work-count/speed targets, and **zero-bridge cleanliness** (block any reintroduced bridge, dual model, or side-channel). **Never block** on removing legacy pre-GA exports or deleting white-box tests that pin removed internals; if an old test pins a deleted dual engine, delete the test rather than wrapping the new engine to satisfy it.
 
 ## 5. Commercial and product guardrail
 
