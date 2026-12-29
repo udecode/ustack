@@ -23,11 +23,10 @@ clipboards, screenshots, and logs. Never reveal password fields for debugging.
    project browser rules. Verify the displayed account against the requested
    identity or provider registry. Preserve working sessions and browser profiles.
    Check relevant existing profiles before declaring the service signed out.
-   An agent's built-in browser, such as the Claude desktop app's pane, holds only
-   the cookies imported into it. When it shows the service signed out, open the
-   service in the owner's signed-in Chrome through OpenCode `browse`
-   (`~/.local/bin/browse`, or Claude in Chrome as a fallback) before any login or
-   owner handoff. If using Claude in Chrome, it drives the Chrome profile whose
+   Check the owner's signed-in Chrome before login or handoff. In Codex use
+   `@Chrome` for websites and `@Computer` for native prompts. Outside Codex,
+   follow the host's browser rules for OpenCode `browse` or Claude in Chrome.
+   If using Claude in Chrome, it drives the Chrome profile whose
    Claude extension is signed in and connected, which need not be Default;
    `list_connected_browsers` lists the connected profiles, and `select_browser`
    picks the one whose page shows the requested account.
