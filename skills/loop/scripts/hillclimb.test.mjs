@@ -29,6 +29,7 @@ globalThis.Effect = {
 };
 
 const {
+  evaluateGoalFailureStep,
   evaluateScoreStep,
   normalizeScoreDirection,
   parseScoreOutput,
@@ -102,6 +103,35 @@ describe('loop hillclimb score parser and plateau detector', () => {
     assert.equal(r1.improved, true);
     assert.equal(r1.targetMet, true);
     assert.equal(r1.nextState.best, 85);
+  });
+
+  it('triggers Wall-Hit Rescue Scout once per consecutive goalCmd failure streak and resets on pass', () => {
+    let state = { consecutiveFailures: 0, rescueUsedForStreak: false, threshold: 2 };
+
+    const f1 = evaluateGoalFailureStep(state, false);
+    assert.equal(f1.rescueTriggered, false);
+    assert.equal(f1.nextState.consecutiveFailures, 1);
+    state = f1.nextState;
+
+    const f2 = evaluateGoalFailureStep(state, false);
+    assert.equal(f2.rescueTriggered, true);
+    assert.equal(f2.nextState.rescueUsedForStreak, true);
+    state = f2.nextState;
+
+    // Third straight failure on same wall must NOT trigger another rescue loop
+    const f3 = evaluateGoalFailureStep(state, false);
+    assert.equal(f3.rescueTriggered, false);
+    assert.equal(f3.nextState.consecutiveFailures, 3);
+    state = f3.nextState;
+
+    // Pass clears streak so a future distinct wall can trigger one rescue
+    const ok = evaluateGoalFailureStep(state, true);
+    assert.equal(ok.rescueTriggered, false);
+    assert.deepEqual(ok.nextState, {
+      consecutiveFailures: 0,
+      rescueUsedForStreak: false,
+      threshold: 2,
+    });
   });
 });
 

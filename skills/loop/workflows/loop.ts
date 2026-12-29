@@ -951,6 +951,35 @@ export function evaluateScoreStep(
   };
 }
 
+export type GoalFailureState = {
+  consecutiveFailures: number;
+  rescueUsedForStreak: boolean;
+  threshold: number;
+};
+
+export function evaluateGoalFailureStep(
+  state: GoalFailureState,
+  passed: boolean
+): { nextState: GoalFailureState; rescueTriggered: boolean } {
+  if (passed) {
+    return {
+      nextState: { ...state, consecutiveFailures: 0, rescueUsedForStreak: false },
+      rescueTriggered: false,
+    };
+  }
+  const nextFailures = state.consecutiveFailures + 1;
+  const rescueTriggered =
+    state.threshold > 0 && !state.rescueUsedForStreak && nextFailures >= state.threshold;
+  return {
+    nextState: {
+      ...state,
+      consecutiveFailures: nextFailures,
+      rescueUsedForStreak: state.rescueUsedForStreak || rescueTriggered,
+    },
+    rescueTriggered,
+  };
+}
+
 export async function pruneCleanLandedWorktree(args: {
   projectRoot: string;
   worktreePath: string;
@@ -1017,6 +1046,11 @@ function makeLoopBody() {
       minImprovementPct: payload.minImprovementPct ?? 0,
       plateauRounds: payload.plateauRounds ?? 2,
       target: payload.scoreTarget ?? null,
+    };
+    let goalFailureState: GoalFailureState = {
+      consecutiveFailures: 0,
+      rescueUsedForStreak: false,
+      threshold: payload.plateauRounds ?? 2,
     };
 
     const resolveWorktreeFromThread = (stepLabel: string, threadId: string) =>
@@ -1234,8 +1268,16 @@ function makeLoopBody() {
 
       if (payload.goalCmd) {
         const check = yield* step(`goal-check-${iter}`, { returns: ShellResultSchema }, Effect.tryPromise(() => runShell(payload.goalCmd!, worktreePath || projectRoot)));
+        const goalEval = evaluateGoalFailureStep(goalFailureState, check.exitCode === 0);
+        goalFailureState = goalEval.nextState;
         if (check.exitCode !== 0) {
-          feedback = `\`${payload.goalCmd}\` failed (exit ${check.exitCode}):\n\`\`\`\n${check.output}\n\`\`\``;
+          feedback = goalEval.rescueTriggered
+            ? [
+                `WALL-HIT RESCUE SCOUT (${goalFailureState.consecutiveFailures} consecutive failures of \`${payload.goalCmd}\`):`,
+                `\`${payload.goalCmd}\` failed (exit ${check.exitCode}):\n\`\`\`\n${check.output}\n\`\`\``,
+                `Stop patching the same premise. Before writing another fix, cast ONE bounded read-only Rescue Scout pass (\`6-10\` entropy-seeded \`$sota\` Stage 0a scouts using Rosetta-Stone alien jargon, OpenAlex reverse citations, Marginalia/Clew, and 2-hop engineer link walks targeting ONLY this exact failing witness) plus a 20-line Stage 0b.5 runnable counterexample check. Switch to the proven mechanism if one clears the witness; otherwise diagnose and report the hard lower bound cleanly.`,
+              ].join('\n\n')
+            : `\`${payload.goalCmd}\` failed (exit ${check.exitCode}):\n\`\`\`\n${check.output}\n\`\`\``;
           continue;
         }
       }
