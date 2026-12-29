@@ -7,6 +7,7 @@ import {
   BUDGET_EVICT_MIN_QUIET_HOURS, HOUR, LOCAL_CI_RETENTION_HOURS, RUN_RETENTION_HOURS, WEEK,
   commonDir, companionOf, git, isAncestor, nestedIn, real, runRoot, sizeOf, statOrNull, tryGit, within,
 } from './scan-common.mjs';
+import { loadT3CitedRuns } from './scan-sessions.mjs';
 
 const RUN_BUILDS = /^(node_modules|\.turbo|\.next(-.*)?)$/u;
 const DATED_RUN = /^\d{4}-\d{2}-\d{2}$/u;
@@ -207,6 +208,7 @@ export function runFolders(main, now, extraCheckouts = [], { maxChunkBytes = CIT
   const activeLedgers = [];
   const decisionLogs = [];
   const artifactDirs = [];
+  const trackedByDir = new Map();
   const seenArtifactDirs = new Set();
   const seenPlanDirs = new Set();
   const entries = [];
@@ -237,6 +239,7 @@ export function runFolders(main, now, extraCheckouts = [], { maxChunkBytes = CIT
         if (seenArtifactDirs.has(realDir)) continue;
         seenArtifactDirs.add(realDir);
         artifactDirs.push(baseDir);
+        trackedByDir.set(baseDir, new Set([...mainTracked, ...tracked]));
       }
       let dirEntries;
       try { dirEntries = readdirSync(baseDir, { withFileTypes: true }); } catch { continue; }
@@ -249,15 +252,17 @@ export function runFolders(main, now, extraCheckouts = [], { maxChunkBytes = CIT
       }
     }
   }
-  if (!root || artifactDirs.length === 0) return { artifactDirs, cited: [], entries, localCi: null, main, root };
-  const cited = collectCitedChunks([...activeLedgers, ...decisionLogs], activeCeoCited(main), maxChunkBytes);
-  return { artifactDirs, cited, entries, localCi: localCiProtected(main), main, root };
+  if (!root || artifactDirs.length === 0) return { artifactDirs, cited: [], entries, localCi: null, main, root, t3CitedAll: false, trackedByDir };
+  const t3Cited = loadT3CitedRuns(main, root, checkouts, now);
+  const cited = collectCitedChunks([...activeLedgers, ...decisionLogs], [...activeCeoCited(main), ...t3Cited.texts], maxChunkBytes);
+  return { artifactDirs, cited, entries, localCi: localCiProtected(main), main, root, t3CitedAll: t3Cited.all, trackedByDir };
 }
 
 const isLocalCiDay = (entry, run) =>
   Boolean(run.root) && dirname(relative(entry.checkout, entry.path)) === join(run.root, 'local-ci') && DATED_RUN.test(basename(entry.path));
 
 function isCitedRun(entry, run) {
+  if (run.t3CitedAll) return true;
   const rel = relative(entry.checkout, entry.path);
   if (run.cited.some((chunk) => chunk.includes(rel))) return true;
   const { localCi } = run;
@@ -286,7 +291,7 @@ function runWalk(path) {
   return { builds, newest: newest || stat.mtimeMs, repos };
 }
 
-function walkLogicalBytes(path) {
+function walkLogicalBytes(path, skipNames = null) {
   const stat = statOrNull(path);
   if (!stat || stat.isSymbolicLink()) return 0;
   if (stat.isFile()) return stat.size;
@@ -294,7 +299,9 @@ function walkLogicalBytes(path) {
   let total = 0;
   try {
     for (const e of readdirSync(path, { withFileTypes: true })) {
-      if (!e.isSymbolicLink() && e.name !== '.git' && e.name !== 'node_modules') total += walkLogicalBytes(join(path, e.name));
+      if (!e.isSymbolicLink() && e.name !== '.git' && e.name !== 'node_modules' && !skipNames?.has(e.name)) {
+        total += walkLogicalBytes(join(path, e.name));
+      }
     }
   } catch {}
   return total;
@@ -332,7 +339,7 @@ export function classifyRun(facts) {
   const hold = facts.held[0];
   if (expires && !hold) {
     const reason = ageExpired
-      ? `nothing wrote it for ${Math.round(retentionHours / 24)} days, and no active ledger, decision log, or open CEO item names it`
+      ? `nothing wrote it for ${Math.round(retentionHours / 24)} days, and no active ledger, decision log, CEO item, or T3 thread names it`
       : `artifacts exceed retention budget; quiet for over ${BUDGET_EVICT_MIN_QUIET_HOURS} hours and uncited`;
     return ['safe', reason, 'expire'];
   }
@@ -346,17 +353,22 @@ export function evaluateRuns(main, keptWorktrees, context, now, { sizes, artifac
   const run = runFolders(main, now, keptWorktrees);
   const evals = run.entries.map((entry) => { const facts = runFacts(entry, context, run); return { checkout: entry.checkout, facts, path: entry.path, verdict: classifyRun(facts) }; });
   if (run.root && artifactBudgetBytes > 0 && run.artifactDirs.length > 0) {
-    let projected = run.artifactDirs.reduce((sum, dir) => sum + walkLogicalBytes(dir), 0);
+    let projected = run.artifactDirs.reduce((sum, dir) => sum + walkLogicalBytes(dir, run.trackedByDir?.get(dir)), 0);
     const candidates = [];
     for (const e of evals) {
       if (!run.artifactDirs.some((dir) => within(e.path, dir))) continue;
       if (e.verdict?.[0] === 'safe' && e.verdict?.[2] === 'expire') projected -= walkLogicalBytes(e.path);
-      else if (!e.facts.cited && !e.facts.nested && e.facts.processes === 0 && e.facts.held.length === 0 && e.facts.hoursQuiet >= BUDGET_EVICT_MIN_QUIET_HOURS) {
-        candidates.push({ bytes: walkLogicalBytes(e.path), entry: e });
+      else {
+        if (e.verdict?.[0] === 'safe' && e.verdict?.[2] === 'strip') {
+          for (const b of e.facts.builds) if (basename(b) !== 'node_modules') projected -= walkLogicalBytes(b);
+        }
+        if (!e.facts.cited && !e.facts.nested && e.facts.processes === 0 && e.facts.held.length === 0 && e.facts.hoursQuiet >= BUDGET_EVICT_MIN_QUIET_HOURS) {
+          candidates.push({ bytes: walkLogicalBytes(e.path), entry: e });
+        }
       }
     }
     if (projected > artifactBudgetBytes) {
-      candidates.sort((a, b) => b.entry.facts.hoursQuiet - a.entry.facts.hoursQuiet || b.bytes - a.bytes);
+      candidates.sort((a, b) => b.bytes - a.bytes || b.entry.facts.hoursQuiet - a.entry.facts.hoursQuiet);
       for (const c of candidates) {
         if (projected <= artifactBudgetTargetBytes) break;
         c.entry.facts = { ...c.entry.facts, budgetEvict: true };

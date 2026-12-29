@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { landed, scan } from './scan.mjs';
 
-Object.assign(process.env, { CODEX_HOME: mkdtempSync(join(tmpdir(), 'cleanup-codex-')), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+Object.assign(process.env, { CODEX_HOME: mkdtempSync(join(tmpdir(), 'cleanup-codex-')), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', T3CODE_HOME: mkdtempSync(join(tmpdir(), 'cleanup-t3-home-')) });
 
 const LSOF = execFileSync('sh', ['-c', 'command -v lsof'], { encoding: 'utf8' }).trim();
 const BIN = mkdtempSync(join(tmpdir(), 'cleanup-bin-'));
@@ -128,13 +128,34 @@ export const createT3Env = (f, specs, { prefix = 'cleanup-t3-', withOrigin = tru
   return { elsewhere, envFor: (extra = {}) => ({ ...process.env, HOME: home, TMPDIR: elsewhere, ...extra }), home, wtRoot, wts };
 };
 
-export function seedT3Db(dbPath, threads, runs = []) {
+export function seedT3Db(dbPath, threads, runs = [], { messages = [], plans = [], projects = [] } = {}) {
   const sqlVal = (v) => (v == null ? 'NULL' : `'${String(v).replaceAll("'", "''")}'`);
   const stmts = [
-    'CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT NOT NULL, archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL);',
+    ...(projects.length > 0
+      ? [
+          'CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT);',
+          ...projects.map(({ deletedAt = null, id, workspaceRoot }) =>
+            `INSERT INTO projection_projects VALUES (${[id, workspaceRoot, deletedAt].map(sqlVal).join(', ')});`),
+        ]
+      : []),
+    `CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY${projects.length > 0 ? ', project_id TEXT' : ''}, title TEXT NOT NULL, archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL);`,
     'CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, status TEXT NOT NULL);',
-    ...threads.map(({ archivedAt = null, deletedAt = null, id, payload, title }) =>
-      `INSERT INTO orchestration_v2_projection_threads VALUES (${[id, title, archivedAt, deletedAt, JSON.stringify(payload)].map(sqlVal).join(', ')});`),
+    ...(messages.length > 0
+      ? [
+          'CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, created_at TEXT NOT NULL, payload_json TEXT NOT NULL);',
+          ...messages.map(({ createdAt, id, payload, threadId }) =>
+            `INSERT INTO orchestration_v2_projection_messages VALUES (${[id, threadId, createdAt, JSON.stringify(payload)].map(sqlVal).join(', ')});`),
+        ]
+      : []),
+    ...(plans.length > 0
+      ? [
+          'CREATE TABLE orchestration_v2_projection_plans (plan_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, status TEXT NOT NULL, payload_json TEXT NOT NULL);',
+          ...plans.map(({ id, payload, status = 'active', threadId }) =>
+            `INSERT INTO orchestration_v2_projection_plans VALUES (${[id, threadId, status, JSON.stringify(payload)].map(sqlVal).join(', ')});`),
+        ]
+      : []),
+    ...threads.map(({ archivedAt = null, deletedAt = null, id, payload, projectId = null, title }) =>
+      `INSERT INTO orchestration_v2_projection_threads VALUES (${(projects.length > 0 ? [id, projectId, title, archivedAt, deletedAt, JSON.stringify(payload)] : [id, title, archivedAt, deletedAt, JSON.stringify(payload)]).map(sqlVal).join(', ')});`),
     ...runs.map(([runId, threadId, ordinal, status]) =>
       `INSERT INTO orchestration_v2_projection_runs VALUES (${sqlVal(runId)}, ${sqlVal(threadId)}, ${ordinal}, ${sqlVal(status)});`),
   ];

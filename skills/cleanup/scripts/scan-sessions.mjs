@@ -5,7 +5,7 @@ import { join, sep } from 'node:path';
 import process from 'node:process';
 import zlib from 'node:zlib';
 
-import { HOUR, entriesOf, newestMtime, real, statOrNull, within } from './scan-common.mjs';
+import { HOUR, RUN_RETENTION_HOURS, entriesOf, newestMtime, real, statOrNull, within } from './scan-common.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const T3_ACTIVE_STATUSES = new Set(['preparing', 'queued', 'running', 'starting', 'waiting']);
@@ -88,10 +88,20 @@ const parseIsoMs = (v) => {
 };
 const newestIso = (a, b) => (parseIsoMs(a) >= parseIsoMs(b) ? (a ?? b ?? null) : (b ?? a ?? null));
 
+const t3DbPath = () =>
+  process.env.CLEANUP_T3_DB ?? join(process.env.T3CODE_HOME ?? join(homedir(), '.t3'), 'userdata', 'statev2.sqlite');
+
+const sqlStr = (value) => `'${String(value).replaceAll("'", "''")}'`;
+
+function runT3Sqlite(dbPath, sql, { json = false } = {}) {
+  const args = ['-readonly', ...(json ? ['-json'] : []), dbPath, sql];
+  return spawnSync('sqlite3', args, { encoding: 'utf8', maxBuffer: 64 << 20, timeout: 15_000 });
+}
+
 function loadT3DbThreads() {
-  const dbPath = process.env.CLEANUP_T3_DB ?? join(process.env.T3CODE_HOME ?? join(homedir(), '.t3'), 'userdata', 'statev2.sqlite');
+  const dbPath = t3DbPath();
   if (!existsSync(dbPath)) return null;
-  const res = spawnSync('sqlite3', ['-readonly', '-json', dbPath, T3_SQL], { encoding: 'utf8', maxBuffer: 64 << 20, timeout: 15_000 });
+  const res = runT3Sqlite(dbPath, T3_SQL, { json: true });
   if (res.status !== 0 || res.error) return { ok: false, reason: 'could not read T3 sqlite state for ~/.t3/worktrees' };
   const raw = (res.stdout ?? '').trim();
   if (!raw) return { ok: true, threads: [] };
@@ -197,4 +207,97 @@ export function t3StateFor(path, t3Threads) {
     matched: true,
     settled: matches.every((t) => Boolean(t.settled || t.archived || t.deleted)),
   });
+}
+
+// Fail closed when statev2.sqlite exists but cannot be queried so active T3 threads do not lose referenced artifacts.
+export function loadT3CitedRuns(main, root, checkouts = [], now = Date.now(), { retentionHours = RUN_RETENTION_HOURS } = {}) {
+  if (!root) return { all: false, texts: [] };
+  if (process.env.CLEANUP_T3_THREADS_JSON !== undefined && process.env.CLEANUP_T3_DB === undefined) return { all: false, texts: [] };
+  const dbPath = t3DbPath();
+  if (!existsSync(dbPath)) return { all: false, texts: [] };
+
+  const schemaRes = runT3Sqlite(
+    dbPath,
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('projection_projects','orchestration_v2_projection_threads','orchestration_v2_projection_runs','orchestration_v2_projection_messages','orchestration_v2_projection_plans');",
+    { json: true }
+  );
+  if (schemaRes.status !== 0 || schemaRes.error) return { all: true, texts: [] };
+  let tables;
+  try {
+    const raw = (schemaRes.stdout ?? '').trim();
+    tables = new Set((raw ? JSON.parse(raw) : []).map((row) => row.name));
+  } catch {
+    return { all: true, texts: [] };
+  }
+  if (!tables.has('orchestration_v2_projection_threads')) return { all: false, texts: [] };
+  const hasMessages = tables.has('orchestration_v2_projection_messages');
+  const hasPlans = tables.has('orchestration_v2_projection_plans');
+  if (!hasMessages && !hasPlans) return { all: false, texts: [] };
+
+  const projectIds = [];
+  if (tables.has('projection_projects')) {
+    const projRes = runT3Sqlite(dbPath, 'SELECT project_id, workspace_root FROM projection_projects WHERE deleted_at IS NULL;', { json: true });
+    if (projRes.status !== 0 || projRes.error) return { all: true, texts: [] };
+    try {
+      const raw = (projRes.stdout ?? '').trim();
+      for (const row of raw ? JSON.parse(raw) : []) {
+        if (row.workspace_root && real(row.workspace_root) === main) projectIds.push(row.project_id);
+      }
+    } catch {
+      return { all: true, texts: [] };
+    }
+  }
+  const checkoutPaths = [...new Set([main, ...checkouts].flatMap((p) => (p ? [p, real(p)] : [])))];
+  const repoConds = [
+    ...(projectIds.length > 0 ? [`t.project_id IN (${projectIds.map(sqlStr).join(',')})`] : []),
+    ...(checkoutPaths.length > 0 ? [`json_extract(t.payload_json, '$.worktreePath') IN (${checkoutPaths.map(sqlStr).join(',')})`] : []),
+  ];
+  if (repoConds.length === 0) return { all: false, texts: [] };
+
+  const needle = `${root.replaceAll('\\', '/')}/`;
+  const cutoff = new Date(now - retentionHours * HOUR).toISOString();
+  const liveRunCond = tables.has('orchestration_v2_projection_runs')
+    ? "OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id AND r.status IN ('queued','preparing','starting','running','waiting'))"
+    : '';
+  const selects = [
+    ...(hasMessages
+      ? [
+          `SELECT m.payload_json FROM orchestration_v2_projection_messages m JOIN active_threads a ON a.thread_id = m.thread_id WHERE instr(m.payload_json, ${sqlStr(needle)}) > 0 AND (a.pinnedAt IS NULL OR m.created_at >= ${sqlStr(cutoff)})`,
+        ]
+      : []),
+    ...(hasPlans
+      ? [
+          `SELECT p.payload_json FROM orchestration_v2_projection_plans p JOIN active_threads a ON a.thread_id = p.thread_id WHERE instr(p.payload_json, ${sqlStr(needle)}) > 0 AND (a.pinnedAt IS NULL OR p.status = 'active')`,
+        ]
+      : []),
+    `SELECT t.title FROM orchestration_v2_projection_threads t JOIN active_threads a ON a.thread_id = t.thread_id WHERE instr(t.title, ${sqlStr(needle)}) > 0`,
+  ];
+  const sql = `WITH root_active AS (
+  SELECT t.thread_id, json_extract(t.payload_json, '$.pinnedAt') AS pinnedAt
+  FROM orchestration_v2_projection_threads t
+  WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND json_valid(t.payload_json)
+    AND (${repoConds.join(' OR ')})
+    AND (
+      (json_extract(t.payload_json, '$.settledAt') IS NULL AND COALESCE(json_extract(t.payload_json, '$.settledOverride'), '') != 'settled')
+      OR json_extract(t.payload_json, '$.pinnedAt') IS NOT NULL
+      ${liveRunCond}
+    )
+),
+active_threads AS (
+  SELECT thread_id, pinnedAt FROM root_active
+  UNION ALL
+  SELECT t.thread_id, 'child' AS pinnedAt
+  FROM orchestration_v2_projection_threads t
+  WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND json_valid(t.payload_json)
+    AND t.thread_id NOT IN (SELECT thread_id FROM root_active)
+    AND COALESCE(json_extract(t.payload_json, '$.updatedAt'), '') >= ${sqlStr(cutoff)}
+    AND (
+      json_extract(t.payload_json, '$.lineage.parentThreadId') IN (SELECT thread_id FROM root_active)
+      OR json_extract(t.payload_json, '$.lineage.rootThreadId') IN (SELECT thread_id FROM root_active)
+    )
+)
+${selects.join('\nUNION ALL\n')};`;
+  const res = runT3Sqlite(dbPath, sql);
+  if (res.status !== 0 || res.error) return { all: true, texts: [] };
+  return { all: false, texts: res.stdout ? [res.stdout] : [] };
 }

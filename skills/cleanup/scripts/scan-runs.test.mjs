@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { age, ageTree, commitFile, fixture, git, mkBlobRun, pstackFixture, runVerdictMap, startBgTail, writeFile } from './scan-test-support.mjs';
+import { age, ageTree, commitFile, fixture, git, mkBlobRun, pstackFixture, runVerdictMap, seedT3Db, startBgTail, writeFile } from './scan-test-support.mjs';
 import { runFacts, runFolders } from './scan-runs.mjs';
 import { deleteSafe, scan } from './scan.mjs';
 
@@ -51,9 +51,9 @@ test('run folders strip after 1 day and expire after 3 unless cited; loose files
   const fb = pstackFixture();
   const bRuns = join(fb.main, 'docs/plans/artifacts');
   const [bOlder, bNewer, bSubDay, bFresh] = [mkBlobRun(bRuns, 'older-quiet', 2, 700), mkBlobRun(bRuns, 'newer-quiet', 1.2, 700), mkBlobRun(bRuns, 'subday-quiet', 0.35, 700), mkBlobRun(bRuns, 'fresh-big', 0.2, 700)];
-  assert.deepEqual(runVerdictMap(fb.main, fb.sessions, { artifactBudgetBytes: 1200, artifactBudgetTargetBytes: 1000 }), { [bOlder]: 'safe expire', [bNewer]: 'safe expire', [bSubDay]: 'safe expire' });
+  assert.deepEqual(runVerdictMap(fb.main, fb.sessions, { artifactBudgetBytes: 1200, artifactBudgetTargetBytes: 1000 }), { [bOlder]: 'safe expire', [bNewer]: 'safe expire' });
   deleteSafe({ artifactBudgetBytes: 1200, artifactBudgetTargetBytes: 1000, repo: fb.main, sessions: fb.sessions });
-  assert.ok(!existsSync(bOlder) && !existsSync(bNewer) && !existsSync(bSubDay) && existsSync(bFresh));
+  assert.ok(!existsSync(bOlder) && !existsSync(bNewer) && existsSync(bSubDay) && existsSync(bFresh));
 
   const t = fixture();
   const tmp = join(t.main, '.tmp');
@@ -227,4 +227,77 @@ test('content-deduped bounded cited chunks collapse duplicate worktree logs whil
   deleteSafe({ repo: f.main, sessions });
   assert.ok(!existsSync(uncited));
   for (const kept of [descendantRun, boundaryRun, datedDay, tmpCopy, wt2Only, looseCited]) assert.ok(existsSync(kept));
+});
+
+test('active T3 threads protect referenced artifacts from expiration and budget eviction, budget eviction targets largest runs first and excludes tracked files, and unreadable T3 sqlite fails closed', (t) => {
+  const f = pstackFixture();
+  const runs = join(f.main, 'docs/plans/artifacts');
+  const trackedBig = mkBlobRun(runs, 'tracked-big', 5, 5000);
+  git(f.main, 'add', '-f', 'docs/plans/artifacts/tracked-big/blob.bin');
+  const [delegatedRef, pinnedRecentRef, childOfActiveRef, planRef, pinnedStaleRef, settledRef, smallOld, bigNewer] = [
+    mkBlobRun(runs, 'sota-vnext-number-one-architect', 4, 300),
+    mkBlobRun(runs, 'blood-x100-sota', 4, 300),
+    mkBlobRun(runs, 'child-pilot-suite', 4, 300),
+    mkBlobRun(runs, 'active-plan-run', 4, 300),
+    mkBlobRun(runs, 'pinned-stale-run', 4, 300),
+    mkBlobRun(runs, 'settled-thread-run', 4, 300),
+    mkBlobRun(runs, 'small-older', 2.5, 200),
+    mkBlobRun(runs, 'big-newer', 1.2, 2000),
+  ];
+
+  const now = Date.now();
+  const isoAgo = (hours) => new Date(now - hours * 3_600_000).toISOString();
+  const dbPath = join(f.root, 'statev2.sqlite');
+  seedT3Db(
+    dbPath,
+    [
+      { id: 't-delegated', payload: { updatedAt: isoAgo(1), worktreePath: f.open }, projectId: 'proj-main', title: 'W2-Hard-Cut' },
+      { id: 't-pinned', payload: { pinnedAt: isoAgo(240), updatedAt: isoAgo(1), worktreePath: f.open }, projectId: 'proj-main', title: 'pandora' },
+      {
+        id: 't-child-settled',
+        payload: { lineage: { parentThreadId: 't-pinned' }, settledAt: isoAgo(4), updatedAt: isoAgo(4), worktreePath: f.open },
+        projectId: 'proj-main',
+        title: 'Settled child of pandora',
+      },
+      { id: 't-settled', payload: { settledAt: isoAgo(12), updatedAt: isoAgo(12), worktreePath: f.open }, projectId: 'proj-main', title: 'Old done thread' },
+    ],
+    [['r-1', 't-delegated', 1, 'running']],
+    {
+      messages: [
+        { createdAt: isoAgo(96), id: 'm-1', payload: { text: `Read ${f.main}/docs/plans/artifacts/sota-vnext-number-one-architect/w3-blueprint.md` }, threadId: 't-delegated' },
+        { createdAt: isoAgo(10), id: 'm-2', payload: { text: 'Check docs/plans/artifacts/blood-x100-sota/REPORT.md' }, threadId: 't-pinned' },
+        { createdAt: isoAgo(120), id: 'm-3', payload: { text: 'Old docs/plans/artifacts/pinned-stale-run/REPORT.md' }, threadId: 't-pinned' },
+        { createdAt: isoAgo(5), id: 'm-4', payload: { text: 'Pilot at docs/plans/artifacts/child-pilot-suite/result.md' }, threadId: 't-child-settled' },
+        { createdAt: isoAgo(12), id: 'm-5', payload: { text: 'Done docs/plans/artifacts/settled-thread-run/proof.log' }, threadId: 't-settled' },
+      ],
+      plans: [{ id: 'p-1', payload: { body: 'Follow docs/plans/artifacts/active-plan-run/plan.md' }, status: 'active', threadId: 't-pinned' }],
+      projects: [{ id: 'proj-main', workspaceRoot: f.main }],
+    }
+  );
+
+  const prevDb = process.env.CLEANUP_T3_DB;
+  process.env.CLEANUP_T3_DB = dbPath;
+  t.after(() => {
+    if (prevDb === undefined) delete process.env.CLEANUP_T3_DB;
+    else process.env.CLEANUP_T3_DB = prevDb;
+  });
+
+  // Tracked-big (5000 B) is excluded from budget; remaining kept runs (1200 B) + smallOld (200 B) + bigNewer (2000 B) = 3400 B > 2000 B.
+  // Evicting bigNewer (2000 B) first drops projected to 1400 B <= 1500 B, sparing smallOld.
+  assert.deepEqual(runVerdictMap(f.main, f.sessions, { artifactBudgetBytes: 2000, artifactBudgetTargetBytes: 1500 }), {
+    [bigNewer]: 'safe expire',
+    [pinnedStaleRef]: 'safe expire',
+    [settledRef]: 'safe expire',
+  });
+
+  // Corrupt T3 sqlite fails closed: refuses to expire or budget-evict any run.
+  const corruptDb = join(f.root, 'corrupt.sqlite');
+  writeFile(corruptDb, 'not a sqlite database');
+  process.env.CLEANUP_T3_DB = corruptDb;
+  assert.deepEqual(runVerdictMap(f.main, f.sessions, { artifactBudgetBytes: 100, artifactBudgetTargetBytes: 50 }), {});
+
+  process.env.CLEANUP_T3_DB = dbPath;
+  deleteSafe({ artifactBudgetBytes: 2000, artifactBudgetTargetBytes: 1500, repo: f.main, sessions: f.sessions });
+  for (const gone of [bigNewer, pinnedStaleRef, settledRef]) assert.ok(!existsSync(gone));
+  for (const kept of [trackedBig, delegatedRef, pinnedRecentRef, childOfActiveRef, planRef, smallOld]) assert.ok(existsSync(kept));
 });
