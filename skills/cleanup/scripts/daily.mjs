@@ -126,10 +126,16 @@ function writeAndLoadPlist({ domain, label, args, scheduleXml, pathEnv, logFile 
   return { loaded: spawnSync('launchctl', ['bootstrap', domain, plist], { encoding: 'utf8' }), plist };
 }
 
+function resolveStableNode() {
+  const fnmDefault = join(homedir(), '.local/share/fnm/aliases/default/bin/node');
+  if (existsSync(fnmDefault)) return fnmDefault;
+  return realpathSync(process.execPath);
+}
+
 function install(folder) {
-  const node = realpathSync(process.execPath);
+  const node = resolveStableNode();
   const script = realpathSync(fileURLToPath(import.meta.url));
-  const pathEnv = [dirname(node), '/usr/local/bin', '/opt/homebrew/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':');
+  const pathEnv = [dirname(node), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':');
   mkdirSync(LOGS, { recursive: true });
   const domain = `gui/${process.getuid()}`;
   spawnSync('launchctl', ['bootout', `${domain}/dev.dotai.cleanup-daily`]);
