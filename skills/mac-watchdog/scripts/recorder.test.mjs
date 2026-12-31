@@ -5,8 +5,10 @@ import {
   EMU_PRESSURE_SHUTDOWN_AGE_S,
   EMU_SHUTDOWN_AGE_S,
   EMU_WARN_AGE_S,
+  ONE_PASSWORD_HELPER_LIMIT_PORTS,
   ORPHAN_HEADLESS_MIN_AGE_S,
   SIM_IDLE_GRACE_MS,
+  SIM_IDLE_SHUTDOWN_MS,
   SIM_SHUTDOWN_MB,
   SIM_WARN_MB,
   SIM_WARN_PROCS,
@@ -371,13 +373,168 @@ test('windowServerSuspects highlights headless automation browsers and top port 
   assert.match(s, /node\(45\)/);
 });
 
-test('buildWindowServerPressure flips forceSharedBrowser at 120k and pauseBackgroundBrowsers at 220k', () => {
+test('guard reaps 1Password Browser Helper past 5k ports and orphaned @playwright/mcp past 30m while keeping active parents', () => {
+  const procs = new Map([
+    [
+      2001,
+      {
+        pid: 2001,
+        ppid: 1,
+        fpMB: 30,
+        rssMB: 25,
+        comm: '1Password Browse',
+        age: '02:00:00',
+        cmd: '2BUA8C4S2C.com.1password.browser-helper',
+      },
+    ],
+    [
+      2002,
+      {
+        pid: 2002,
+        ppid: 1,
+        fpMB: 45,
+        rssMB: 40,
+        comm: 'node',
+        age: '00:45:00',
+        cmd: 'node /Users/dev/.npm/_npx/123/node_modules/.bin/playwright-mcp --browser chrome',
+      },
+    ],
+    [
+      2003,
+      {
+        pid: 2003,
+        ppid: 68223, // still owned by live parent
+        fpMB: 45,
+        rssMB: 40,
+        comm: 'node',
+        age: '05:00:00',
+        cmd: 'node /Users/dev/.npm/_npx/123/node_modules/.bin/playwright-mcp --browser chrome',
+      },
+    ],
+  ]);
+  const topSnap = {
+    rows: [],
+    byPorts: [{ pid: 2001, ports: ONE_PASSWORD_HELPER_LIMIT_PORTS, comm: '1Password Browse' }],
+  };
+  const killed = [];
+  const res = guard(procs, topSnap, {
+    now: 1_700_000_000_000,
+    killMB: 50_000,
+    terminatedMap: new Map(),
+    wsState: { pid: null, level: null, lastAt: 0 },
+    mobileState: { simIdleSince: 0, lastSimWarnAt: 0, lastSimShutdownAt: 0, emuIdleSince: 0, lastEmuWarnAt: 0, lastEmuShutdownAt: 0 },
+    killFn: (pid, sig) => killed.push([pid, sig]),
+    notifyFn: () => {},
+    shutdownSimulatorsFn: () => false,
+    killEmulatorFn: () => false,
+  });
+  assert.deepEqual(killed, [
+    [2001, 'SIGTERM'],
+    [2002, 'SIGTERM'],
+  ]);
+  assert.deepEqual(
+    res.kills.map((k) => k.reason),
+    ['one-password-helper-ports', 'orphaned-playwright-mcp'],
+  );
+});
+
+test('evaluateSimAndEmu shuts down any idle booted iOS simulator after 30m or after 10m under WindowServer pressure', () => {
+  const state = {
+    simIdleSince: 0,
+    lastSimWarnAt: 0,
+    lastSimShutdownAt: 0,
+    emuIdleSince: 0,
+    lastEmuWarnAt: 0,
+    lastEmuShutdownAt: 0,
+  };
+  const t0 = 1_700_000_000_000;
+  let simShutdowns = 0;
+
+  // Low-RAM idle simulator (323 procs, 4 GB) starts timer at t0, does not shut down at 10m under normal WS ports.
+  evaluateSimAndEmu(state, {
+    now: t0,
+    sim: { mb: 4096, n: 323 },
+    emus: [],
+    mobileActive: false,
+    pressure: 'normal',
+    wsPorts: 10_000,
+    allowShutdown: true,
+    shutdownSimulators: () => (++simShutdowns, true),
+    killEmulator: () => false,
+    notifyFn: () => {},
+  });
+  evaluateSimAndEmu(state, {
+    now: t0 + SIM_IDLE_GRACE_MS,
+    sim: { mb: 4096, n: 323 },
+    emus: [],
+    mobileActive: false,
+    pressure: 'normal',
+    wsPorts: 10_000,
+    allowShutdown: true,
+    shutdownSimulators: () => (++simShutdowns, true),
+    killEmulator: () => false,
+    notifyFn: () => {},
+  });
+  assert.equal(simShutdowns, 0);
+
+  // At 30m continuous idle -> shuts down cleanly regardless of low RAM/proc count.
+  const res30 = evaluateSimAndEmu(state, {
+    now: t0 + SIM_IDLE_SHUTDOWN_MS,
+    sim: { mb: 4096, n: 323 },
+    emus: [],
+    mobileActive: false,
+    pressure: 'normal',
+    wsPorts: 10_000,
+    allowShutdown: true,
+    shutdownSimulators: () => (++simShutdowns, true),
+    killEmulator: () => false,
+    notifyFn: () => {},
+  });
+  assert.equal(simShutdowns, 1);
+  assert.equal(res30.actions[0].reason, 'idle-simulators');
+
+  // Under WindowServer >= 40k pressure, shuts down after 10m idle grace.
+  const stateWs = { simIdleSince: 0, lastSimWarnAt: 0, lastSimShutdownAt: 0, emuIdleSince: 0, lastEmuWarnAt: 0, lastEmuShutdownAt: 0 };
+  let wsShutdowns = 0;
+  evaluateSimAndEmu(stateWs, {
+    now: t0,
+    sim: { mb: 4096, n: 323 },
+    emus: [],
+    mobileActive: false,
+    pressure: 'normal',
+    wsPorts: WS_FORCE_SHARED_BROWSER_PORTS,
+    allowShutdown: true,
+    shutdownSimulators: () => (++wsShutdowns, true),
+    killEmulator: () => false,
+    notifyFn: () => {},
+  });
+  evaluateSimAndEmu(stateWs, {
+    now: t0 + SIM_IDLE_GRACE_MS,
+    sim: { mb: 4096, n: 323 },
+    emus: [],
+    mobileActive: false,
+    pressure: 'normal',
+    wsPorts: WS_FORCE_SHARED_BROWSER_PORTS,
+    allowShutdown: true,
+    shutdownSimulators: () => (++wsShutdowns, true),
+    killEmulator: () => false,
+    notifyFn: () => {},
+  });
+  assert.equal(wsShutdowns, 1);
+});
+
+test('buildWindowServerPressure flips forceSharedBrowser at 40k, high at 120k, and pauseBackgroundBrowsers at 220k', () => {
   const normal = buildWindowServerPressure({ now: 1_700_000_000_000, pid: 10, ports: 25_000, ratePerMin: 12 });
   assert.equal(normal.level, 'normal');
   assert.equal(normal.forceSharedBrowser, false);
   assert.equal(normal.pauseBackgroundBrowsers, false);
 
-  const high = buildWindowServerPressure({ now: 1_700_000_000_000, pid: 10, ports: WS_FORCE_SHARED_BROWSER_PORTS, ratePerMin: 55 });
+  const shared = buildWindowServerPressure({ now: 1_700_000_000_000, pid: 10, ports: WS_FORCE_SHARED_BROWSER_PORTS, ratePerMin: 30 });
+  assert.equal(shared.level, 'normal');
+  assert.equal(shared.forceSharedBrowser, true);
+  assert.equal(shared.pauseBackgroundBrowsers, false);
+
+  const high = buildWindowServerPressure({ now: 1_700_000_000_000, pid: 10, ports: 120_000, ratePerMin: 55 });
   assert.equal(high.level, 'high');
   assert.equal(high.forceSharedBrowser, true);
   assert.equal(high.pauseBackgroundBrowsers, false);

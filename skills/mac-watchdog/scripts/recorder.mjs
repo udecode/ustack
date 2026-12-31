@@ -302,24 +302,25 @@ function topSnapshot() {
 }
 
 // --- WindowServer Mach port growth & alerting ------------------------------
-export const WS_FORCE_SHARED_BROWSER_PORTS = 120_000;
+export const WS_FORCE_SHARED_BROWSER_PORTS = 40_000;
 export const WS_PAUSE_BACKGROUND_BROWSERS_PORTS = 220_000;
 export const WS_ALERT_TIERS = [
-  { level: 'CRITICAL', limit: 200_000, cooldownMs: 15 * 60_000, notify: true },
-  { level: 'HIGH', limit: 120_000, cooldownMs: 60 * 60_000, notify: true },
+  { level: 'CRITICAL', limit: 200_000, cooldownMs: 4 * 60 * 60_000, notify: true },
+  { level: 'HIGH', limit: 120_000, cooldownMs: 6 * 60 * 60_000, notify: true },
   { level: 'WARN', limit: 50_000, cooldownMs: 60 * 60_000, notify: false },
 ];
 const WS_HISTORY_WINDOW_MS = 15 * 60_000;
 const WS_HISTORY_MIN_DT_MS = 45_000;
 const WS_TIER_RANK = { WARN: 1, HIGH: 2, CRITICAL: 3 };
 
-export function buildWindowServerPressure({ now, pid, ports, ratePerMin }) {
+export function buildWindowServerPressure({ now, pid, ports, ratePerMin, suspects = null }) {
   const tier = ports != null ? WS_ALERT_TIERS.find((t) => ports >= t.limit) ?? null : null;
   return {
     updatedAt: new Date(now).toISOString(),
     pid: pid ?? null,
     ports: ports ?? null,
     ratePerMin: ratePerMin ?? null,
+    suspects: suspects || null,
     level: tier ? tier.level.toLowerCase() : 'normal',
     forceSharedBrowser: ports != null && ports >= WS_FORCE_SHARED_BROWSER_PORTS,
     pauseBackgroundBrowsers: ports != null && ports >= WS_PAUSE_BACKGROUND_BROWSERS_PORTS,
@@ -446,6 +447,7 @@ const PROTECTED = /\.app\/Contents\/|^\/(System|usr|bin|sbin|Library\/Apple)\//;
 const USER_APP_PREFIX = /^\/(?:System\/)?Applications\//;
 const MS_PLAYWRIGHT_CACHE = /\/(?:Library\/Caches|\.cache)\/ms-playwright\//;
 const ORPHAN_HEADLESS_BROWSER = /\/(?:Library\/Caches|\.cache)\/ms-playwright\/|\bchrome-headless-shell\b/;
+const ORPHAN_PLAYWRIGHT_MCP = /\bplaywright-mcp\b|@playwright\/mcp\b/i;
 const CRASHPAD_HANDLER = /\bchrome_crashpad_handler\b/;
 export const ORPHAN_HEADLESS_MIN_AGE_S = 30 * 60;
 
@@ -462,6 +464,8 @@ export function isProtected(cmd) {
 const LOGIN_ITEMS_EXT = /^\/System\/Library\/ExtensionKit\/Extensions\/LoginItems\.appex\/Contents\/MacOS\/LoginItems(?:\s|$)/;
 const LOGIN_ITEMS_LIMIT_MB = 256;
 const LOGIN_ITEMS_LIMIT_PORTS = 5000;
+const ONE_PASSWORD_BROWSER_HELPER = /\b1password\.browser-helper\b|1Password Browser Helper/i;
+export const ONE_PASSWORD_HELPER_LIMIT_PORTS = 5000;
 const USER_PORTS_LIMIT = 25_000;
 const LAUNCHD_PORTS_WARN = 25_000;
 const LAUNCHD_WARN_COOLDOWN_MS = 60 * 60_000;
@@ -471,6 +475,7 @@ export const SIM_WARN_MB = 25 * 1024;
 export const SIM_WARN_PROCS = 400;
 export const SIM_SHUTDOWN_MB = 35 * 1024;
 export const SIM_IDLE_GRACE_MS = 10 * 60_000;
+export const SIM_IDLE_SHUTDOWN_MS = 30 * 60_000;
 export const SIM_WARN_COOLDOWN_MS = 60 * 60_000;
 export const SIM_SHUTDOWN_COOLDOWN_MS = 15 * 60_000;
 
@@ -542,6 +547,7 @@ export function evaluateSimAndEmu(
     emus,
     mobileActive,
     pressure,
+    wsPorts = null,
     allowShutdown,
     shutdownSimulators,
     killEmulator,
@@ -551,6 +557,7 @@ export function evaluateSimAndEmu(
   const warns = [];
   const actions = [];
   const underPressure = pressure === 'warn' || pressure === 'critical';
+  const wsPressureHigh = wsPorts != null && wsPorts >= WS_FORCE_SHARED_BROWSER_PORTS;
 
   if (mobileActive) {
     state.simIdleSince = 0;
@@ -559,36 +566,39 @@ export function evaluateSimAndEmu(
   }
 
   // --- iOS Simulators (launchd_sim) ---
+  const simBooted = sim.n > 0;
   const simHigh = sim.mb >= SIM_WARN_MB || sim.n > SIM_WARN_PROCS;
-  if (!simHigh) {
+  if (!simBooted) {
     state.simIdleSince = 0;
   } else {
     if (!state.simIdleSince) state.simIdleSince = now;
     const idleMs = now - state.simIdleSince;
-    if (idleMs >= SIM_IDLE_GRACE_MS) {
+    const shouldShutdown =
+      allowShutdown &&
+      (idleMs >= SIM_IDLE_SHUTDOWN_MS ||
+        (idleMs >= SIM_IDLE_GRACE_MS && (sim.mb >= SIM_SHUTDOWN_MB || underPressure || wsPressureHigh)));
+    if (shouldShutdown && now - state.lastSimShutdownAt >= SIM_SHUTDOWN_COOLDOWN_MS) {
+      state.lastSimShutdownAt = now;
       const gb = (sim.mb / 1024).toFixed(1);
-      const shouldShutdown = allowShutdown && (sim.mb >= SIM_SHUTDOWN_MB || underPressure);
-      if (shouldShutdown && now - state.lastSimShutdownAt >= SIM_SHUTDOWN_COOLDOWN_MS) {
-        state.lastSimShutdownAt = now;
-        const ok = shutdownSimulators();
-        warns.push(`launchd_sim idle shutdown (${gb}G, ${sim.n} procs, pressure=${pressure}, ok=${ok})`);
-        if (ok) {
-          actions.push({
-            pid: 0,
-            signal: 'simctl-shutdown',
-            reason: 'idle-simulators',
-            mb: sim.mb,
-            procs: sim.n,
-            pressure,
-            g: 'top:launchd_sim',
-            cmd: 'xcrun simctl shutdown all',
-          });
-        }
-      } else {
-        warns.push(`launchd_sim idle high (${gb}G, ${sim.n} procs)`);
-        if (now - state.lastSimWarnAt >= SIM_WARN_COOLDOWN_MS && now - state.lastSimShutdownAt >= SIM_SHUTDOWN_COOLDOWN_MS) {
-          state.lastSimWarnAt = now;
-        }
+      const ok = shutdownSimulators();
+      warns.push(`launchd_sim idle shutdown (${gb}G, ${sim.n} procs, pressure=${pressure}, ok=${ok})`);
+      if (ok) {
+        actions.push({
+          pid: 0,
+          signal: 'simctl-shutdown',
+          reason: 'idle-simulators',
+          mb: sim.mb,
+          procs: sim.n,
+          pressure,
+          g: 'top:launchd_sim',
+          cmd: 'xcrun simctl shutdown all',
+        });
+      }
+    } else if (simHigh && idleMs >= SIM_IDLE_GRACE_MS) {
+      const gb = (sim.mb / 1024).toFixed(1);
+      warns.push(`launchd_sim idle high (${gb}G, ${sim.n} procs)`);
+      if (now - state.lastSimWarnAt >= SIM_WARN_COOLDOWN_MS && now - state.lastSimShutdownAt >= SIM_SHUTDOWN_COOLDOWN_MS) {
+        state.lastSimWarnAt = now;
       }
     }
   }
@@ -801,6 +811,7 @@ export function guard(
   {
     now = Date.now(),
     pressure = 'normal',
+    wsPorts = null,
     groups = [],
     sim = null,
     emus = null,
@@ -829,6 +840,7 @@ export function guard(
       if (p.pid === selfPid || !p.cmd) continue;
       const ports = portsByPid.get(p.pid) ?? null;
       const isLoginItems = LOGIN_ITEMS_EXT.test(p.cmd);
+      const isOnePasswordHelper = ONE_PASSWORD_BROWSER_HELPER.test(p.cmd);
       let reason = null;
       let limitMB = killMB;
       let limitPorts = null;
@@ -837,6 +849,12 @@ export function guard(
           reason = 'login-items-leak';
           limitMB = LOGIN_ITEMS_LIMIT_MB;
           limitPorts = LOGIN_ITEMS_LIMIT_PORTS;
+        }
+      } else if (isOnePasswordHelper) {
+        if (ports !== null && ports >= ONE_PASSWORD_HELPER_LIMIT_PORTS) {
+          reason = 'one-password-helper-ports';
+          limitMB = null;
+          limitPorts = ONE_PASSWORD_HELPER_LIMIT_PORTS;
         }
       } else if (!isProtected(p.cmd)) {
         if (p.fpMB >= killMB) {
@@ -849,6 +867,12 @@ export function guard(
           const ageS = parseEtimeSeconds(p.age);
           if (ageS !== null && ageS >= ORPHAN_HEADLESS_MIN_AGE_S) {
             reason = 'orphaned-headless-browser';
+            limitMB = null;
+          }
+        } else if (p.ppid === 1 && ORPHAN_PLAYWRIGHT_MCP.test(p.cmd)) {
+          const ageS = parseEtimeSeconds(p.age);
+          if (ageS !== null && ageS >= ORPHAN_HEADLESS_MIN_AGE_S) {
+            reason = 'orphaned-playwright-mcp';
             limitMB = null;
           }
         }
@@ -921,6 +945,7 @@ export function guard(
     emus: resolvedMobile.emus,
     mobileActive: hasActiveMobileWork(procs),
     pressure,
+    wsPorts: wsPorts ?? topSnap?.windowServerPorts ?? null,
     allowShutdown: killMB > 0,
     shutdownSimulators: shutdownSimulatorsFn,
     killEmulator: killEmulatorFn,
@@ -948,6 +973,7 @@ function logPath(now) {
 
 let prev = null;
 let tick = 0;
+let lastWsPorts = null;
 function sample() {
   const started = Date.now();
   const now = new Date(started);
@@ -970,6 +996,7 @@ function sample() {
   Object.assign(rec, summary);
   const topSnap = tick % TOP_EVERY === 0 ? topSnapshot() : null;
   if (topSnap) {
+    if (topSnap.windowServerPorts != null) lastWsPorts = topSnap.windowServerPorts;
     const rate = updateWindowServerRate(wsHistory, started, topSnap.windowServerPid, topSnap.windowServerPorts);
     if (rate !== null) topSnap.windowServerRatePerMin = rate;
     rec.top = topSnap;
@@ -979,12 +1006,14 @@ function sample() {
         pid: topSnap.windowServerPid,
         ports: topSnap.windowServerPorts,
         ratePerMin: topSnap.windowServerRatePerMin ?? null,
+        suspects: windowServerSuspects(procs, topSnap, summary.groups),
       }),
     );
   }
   const { kills, warn } = guard(procs, topSnap, {
     now: started,
     pressure: rec.pressure,
+    wsPorts: topSnap?.windowServerPorts ?? lastWsPorts,
     groups: summary.groups,
     sim,
     emus,
