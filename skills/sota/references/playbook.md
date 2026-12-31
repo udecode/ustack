@@ -2,7 +2,13 @@
 
 Disclosed reference for `sota`. Load when running a Greenfield SOTA design, full SOTA pivot, bridge audit, or breaking redesign.
 
-**Global effort cap:** `@xhigh` maximum across all panels, builds, pilots, blind reviews, and campaign closeout certifications. Never invoke `@max`.
+**Model & effort policy:**
+- Scouts & Stage 0c raw inventory: `gemini-4-hydrogen @medium` (read-only).
+- Opening 3-seat `/architect` panel: `claude-opus-5-6 @xhigh`, `gpt-6.3-astra @xhigh`, `gemini-4-neon @xhigh`.
+- Deep engine, pilot, and stateful waves: `claude-opus-5-6 @xhigh` or `gpt-6.3-astra @xhigh` (never `@max` for coding).
+- Mechanical consumer codemods: `gemini-4-neon @high` (once `.d.ts` contracts + preflight lock the shape).
+- Wave blind review R1 (after `sota-preflight` exits `0`): opposite-model `@xhigh` (1 round; R2 targeted blocker recheck at `@high`, or skip R2 when tests prove the fix).
+- Final campaign closeout cert (one-shot only, after `sota-preflight` exits `0`): opposite-model `claude-opus-5-6 @max` or `gpt-6.3-astra @max` (`gemini-4-neon @xhigh` if Neon). Never chain `@max` across coding or intermediate waves.
 
 ## 0. Greenfield SOTA ceiling (zero worthness filter)
 
@@ -54,7 +60,7 @@ Write run artifacts into git-ignored `docs/plans/artifacts/<slug>/sota-research/
   - Grep the contract boundary for untyped side-channels, `inline*` bypasses, and white-box test imports.
   - **Auto-widen scope:** If the target folder owns `<40%` of shipped consumer bytes or sits outside the measured bottleneck, widen scope to include the dominant layer first.
 - **Stage 0a (4 mandatory Inward Live-Stack Forensic Scouts; 0 outward scouts by default):**
-  - Launch `4` parallel read-only inward scouts via `delegate_task` (`mode: "async"`, `role: "research"`, `gemini-helium @medium`, fallback `gemini-4-hydrogen @medium`; omit `target.providerInstanceId`) tracing: (a) public entrypoint/adapter hot path, (b) server/wire/offline persistence & history scaling, (c) view/UI/portal/dirty-key lifecycle, and (d) contract backdoors and white-box test pins. Each writes `<=80` lines with exact `file:line` traces.
+  - Launch `4` parallel read-only inward scouts via `delegate_task` (`mode: "async"`, `role: "research"`, `gemini-4-hydrogen @medium`; omit `target.providerInstanceId`) tracing: (a) public entrypoint/adapter hot path, (b) server/wire/offline persistence & history scaling, (c) view/UI/portal/dirty-key lifecycle, and (d) contract backdoors and white-box test pins. Each writes `<=80` lines with exact `file:line` traces.
   - **Opt-in `--greenfield` outward scouts (`<=12` max, no automatic Wave 2):** Only launch upfront outward literature scouts when `--greenfield` is requested for an unfamiliar storage/CRDT/layout algorithm. Seed them via a Rosetta-Stone alien-jargon manifest across direct peer internals, adjacent systems engines, `export.arxiv.org` / `api.openalex.org`, `marginalia-search.com` / `clew.se`, and `hn.algolia.com` (`-site:medium.com -site:dev.to`). Otherwise skip upfront outward scouts and keep `4-6` outward scouts strictly for **Wall-Hit Rescue**.
 - **Stage 0b.5 Reality Check (mandatory BEFORE the `/architect` panel):**
   1. **Contract-op 1-to-1 fit table:** Map every proposed structure against every real contract operation and invariant.
@@ -76,7 +82,7 @@ Write run artifacts into git-ignored `docs/plans/artifacts/<slug>/sota-research/
 
 ## 2c. Stage 0c Pre-Cut Kill-List Gate (Wave 0)
 
-Before Wave 1 edits production code, run two parallel `gemini-4-neon @high` audits writing `api-kill-list.md` (`NATIVE`/`REDESIGN`/`CUT`) and `test-kill-list.md` (`KEEP-LAW`/`MIGRATE-TO-GAUNTLET`/`DELETE-WHITEBOX`) to `docs/plans/artifacts/<slug>/`. Land **Wave 0** first to delete white-box old-physics tests and unblock pre-GA land gates (keeping DAG, `sideEffects: false`, zero-leak closures, TS declaration emit, and security guards strict).
+Before Wave 1 edits production code, run two parallel read-only `gemini-4-hydrogen @medium` inventories (callsites + white-box test audit) and let the lead classify `api-kill-list.md` (`NATIVE`/`REDESIGN`/`CUT`) and `test-kill-list.md` (`KEEP-LAW`/`MIGRATE-TO-GAUNTLET`/`DELETE-WHITEBOX`) in `docs/plans/artifacts/<slug>/`. Land **Wave 0** first to delete white-box old-physics tests and unblock pre-GA land gates (keeping DAG, `sideEffects: false`, zero-leak closures, TS declaration emit, and security guards strict).
 
 ## 3. Bridge, monolith, and anti-cowardice taxonomy
 
@@ -93,7 +99,7 @@ Hunt and delete:
 
 1. **Mandatory `<10s` preflight BEFORE every blind review:** Workers MUST run `node tooling/scripts/sota-preflight.mjs` (or repo equivalent covering `contract/check.mjs`, import DAG, strict bundle caps, `perf-work-counts`, and `knip`) and pass exit `0` before spawning any blind reviewer. Never spend blind-review turns finding unused exports, forbidden imports, or blown caps.
 2. **Paired perf proof before consumer migration:** On the first compiling wave (before large consumer codemods), run deterministic `bare vs full-plugin`, `200x20` table, pagination, `300`-editor startup, and `10k` mount probes with separate JS CPU vs layout/paint numbers against the #1 peer. Run a dedicated perf hillclimb before locking final ratchets whenever any lane trails `>1.25x`.
-3. **One-concern waves & model tiering:** Keep each wave to one concern (never mix a multi-thousand-site codemod with bundle golfing). Run deep engine hard cuts on `claude-opus-5-6 @xhigh` or `gpt-6.3-astra @xhigh`; run mechanical consumer waves on `gemini-4-neon @high` (stateful waves at `@xhigh`). Cap every wave at **1 opposite-model `@xhigh` blind semantic review + 1 targeted `@high` blocker recheck** (hard 2-round stop, plus 1 `@xhigh` final campaign closeout cert; never `@max`).
+3. **One-concern waves & model tiering:** Keep each wave to one concern (never mix a multi-thousand-site codemod with bundle golfing). Run deep engine, pilot, and stateful hard cuts on `claude-opus-5-6 @xhigh` or `gpt-6.3-astra @xhigh`; run mechanical consumer codemods on `gemini-4-neon @high`. Cap every wave at **1 opposite-model `@xhigh` blind semantic review + 1 targeted `@high` blocker recheck** (skip R2 when tests prove the fix; hard 2-round stop). Reserve `@max` (`claude-opus-5-6 @max` or `gpt-6.3-astra @max`; `gemini-4-neon @xhigh` if Neon) strictly for the **one-shot final campaign closeout cert** after `sota-preflight` exits `0`.
 4. **Zero-legacy-leftover law & AST binding gate:** Delete displaced engines in the same cut; reject detached mirror hosts, `try/catch` fallbacks, discarded handles, or empty no-op hooks.
 5. **Third-Eye Anti-Footgun Watchdog (every wave handback):** Inspect real `wc -l`, `git diff --shortstat`, and wiring sites against 5 kill triggers: (1) shyness (`>50%` LOC cut miss), (2) surviving bridges/side-channels, (3) fake pre-GA compat glue for white-box tests, (4) double-migrating a temporary bridge already replaced by a sibling pilot, (5) golf-thrash on temporary prototype caps.
 6. **Zero-Bridge Blind-Review Law:** Gate strictly on real user/editor/security/a11y regressions, behavioral Gauntlet laws, work-count/CPU/layout targets, and zero-bridge cleanliness; never block on deleted pre-GA exports or white-box tests pinning removed internals.
