@@ -81,7 +81,7 @@
 <!-- end -->
 <!-- end -->
 <!-- # adds -->
-- **Calls.** Batch parallel tool calls; read `< 5` files directly, route `>= 5`-file lookups/logs to `gemini-4-hydrogen @medium` (`@low` small lookups). Started sessions read `.agents/pstack/rules/linked.md`.
+- **Calls.** Batch parallel tool calls; read `< 5` files directly, route `>= 5`-file lookups/logs to `gemini-helium @medium` (`@low` small lookups). Started sessions read `.agents/pstack/rules/linked.md`.
 <!-- if delivery!=trunk -->
 <!-- # adds -->
 - **Codex workers.** Read `.agents/pstack/rules/codex.md` before Codex worker runs.

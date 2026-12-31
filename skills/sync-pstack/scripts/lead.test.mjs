@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { claudeSessionRun, effectiveModelsSheet, invocationRun, isBannedLeadModel, pluginLag } from '../assets/pstack/lead.mjs';
 import { installAgyPstack } from '../assets/pstack/setup.mjs';
 
-test('isBannedLeadModel blocks gemini-4-hydrogen and allows neon/opus/astra', () => {
+test('isBannedLeadModel blocks gemini-4-hydrogen and gemini-helium and allows neon/opus/astra', () => {
   assert.equal(isBannedLeadModel('gemini-4-hydrogen'), true);
   assert.equal(isBannedLeadModel('GEMINI-4-HYDROGEN'), true);
+  assert.equal(isBannedLeadModel('gemini-helium'), true);
+  assert.equal(isBannedLeadModel('GEMINI-HELIUM'), true);
   assert.equal(isBannedLeadModel('gemini-4-neon'), false);
   assert.equal(isBannedLeadModel('claude-fable-5-2'), false);
   assert.equal(isBannedLeadModel('gpt-6.3-astra'), false);

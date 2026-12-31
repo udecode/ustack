@@ -339,7 +339,7 @@ export function findLead() {
     return { miss: 'no claude, codex or T3/agy runtime is an ancestor of this command' };
   } catch (error) { return { miss: error.message }; }
 }
-export const isBannedLeadModel = (model) => /^gemini-4-hydrogen$/iu.test(String(model ?? '').trim());
+export const isBannedLeadModel = (model) => /^gemini-(?:4-hydrogen|helium)$/iu.test(String(model ?? '').trim());
 export const leadLabel = (run) => `${run.model} @${run.effort}`;
 
 const PSTACK = 'pstack@pstack-claude';

@@ -20,11 +20,11 @@ node <skill>/scripts/collect.mjs <target> [--product] [--days 7] [--json]
 ```
 
 - **Factory mode:** Inspect the 3 horizons (`sinceLastRetro`, `--days`, `30d` + all-time `retro-history.jsonl`), `ownerPrompts.repeatThemes`, and past lanes; pick **3-4 dynamic lanes** (2-3 hot zones + 1-2 unmeasured domains; audit top repeated steering for a shrink-only gate/loop fix over prose).
-- **`/retro product` (`--product`):** Target GA production (skip pre-GA beta URL/channel splits as P0/P1), reuse triage/claims (no second backlog), and pick **3-4 product lanes**: 2 live dogfooding (`Neon @high`, read-only repo, clean `/tmp`: cold install + README check; live flagship desktop + mobile drive) + 2 fact-mining (`Hydrogen @medium`: public API/export/registry ergonomics; GitHub issue clusters + cross-browser/mobile E2E gaps).
+- **`/retro product` (`--product`):** Target GA production (skip pre-GA beta URL/channel splits as P0/P1), reuse triage/claims (no second backlog), and pick **3-4 product lanes**: 2 live dogfooding (`Neon @high`, read-only repo, clean `/tmp`: cold install + README check; live flagship desktop + mobile drive) + 2 fact-mining (`Helium @medium`: public API/export/registry ergonomics; GitHub issue clusters + cross-browser/mobile E2E gaps).
 
 ## Stage 1: Parallel Read-Only Fact Miners
 
-Launch fact-mining lanes via `delegate_task` (`gemini-4-hydrogen @medium`, `role: "research"`). Brief: **"Return raw counts, paths, and the exact command per fact ONLY. Never judge or propose cuts."**
+Launch fact-mining lanes via `delegate_task` (`gemini-helium @medium`, `role: "research"`). Brief: **"Return raw counts, paths, and the exact command per fact ONLY. Never judge or propose cuts."**
 
 ## Stage 2: Cross-Model Judgment, Skepticism & Self-Audit
 
