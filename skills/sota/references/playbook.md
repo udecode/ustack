@@ -3,7 +3,7 @@
 Disclosed reference for `sota`. Load when running a Greenfield SOTA design, full SOTA pivot, bridge audit, or breaking redesign.
 
 **Model & effort policy:**
-- Scouts & Stage 0c raw inventory: `gemini-4-hydrogen @medium` (read-only).
+- Scouts & Stage 0c raw inventory: `gemini-helium @medium` (read-only; fallback `gemini-4-hydrogen @medium`).
 - Opening 3-seat `/architect` panel: `claude-opus-5-6 @xhigh`, `gpt-6.3-astra @xhigh`, `gemini-4-neon @xhigh`.
 - Deep engine, pilot, and stateful waves: `claude-opus-5-6 @xhigh` or `gpt-6.3-astra @xhigh` (never `@max` for coding).
 - Mechanical consumer codemods: `gemini-4-neon @high` (once `.d.ts` contracts + preflight lock the shape).
@@ -50,7 +50,7 @@ done
 find packages/*/src -type f \( -name '*.ts' -o -name '*.tsx' \) ! -name '*.test.*' ! -name '*.spec.*' -exec wc -l {} + | sort -rn | head -n 30
 ```
 
-## 2. Stage 00 X-ray -> 4 inward probes -> Stage 0b.5 sanity check (0 upfront outward scouts by default)
+## 2. Stage 00 X-ray -> Stage 0a 20 scouts (4 inward + 16 outward) -> Stage 0b.5 sanity check
 
 Write run artifacts into git-ignored `docs/plans/artifacts/<slug>/sota-research/`:
 
@@ -59,9 +59,11 @@ Write run artifacts into git-ignored `docs/plans/artifacts/<slug>/sota-research/
   - Run a live hot-path micro-bench comparing raw engine vs public consumer entrypoint, separating **JS CPU ms** from **style/layout** and **paint**.
   - Grep the contract boundary for untyped side-channels, `inline*` bypasses, and white-box test imports.
   - **Auto-widen scope:** If the target folder owns `<40%` of shipped consumer bytes or sits outside the measured bottleneck, widen scope to include the dominant layer first.
-- **Stage 0a (4 mandatory Inward Live-Stack Forensic Scouts; 0 outward scouts by default):**
-  - Launch `4` parallel read-only inward scouts via `delegate_task` (`mode: "async"`, `role: "research"`, `gemini-4-hydrogen @medium`; omit `target.providerInstanceId`) tracing: (a) public entrypoint/adapter hot path, (b) server/wire/offline persistence & history scaling, (c) view/UI/portal/dirty-key lifecycle, and (d) contract backdoors and white-box test pins. Each writes `<=80` lines with exact `file:line` traces.
-  - **Opt-in `--greenfield` outward scouts (`<=12` max, no automatic Wave 2):** Only launch upfront outward literature scouts when `--greenfield` is requested for an unfamiliar storage/CRDT/layout algorithm. Seed them via a Rosetta-Stone alien-jargon manifest across direct peer internals, adjacent systems engines, `export.arxiv.org` / `api.openalex.org`, `marginalia-search.com` / `clew.se`, and `hn.algolia.com` (`-site:medium.com -site:dev.to`). Otherwise skip upfront outward scouts and keep `4-6` outward scouts strictly for **Wall-Hit Rescue**.
+- **Stage 0a (20 parallel read-only scouts by default, `--scouts <N=20>`: 4 Inward + 16 High-Entropy Outward):**
+  - Launch all `20` scouts in parallel via `delegate_task` (`mode: "async"`, `role: "research"`, `gemini-helium @medium`, fallback `gemini-4-hydrogen @medium`; omit `target.providerInstanceId`):
+    - **4 Inward Live-Stack Forensic Scouts:** trace (a) public entrypoint/adapter hot path, (b) server/wire/offline persistence & history scaling, (c) view/UI/portal/dirty-key lifecycle, and (d) contract backdoors and white-box test pins.
+    - **16 Entropy-Seeded Outward Literature Scouts:** write `entropy-manifest.md` (Rosetta-Stone alien-jargon table across 4-5 adjacent systems domains) and fan out across direct peer internals, adjacent engines, `export.arxiv.org` / `api.openalex.org`, `marginalia-search.com` / `clew.se`, and `hn.algolia.com` (`-site:medium.com -site:dev.to`) so first-principles outward representations can eliminate whole classes of inward plumbing.
+  - Each scout writes `<=80` lines with exact `file:line` traces or primary-source citations.
 - **Stage 0b.5 Reality Check (mandatory BEFORE the `/architect` panel):**
   1. **Contract-op 1-to-1 fit table:** Map every proposed structure against every real contract operation and invariant.
   2. **20-line toy JS counterexample probe:** Test every proposed tree monoid, merge rule, or encoding on small distinct shapes and duplicate ops.
@@ -75,14 +77,14 @@ Write run artifacts into git-ignored `docs/plans/artifacts/<slug>/sota-research/
 2. **One bounded 2-round control-arm pilot (paired CPU + layout before migration):** Run isolated pilots only for panel-vetted runtime/state-machine bets (overlap in parallel with active cutovers when a frozen contract exists):
    - **Paired control arms (mandatory):** Compare baseline, candidate, and #1 peer on matched CSS/routes across public full-kit typing, `200x20` tables, pagination with splits, `300`-editor startup, and `10k` mount. Measure and report **JS CPU ms**, **style/layout ms**, **settled paint ms**, real heap, and `1k/10k/100k` work counters separately. Require calibrated CPU ceilings and reject empty/incomplete artifacts. Bytes and LOC are measure-only during pilots.
    - **Calibrated formal state check:** Model safety invariants in fast native BFS (`Bun`/Node) or `TLA-ts` with failing mutants proving every invariant catches its defect. Isolate framework conformance suites whose peer versions differ from workspace pins.
-   - **Hard 2-round cap + 1-shot Wall-Hit Rescue:** Round 1 `@xhigh` build + opposite-model `@xhigh` blind challenge; Round 2 close Promote-Blockers + `@xhigh` promotion certification. Classify findings into **Promote-Blockers** (data loss, divergence, `O(N^2)` cliff, broken trust boundary) vs **Post-Land Gauntlet Queue** (rare synthetic fuzz corners routed to async `/ceo` Gauntlet). If 2 rounds stall on the same real algorithmic or invariant wall, run at most **1 Wall-Hit Rescue** (`4-6` targeted outward scouts on the exact failing witness + 20-line counterexample probe); unlock 1 final proof round only if a new mechanism beats the witness in code, else hard-stop and record the lower bound in `docs/research/sota-ledger.md`.
+   - **Hard 2-round cap + 1-shot Wall-Hit Rescue:** Round 1 `@xhigh` build + opposite-model `@xhigh` blind challenge; Round 2 close Promote-Blockers + `@xhigh` promotion certification. Classify findings into **Promote-Blockers** (data loss, divergence, `O(N^2)` cliff, broken trust boundary) vs **Post-Land Gauntlet Queue** (rare synthetic fuzz corners routed to async `/ceo` Gauntlet). If 2 rounds stall on the same real algorithmic or invariant wall, run at most **1 Wall-Hit Rescue** (`6-10` targeted `gemini-helium @medium` outward scouts on the exact failing witness + 20-line counterexample probe); unlock 1 final proof round only if a new mechanism beats the witness in code, else hard-stop and record the lower bound in `docs/research/sota-ledger.md`.
    - **Anti-stall rules:** Stop patching throwaway mock substrates past Round 1 (fuse directly onto the real kernel); overlap `Cut 0-1` frozen `.d.ts` contracts with Pilot Round 2; when runtime SHA-256 is unchanged, rerun only touched tests/mutants.
 3. **Committed Run Ledger (`docs/research/sota-ledger.md`):** Record `date`, `scope`, `base_commit`, `builder_model`, `challenger_model`, `architecture`, `verdict`, measured metrics, and every killed mechanism's `falsifying_witness` and `reopen_trigger`. Read it before proposing designs.
 4. **Graduate Frozen Contract + Permanent Gauntlet:** On landing, commit the narrow DAG-enforced `.d.ts` contract and standalone Gauntlet (`tooling/gauntlet/`). Run the final bundle/LOC diet pass last on the clean architecture.
 
 ## 2c. Stage 0c Pre-Cut Kill-List Gate (Wave 0)
 
-Before Wave 1 edits production code, run two parallel read-only `gemini-4-hydrogen @medium` inventories (callsites + white-box test audit) and let the lead classify `api-kill-list.md` (`NATIVE`/`REDESIGN`/`CUT`) and `test-kill-list.md` (`KEEP-LAW`/`MIGRATE-TO-GAUNTLET`/`DELETE-WHITEBOX`) in `docs/plans/artifacts/<slug>/`. Land **Wave 0** first to delete white-box old-physics tests and unblock pre-GA land gates (keeping DAG, `sideEffects: false`, zero-leak closures, TS declaration emit, and security guards strict).
+Before Wave 1 edits production code, run two parallel read-only `gemini-helium @medium` inventories (callsites + white-box test audit) and let the lead classify `api-kill-list.md` (`NATIVE`/`REDESIGN`/`CUT`) and `test-kill-list.md` (`KEEP-LAW`/`MIGRATE-TO-GAUNTLET`/`DELETE-WHITEBOX`) in `docs/plans/artifacts/<slug>/`. Land **Wave 0** first to delete white-box old-physics tests and unblock pre-GA land gates (keeping DAG, `sideEffects: false`, zero-leak closures, TS declaration emit, and security guards strict).
 
 ## 3. Bridge, monolith, and anti-cowardice taxonomy
 
