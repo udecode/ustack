@@ -17,10 +17,18 @@ import { agyInput, commitFile, initGitRepo, tmpDir, writeFile, writeHealthStub, 
 
 test('summarizeGitLog counts conventional commit types, reverts, and hot areas', () => {
   const summary = summarizeGitLog(
-    ['aaa1111 feat(ui): add toolbar shortcut', 'bbb2222 fix(sync): guard null anchor', 'ccc3333 fix(sync): retry failed lease', 'ddd4444 Revert "feat(ui): bad toggle"', 'eee5555 chore(tooling): bump pin'].join('\n'),
+    [
+      'aaa1111 feat(ui): add toolbar shortcut',
+      'bbb2222 fix(sync): guard null anchor',
+      'ccc3333 fix(sync): retry failed lease',
+      'ddd4444 Revert "feat(ui): bad toggle"',
+      'eee5555 chore(tooling): bump pin',
+      'fff6666 fix(platejs): revert broken widget',
+      '9997777 fix(www): align Table I/O Revert test',
+    ].join('\n'),
     ['10\t2\tpackages/core/src/sync.ts', '5\t1\tpackages/core/src/lease.ts', '3\t0\tapps/www/src/toolbar.tsx'].join('\n')
   );
-  assert.deepEqual([summary.total, summary.reverts, summary.types, summary.hotAreas[0]], [5, 1, { chore: 1, feat: 1, fix: 2, other: 1 }, { area: 'packages/core', touches: 2 }]);
+  assert.deepEqual([summary.total, summary.reverts, summary.types, summary.hotAreas[0]], [7, 2, { chore: 1, feat: 1, fix: 4, other: 1 }, { area: 'packages/core', touches: 2 }]);
 });
 
 test('collectRetro runs end-to-end on a minimal repo with transcripts, timings, and launch agents', (t) => {

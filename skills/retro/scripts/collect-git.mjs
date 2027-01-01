@@ -36,7 +36,7 @@ export function summarizeGitLog(rawLog, rawNumstat = '') {
   for (const line of rawLog.split('\n').filter(Boolean)) {
     total += 1;
     const subj = line.replace(/^[0-9a-f]+\s+/u, '');
-    if (/^revert\b/iu.test(subj)) reverts += 1;
+    if (/^(?:[a-z]+(?:\([^)]*\))?!?:\s*)?revert\b/iu.test(subj)) reverts += 1;
     const kind = subj.match(/^([a-z]+)(?:\([^)]*\))?!?:/iu)?.[1]?.toLowerCase() ?? 'other';
     types[kind] = (types[kind] ?? 0) + 1;
   }
