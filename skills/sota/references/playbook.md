@@ -20,7 +20,8 @@ Never collapse "which architecture is strictly superior?" into "is a rewrite wor
 3. **Separate boundary DX from kernel representation:** Put the superior representation in the kernel and expose ergonomic formats (JSON, React props) as lazy boundary projections.
 4. **Peer-LOC Floor and Clean-Room Spec Rewrite:** Price every subsystem from zero against the leanest real-world peer BEFORE reading local code. Any subsystem `>3x` its peer LOC floor is presumed wrong architecture and defaults to a clean-room rewrite against its behavioral oracle + hard delete.
 5. **No-STOP (Upgrade-or-Prove):** Rejecting a 50-90% LOC cut with "STOP / keep as-is / too risky" is forbidden. Propose a better SOTA mechanism clearing 100% of the behavioral oracle, or prove a hard lower bound with a runnable test.
-6. **Decouple superiority from execution path:** Present the winning technical verdict first, then hand execution sequencing to the owner as an explicit separate call.
+6. **Physics floor & no crutch workarounds:** On hot paths and scale, never accept the first working result or stop just because you beat a slow peer. Compute the bare-platform physics floor (raw DOM/JS ops, memory bandwidth, cycles, cores, or 16.6ms/8.3ms frame budget), fix root algorithms and data structures before adding any cache, and reject perf crutches (stale result caches, raised timeouts, throttling or arbitrary batch caps masking `O(N)`/`O(N^2)` work; preserve true safety/DoS/memory invariants and incremental data structures). Iterate until within ~1.5-2x of the physics floor, two iterations gain `<5%`, or a hard bundle/LOC cap binds; keep only measured gains, and leave cold bugfixes simple.
+7. **Decouple superiority from execution path:** Present the winning technical verdict first, then hand execution sequencing to the owner as an explicit separate call.
 
 ## 1. Evidence and peer census commands
 
@@ -57,8 +58,8 @@ Write run artifacts into git-ignored `docs/plans/artifacts/<slug>/sota-research/
 
 - **Stage 00 (`stage00-xray.md`, mandatory BEFORE scouting):**
   - Measure live `HEAD` directly: whole-stack `esbuild --metafile` (`splitting: false`) across real shipped consumer entrypoints showing exact `%` byte share across the target folder and surrounding layers.
-  - Run a live hot-path micro-bench comparing raw engine vs public consumer entrypoint, separating **JS CPU ms** from **style/layout** and **paint**.
-  - Grep the contract boundary for untyped side-channels, `inline*` bypasses, and white-box test imports.
+  - Run a live hot-path micro-bench comparing raw engine vs public consumer entrypoint against both `#1 peer` and a bare-platform physics floor (raw DOM/JS/memory/frame-time lower bound), separating **JS CPU ms** from **style/layout** and **paint**.
+  - Grep the contract boundary for untyped side-channels, `inline*` bypasses, white-box test imports, and perf crutches (result caches, timeouts, or throttling caps hiding linear/quadratic hot paths).
   - **Auto-widen scope:** If the target folder owns `<40%` of shipped consumer bytes or sits outside the measured bottleneck, widen scope to include the dominant layer first.
 - **Stage 0a (20 parallel read-only scouts by default, `--scouts <N=20>`: 4 Inward + 16 High-Entropy Outward):**
   - Launch all `20` scouts in parallel via `delegate_task` (`mode: "async"`, `role: "research"`, `gemini-helium @medium` for the 4 inward scouts and `gemini-helium @high` for the 16 outward scouts, fallback `gemini-4-hydrogen`; omit `target.providerInstanceId`):
@@ -104,7 +105,7 @@ Hunt and delete:
 2. **Paired perf proof before consumer migration:** On the first compiling wave (before large consumer codemods), run deterministic `bare vs full-plugin`, `200x20` table, pagination, `300`-editor startup, and `10k` mount probes with separate JS CPU vs layout/paint numbers against the #1 peer. Run a dedicated perf hillclimb before locking final ratchets whenever any lane trails `>1.25x`.
 3. **One-concern waves & model tiering:** Keep each wave to one concern (never mix a multi-thousand-site codemod with bundle golfing). Run deep engine, pilot, and stateful hard cuts on `claude-opus-5-6 @xhigh` or `gpt-6.3-astra @xhigh`; run mechanical consumer codemods on `gemini-4-neon @high`. Cap every wave at **1 opposite-model `@xhigh` blind semantic review**; skip R2 LLM re-review whenever deterministic gauntlet laws/probes prove R1 blockers closed (`fail on R1, pass on fix`), reserving targeted `@high` R2 rechecks strictly for new-mechanism rewrites (hard 2-round stop). Reserve `@max` (`claude-opus-5-6 @max` or `gpt-6.3-astra @max`; `gemini-4-neon @xhigh` if Neon) strictly for the **one-shot final campaign closeout cert** after shared preflight exits `0`.
 4. **Zero-legacy-leftover law & AST binding gate:** Delete displaced engines in the same cut; reject detached mirror hosts, `try/catch` fallbacks, discarded handles, or empty no-op hooks.
-5. **Third-Eye Anti-Footgun Watchdog & Lead Premise Cut (every wave handback):** Inspect real `wc -l`, `git diff --shortstat`, and wiring sites against 6 kill triggers: (1) shyness (`>50%` LOC cut miss), (2) surviving bridges/side-channels, (3) fake pre-GA compat glue for white-box tests, (4) double-migrating a temporary bridge already replaced by a sibling pilot, (5) golf-thrash on temporary prototype caps, (6) patch-stacking on a broken R1 premise (run **Lead Premise Cut** and replace the mechanism before briefing R2).
+5. **Third-Eye Anti-Footgun Watchdog & Lead Premise Cut (every wave handback):** Inspect real `wc -l`, `git diff --shortstat`, and wiring sites against 7 kill triggers: (1) shyness (`>50%` LOC cut miss), (2) surviving bridges/side-channels, (3) fake pre-GA compat glue for white-box tests, (4) double-migrating a temporary bridge already replaced by a sibling pilot, (5) golf-thrash on temporary prototype caps, (6) patch-stacking on a broken R1 premise (run **Lead Premise Cut** and replace the mechanism before briefing R2), (7) perf crutches (stale result caches, raised timeouts, or arbitrary caps masking slow hot loops instead of fixing root algorithmic/data-structure cost; keep safety/DoS/memory bounds intact and leave cold bugfixes simple).
 6. **Zero-Bridge Blind-Review Law:** Gate strictly on real user/editor/security/a11y regressions, behavioral Gauntlet laws, work-count/CPU/layout targets, and zero-bridge cleanliness; never block on deleted pre-GA exports or white-box tests pinning removed internals.
 
 ## 5. Commercial guardrail & required output shape
@@ -114,7 +115,7 @@ Before deleting any product domain (billing, sync, encryption, codecs, workspace
 Required `/sota` verdict shape:
 1. **Verdict + Greenfield SOTA Ceiling (HHF, zero worthness filter)** with measured local bridge LOC/gzip/perf tax.
 2. **Shape G vs Shape E Duel & Chosen Target** (3-seat `@xhigh` convergence, Pit-of-Success API cuts, explicit Shape E ceiling, honest gzip/LOC budgets).
-3. **Current vs SOTA vs Peer Table** (packages, bridges, inclusive LOC, consumer gzip, JS CPU vs layout/paint).
+3. **Current vs SOTA vs Peer vs Physics Floor Table** (packages, bridges, inclusive LOC, consumer gzip, JS CPU vs layout/paint vs bare-platform lower bound).
 4. **Test Triage + Shift-Left Gates** (`KEEP-LAW` vs `DELETE-WHITEBOX`, `<10s` preflight).
 5. **Direct-to-Trunk Phased Plan (`W0 -> W1 -> W2`)** with hard 2-round stops and blast radius.
 6. **Candid Tradeoffs + `Your decision`** (wait for owner sign-off before governance edits or breaking cuts).
