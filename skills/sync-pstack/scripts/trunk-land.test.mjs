@@ -44,6 +44,38 @@ test('land refuses a retired working branch when origin default branch switched'
   assert.equal(git(remote, 'rev-parse', 'next'), base);
 });
 
+test('land refuses a retired working branch in a split-private repo when .agents/pstack.json lives only in .git-private', () => {
+  const fixture = trunk();
+  const { dir, remote, clone, message } = fixture;
+  const { companion, side } = split(fixture);
+  git(clone, 'config', 'pstack.delivery', 'push');
+
+  // Move .agents/pstack.json out of public origin/main and into companion origin/main with branch: "main".
+  const pubMain = join(dir, 'pub-main');
+  git(dir, 'clone', '--quiet', '--branch', 'main', remote, pubMain);
+  git(pubMain, 'rm', '--quiet', '.agents/pstack.json');
+  git(pubMain, 'commit', '--quiet', '-m', 'drop public pstack.json');
+  git(pubMain, 'push', '--quiet', 'origin', 'HEAD:main');
+
+  const privMain = join(dir, 'priv-main');
+  git(dir, 'clone', '--quiet', '--branch', 'next', companion, privMain);
+  git(privMain, 'switch', '--quiet', '-c', 'main');
+  mkdirSync(join(privMain, '.agents'), { recursive: true });
+  writeFileSync(join(privMain, '.agents/pstack.json'), JSON.stringify({ branch: 'main', plans: 'docs/plans', companion: { dir: '.git-private', list: '.gitprivate' } }));
+  git(privMain, 'add', '.agents/pstack.json');
+  git(privMain, 'commit', '--quiet', '-m', 'cutover companion to main');
+  git(privMain, 'push', '--quiet', 'origin', 'HEAD:main');
+  git(companion, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  side('fetch', '--quiet', 'origin');
+
+  const nextBefore = git(remote, 'rev-parse', 'next');
+  writeFileSync(join(clone, 'a.txt'), 'stale edit\n');
+  const run = helper('land.mjs', clone, ['--message', message(GOOD)]);
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /lands on next, but origin now works on main/);
+  assert.equal(git(remote, 'rev-parse', 'next'), nextBefore);
+});
+
 test('land dual-lands public and companion halves with Lands-With, respects local excludes, and supports companion-only landing', () => {
   const fixture = trunk();
   const { remote, clone, message } = fixture;

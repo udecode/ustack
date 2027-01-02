@@ -140,6 +140,11 @@ export const runRoot = (main) => {
   return typeof plans === 'string' && plans ? join(plans, 'artifacts') : null;
 };
 
+export const workingBranchOf = (main) => {
+  const branch = pstackConfig(main)?.branch;
+  return typeof branch === 'string' && branch.trim() ? branch.trim() : null;
+};
+
 export const companionOf = (main) => pstackConfig(main)?.companion ?? null;
 export const t3WorktreesRoot = () => real(join(homedir(), '.t3', 'worktrees'));
 export const agentRoots = (main) =>

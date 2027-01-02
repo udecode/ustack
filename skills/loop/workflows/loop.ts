@@ -1023,11 +1023,22 @@ export async function pruneCleanLandedWorktree(args: {
   return { pruned: true, reason: 'pruned' };
 }
 
+function defaultBaseRef(projectRoot: string): string {
+  try {
+    const pstackPath = resolve(projectRoot, '.agents/pstack.json');
+    if (existsSync(pstackPath)) {
+      const branch = JSON.parse(readFileSync(pstackPath, 'utf8'))?.branch;
+      if (typeof branch === 'string' && branch.trim()) return `origin/${branch.trim()}`;
+    }
+  } catch {}
+  return 'origin/main';
+}
+
 function makeLoopBody() {
   return Effect.fn(function* (payload: typeof PayloadSchema.Type, run?: { readonly id?: string }) {
     const projectRoot = resolve(payload.project);
     const slug = payload.slug?.trim() || slugify(payload.goal);
-    const baseRef = payload.baseRef?.trim() || 'origin/main';
+    const baseRef = payload.baseRef?.trim() || defaultBaseRef(projectRoot);
     const branch = payload.branch?.trim() || `loop/${slug}`;
     const runDir = resolve(payload.runDir?.trim() || resolve(projectRoot, 'docs/plans/artifacts', `loop-${slug}`));
     const planEachRound = Boolean(payload.planEachRound);

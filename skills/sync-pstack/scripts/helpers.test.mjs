@@ -50,6 +50,53 @@ test("head points origin/HEAD at the working branch named by origin's default br
   assert.equal(origin(), 'refs/remotes/origin/main');
 });
 
+test('head resolves split-private companion workingBranch and never lets a stale linked worktree clobber origin/HEAD', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sync-pstack-head-split-'));
+  const pubRemote = join(dir, 'pub-remote.git');
+  const privRemote = join(dir, 'priv-remote.git');
+  const mainWt = join(dir, 'main');
+  const staleWt = join(dir, 'stale-wt');
+  const git = (cwd, ...args) => {
+    const run = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', pubRemote);
+  git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', privRemote);
+  git(dir, 'clone', '--quiet', pubRemote, mainWt);
+  git(mainWt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'pub base');
+  git(mainWt, 'push', '--quiet', 'origin', 'HEAD:main', 'HEAD:next');
+  git(mainWt, 'remote', 'set-head', 'origin', 'main');
+
+  // Stale linked worktree with local config pointing at retired next, BEFORE companion exists (no remote pstack.json):
+  // must NOT clobber shared refs/remotes/origin/HEAD back to origin/next.
+  git(mainWt, 'worktree', 'add', '--quiet', '--detach', staleWt, 'origin/next');
+  mkdirSync(join(staleWt, '.agents'), { recursive: true });
+  writeFileSync(join(staleWt, '.agents/pstack.json'), JSON.stringify({ branch: 'next', protected: 'main', companion: { dir: '.git-private' } }));
+  const runHead = (cwd) => spawnSync(process.execPath, [join(HELPERS, 'head.mjs')], { cwd, encoding: 'utf8' });
+  const originHead = () => git(mainWt, 'symbolic-ref', 'refs/remotes/origin/HEAD');
+  assert.equal(runHead(staleWt).status, 0);
+  assert.equal(originHead(), 'refs/remotes/origin/main');
+
+  // Now attach split-private companion holding .agents/pstack.json with branch: "main" on origin/HEAD,
+  // and corrupt shared origin/HEAD to origin/next: head.mjs from staleWt self-heals origin/HEAD back to main.
+  git(mainWt, 'init', '--quiet', '--bare', '.git-private');
+  const side = (...args) => git(mainWt, '--git-dir=.git-private', '--work-tree=.', ...args);
+  side('config', 'core.bare', 'false');
+  side('remote', 'add', 'origin', privRemote);
+  mkdirSync(join(mainWt, '.agents'), { recursive: true });
+  writeFileSync(join(mainWt, '.agents/pstack.json'), JSON.stringify({ branch: 'main', companion: { dir: '.git-private' } }));
+  side('add', '--force', '.agents/pstack.json');
+  side('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '-m', 'cutover main');
+  side('push', '--quiet', 'origin', 'HEAD:main');
+  git(mainWt, 'remote', 'set-head', 'origin', 'next');
+
+  const healed = runHead(staleWt);
+  assert.equal(healed.status, 0, healed.stderr);
+  assert.match(healed.stdout, /cut from a retired branch\. Rebase onto origin\/main/);
+  assert.equal(originHead(), 'refs/remotes/origin/main');
+});
+
 function trunkRemote(extra = {}) {
   const { dir, env, run, cli } = sandbox();
   const origin = join(dir, 'origin.git');

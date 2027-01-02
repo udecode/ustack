@@ -13,7 +13,7 @@ argument-hint: '[<task> | <task1; task2; ...>]'
 
 ## Worktree defaults
 - Run `node .agents/pstack/head.mjs` first in trunk projects.
-- Pass `workspaceStrategy: { type: "worktree", baseRef: "origin/<default>", startFromOrigin: true, branch: "<type>/<slug>-<6hex>" }` (`origin/next` in Plate, `origin/main` else; local base + `startFromOrigin: false` for unpublished commits). Always append a random 6-hex suffix on `branch`; omit checkout/worktree setup from the prompt.
+- Pass `workspaceStrategy: { type: "worktree", baseRef: "origin/<branch>", startFromOrigin: true, branch: "<type>/<slug>-<6hex>" }` (default `origin/main`, or `origin/<branch>` from `.agents/pstack.json`; local base + `startFromOrigin: false` for unpublished commits). Always append a random 6-hex suffix on `branch`; omit checkout/worktree setup from the prompt.
 - Model: inherit on Antigravity leads unless asked otherwise. From non-Antigravity threads (e.g. Codex webhooks), run `aswap --active` and pass `modelSelection: { instanceId: "<active>", model: "gemini-4-neon", options: { thought_level: "high" } }` (`xhigh` for security/plans/verdicts); never inherit Codex or add extra prompt restrictions.
 - Title: `🥔 <2-4 words>` for pstack runs/plans/audits; `<2-4 words>` else.
 

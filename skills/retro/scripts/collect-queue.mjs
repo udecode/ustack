@@ -131,13 +131,29 @@ export function collectQueueAndThreads(mainRoot, targetRoot, commonDir, home, si
       : { error: res.stderr || res.stdout || 'dispatch --queue failed', sourceRoot: dispatchRoot };
   }
 
+  const configuredBranch = readJsonSafe(path.join(mainRoot, '.agents/pstack.json'))?.branch;
+  const resolveTrunkRef = (gitPrefix = []) => {
+    const candidates = [
+      typeof configuredBranch === 'string' && configuredBranch.trim() ? `origin/${configuredBranch.trim()}` : null,
+      'origin/main',
+      'origin/next',
+    ].filter((ref, idx, all) => ref && all.indexOf(ref) === idx);
+    for (const ref of candidates) {
+      if (runCmd('git', ['--no-optional-locks', ...gitPrefix, 'rev-parse', '--verify', '--quiet', ref], { cwd: mainRoot }).ok) return ref;
+    }
+    return null;
+  };
+
   const privDir = path.join(mainRoot, '.git-private');
   if (existsSync(privDir)) {
-    const privBehindRes = runCmd('git', ['--no-optional-locks', '--git-dir', privDir, 'rev-list', '--count', 'HEAD..origin/next'], { cwd: mainRoot });
-    if (privBehindRes.ok && /^\d+$/u.test(privBehindRes.stdout)) {
-      const behind = Number(privBehindRes.stdout);
-      out.mainPrivateBehind = behind;
-      if (behind > 0) warnings.push(`main checkout .git-private HEAD is ${behind} commits behind origin/next`);
+    const privTrunk = resolveTrunkRef(['--git-dir', privDir]);
+    if (privTrunk) {
+      const privBehindRes = runCmd('git', ['--no-optional-locks', '--git-dir', privDir, 'rev-list', '--count', `HEAD..${privTrunk}`], { cwd: mainRoot });
+      if (privBehindRes.ok && /^\d+$/u.test(privBehindRes.stdout)) {
+        const behind = Number(privBehindRes.stdout);
+        out.mainPrivateBehind = behind;
+        if (behind > 0) warnings.push(`main checkout .git-private HEAD is ${behind} commits behind ${privTrunk}`);
+      }
     }
   }
 
@@ -153,7 +169,7 @@ export function collectQueueAndThreads(mainRoot, targetRoot, commonDir, home, si
       return ancestorCache.get(key);
     };
     const activeReds = localCiRows ? deriveActiveLocalCiReds(localCiState, localCiRows, isAncestor) : [];
-    const tipRef = runCmd('git', ['--no-optional-locks', 'rev-parse', '--verify', '--quiet', 'origin/next'], { cwd: mainRoot }).ok ? 'origin/next' : 'HEAD';
+    const tipRef = resolveTrunkRef() ?? 'HEAD';
     const remoteInfo = readRemoteGreenRefs(mainRoot);
     const lane = (ref, localSha, trackDrift) => {
       const local = inspectGreenCommit(mainRoot, tipRef, localSha ?? null);

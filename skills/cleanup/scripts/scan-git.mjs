@@ -27,6 +27,7 @@ import {
   statOrNull,
   tryGit,
   within,
+  workingBranchOf,
 } from './scan-common.mjs';
 
 const RECREATED = new Set(['node_modules', '.turbo', '.DS_Store']);
@@ -352,7 +353,7 @@ function pruneMergedBranchesInRepo(main, gitPrefix, baseRef) {
   for (let i = 0; i < merged.length; i += 100) {
     const chunk = merged.slice(i, i + 100);
     // `--merged baseRef` already proved reachability from baseRef; `-D` avoids false
-    // refusals when the checkout's local HEAD is stale behind origin/next.
+    // refusals when the checkout's local HEAD is stale behind baseRef.
     if (tryGit(main, [...gitPrefix, 'branch', '-D', ...chunk]) !== null) {
       deleted += chunk.length;
     } else {
@@ -363,13 +364,17 @@ function pruneMergedBranchesInRepo(main, gitPrefix, baseRef) {
 }
 
 export function pruneMergedBranches(main) {
+  const configured = workingBranchOf(main);
+  const configuredRef = configured ? `refs/remotes/origin/${configured}` : null;
   const base =
     remoteDefault(main) ??
-    (resolves(main, 'refs/remotes/origin/next')
-      ? 'refs/remotes/origin/next'
+    (configuredRef && resolves(main, configuredRef)
+      ? configuredRef
       : resolves(main, 'refs/remotes/origin/main')
         ? 'refs/remotes/origin/main'
-        : null);
+        : resolves(main, 'refs/remotes/origin/next')
+          ? 'refs/remotes/origin/next'
+          : null);
   const publicDeleted = pruneMergedBranchesInRepo(main, [], base);
   const info = companionInfo(main);
   const companionDeleted = info?.exists

@@ -8,17 +8,24 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
-import { remoteWorkingBranch } from './working-branch.mjs';
+import { resolveRemoteWorkingBranch } from './working-branch.mjs';
 
 const git = (...args) => spawnSync('git', args, { encoding: 'utf8' });
 const config = existsSync('.agents/pstack.json') ? JSON.parse(readFileSync('.agents/pstack.json', 'utf8')) : {};
-const trunk = remoteWorkingBranch();
+const gitDir = git('rev-parse', '--path-format=absolute', '--git-dir').stdout.trim();
+const commonDir = git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+const isLinkedWorktree = Boolean(gitDir && commonDir && gitDir !== commonDir);
+
+const remote = resolveRemoteWorkingBranch();
+const trunk = remote.branch;
 if (trunk && config.branch && config.branch !== trunk) {
   console.log(
     `head.mjs: this checkout's .agents/pstack.json works on ${config.branch}, but origin now works on ${trunk}, so this checkout was cut from a retired branch. Rebase onto origin/${trunk} before you edit or land: git rebase --onto origin/${trunk} origin/${config.branch}`
   );
 }
-const protectedWorkingBranch = config.protected ? config.branch : null;
+// Never let a stale linked worktree or an unreachable remote clobber shared refs/remotes/origin/HEAD.
+if (!remote.reachable) process.exit(0);
+const protectedWorkingBranch = !isLinkedWorktree && config.protected ? config.branch : null;
 const branch = trunk ?? protectedWorkingBranch;
 if (!branch) process.exit(0);
 
