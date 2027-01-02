@@ -50,7 +50,7 @@ test('scan classifies live/idle/pinned/unclaimed worktrees, Next.js caches, serv
 });
 
 test('scan respects agent folders/branches, --repos discovery, submodules, nested worktrees, and cache-named worktrees', () => {
-  const f = fixture();
+  const f = fixture({ outsideAgentRoots: true });
   const [codex, claude, proof] = [
     addWorktree(f.main, join(f.root, 'ellie-codex-lane'), 'codex/lane'),
     addWorktree(f.main, join(f.root, 'ellie-claude-lane'), 'claude/lane'),
@@ -297,12 +297,13 @@ test('--remove stops processes, runs companion detach, bundles unreached commits
   assert.equal(brokenRes.removed, false);
   assert.match(brokenRes.reason, /lost its link/u);
 
-  git(f2.main, 'worktree', 'lock', '--reason', 'owner keeps it', f2.unlanded);
-  const kept = spawnSync(process.execPath, [SCAN, '--repo', f2.main, '--remove', f2.main, f2.unlanded, f2.landed], { encoding: 'utf8', env: { ...process.env, TMPDIR: mkTemp('tmp-', f2.root) } });
+  const f3 = fixture({ outsideAgentRoots: true });
+  git(f3.main, 'worktree', 'lock', '--reason', 'owner keeps it', f3.unlanded);
+  const kept = spawnSync(process.execPath, [SCAN, '--repo', f3.main, '--remove', f3.main, f3.unlanded, f3.landed], { encoding: 'utf8', env: { ...process.env, TMPDIR: mkTemp('tmp-', f3.root) } });
   assert.equal(kept.status, 1);
-  assert.match(kept.stdout, new RegExp(`KEPT  ${f2.main}  git does not list it as a linked worktree`));
-  assert.match(kept.stdout, new RegExp(`KEPT  ${f2.unlanded}  locked: owner keeps it`));
-  assert.match(kept.stdout, new RegExp(`KEPT  ${f2.landed}  it sits outside the folders agents make worktrees in`));
+  assert.match(kept.stdout, new RegExp(`KEPT  ${f3.main}  git does not list it as a linked worktree`));
+  assert.match(kept.stdout, new RegExp(`KEPT  ${f3.unlanded}  locked: owner keeps it`));
+  assert.match(kept.stdout, new RegExp(`KEPT  ${f3.landed}  it sits outside the folders agents make worktrees in`));
 });
 
 test('findCaches ignores ENOENT and deleteSafe continues past a concurrent vanish without aborting the queue', () => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -26,7 +26,10 @@ function fixture(t, rows) {
   writeFileSync(join(beside, '.env'), 'DATABASE_URL=postgresql://app@localhost:55432/other_app\n');
   const prevPath = process.env.PATH;
   process.env.PATH = `${bin}:${prevPath}`;
-  t.after(() => { process.env.PATH = prevPath; });
+  t.after(() => {
+    process.env.PATH = prevPath;
+    rmSync(root, { force: true, recursive: true });
+  });
   return { root, main, worktrees: [{ path: worktree }] };
 }
 

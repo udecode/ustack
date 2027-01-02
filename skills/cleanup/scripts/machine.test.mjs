@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,7 +13,10 @@ test('quiet Bun transpiled files and idle npx installs go, and a running or fres
   writeFileSync(join(bin, 'docker'), `#!/bin/sh\necho '[{"Name":"anon","Links":"0","Labels":"com.docker.volume.anonymous=","Size":"1.5GB"}]'\n`, { mode: 0o755 });
   const prevPath = process.env.PATH;
   process.env.PATH = `${bin}:/usr/bin:/bin`;
-  t.after(() => { process.env.PATH = prevPath; });
+  t.after(() => {
+    process.env.PATH = prevPath;
+    rmSync(home, { force: true, recursive: true });
+  });
   const old = Date.now() / 1000 - 10 * 86_400;
   const writeAged = (at, content, quiet) => {
     mkdirSync(join(at, '..'), { recursive: true });

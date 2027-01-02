@@ -55,6 +55,7 @@ test('auditRepo flags heavy or unscoped land: true steps and ignores fast affect
   const root = makeRepo('check-audit-heavy-', {
     'tooling/scripts/check.mjs': `const steps = [
   { name: 'fast-static', land: true, run: 'node tooling/scripts/check-foo.mjs', affected: (files) => files.some((f) => f.endsWith('.ts')) },
+  { name: 'fast-manifests', land: true, run: 'pnpm test:manifests', affected: (files) => files.some((f) => f.endsWith('package.json')) },
   { name: 'slow-tests', land: true, run: 'bun test', affected: source },
   { name: 'slow-build', land: true, run: 'pnpm --filter app vite build', affected: (files) => { return files.some((f) => f.startsWith('apps/')); } },
   { name: 'unscoped-static', land: true, run: 'node tooling/scripts/check-bar.mjs' },
@@ -64,9 +65,9 @@ test('auditRepo flags heavy or unscoped land: true steps and ignores fast affect
   try {
     const r = auditRepo(root);
     const byName = Object.fromEntries(r.landing.heavyLandSteps.map((s) => [s.name, s]));
-    assert.equal(r.landing.landSteps, 4);
+    assert.equal(r.landing.landSteps, 5);
     assert.deepEqual(r.landing.heavyLandSteps.map((s) => s.name), ['slow-tests', 'slow-build', 'unscoped-static']);
-    assert.deepEqual(['fast-static' in byName, 'async-tests' in byName], [false, false]);
+    assert.deepEqual(['fast-static' in byName, 'fast-manifests' in byName, 'async-tests' in byName], [false, false, false]);
     assert.deepEqual(byName['slow-tests'].reasons, ['heavy command (bun test)']);
     assert.deepEqual(byName['slow-build'].reasons, ['heavy command (vite build)']);
     assert.deepEqual(byName['unscoped-static'].reasons, ['missing affected']);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
@@ -8,10 +8,21 @@ import { fileURLToPath } from 'node:url';
 
 import { landed, scan } from './scan.mjs';
 
-Object.assign(process.env, { CODEX_HOME: mkdtempSync(join(tmpdir(), 'cleanup-codex-')), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', T3CODE_HOME: mkdtempSync(join(tmpdir(), 'cleanup-t3-home-')) });
+const tempDirs = [];
+const trackTemp = (dir) => {
+  tempDirs.push(dir);
+  return dir;
+};
+process.once('exit', () => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { force: true, recursive: true });
+  }
+});
+
+Object.assign(process.env, { CODEX_HOME: trackTemp(mkdtempSync(join(tmpdir(), 'cleanup-codex-'))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', T3CODE_HOME: trackTemp(mkdtempSync(join(tmpdir(), 'cleanup-t3-home-'))) });
 
 const LSOF = execFileSync('sh', ['-c', 'command -v lsof'], { encoding: 'utf8' }).trim();
-const BIN = mkdtempSync(join(tmpdir(), 'cleanup-bin-'));
+const BIN = trackTemp(mkdtempSync(join(tmpdir(), 'cleanup-bin-')));
 writeFileSync(
   join(BIN, 'lsof'),
   `#!/bin/sh\nif [ -n "$CLEANUP_REAL_LSOF_PID" ]; then\n  case " $* " in *" cwd "*) '${LSOF}' -a -p "$CLEANUP_REAL_LSOF_PID" "$@"; exit 0 ;; esac\n  exec '${LSOF}' -a -p "$CLEANUP_REAL_LSOF_PID" "$@"\nfi\n[ -n "$CLEANUP_REAL_LSOF" ] && exec '${LSOF}' "$@"\ncase " $* " in *" cwd "*) exit 0 ;; esac\nexit 1\n`,
@@ -24,7 +35,7 @@ export const SCAN = join(dirname(fileURLToPath(import.meta.url)), 'scan.mjs');
 const FILLER = (tag) => Array.from({ length: 10 }, (_, n) => `${tag} ${n}\n`).join('');
 export const DUP = `${FILLER('head')}a\nb\nc\nOLD\nd\ne\nf\n${FILLER('middle')}a\nb\nc\nNEW\nd\ne\nf\n${FILLER('tail')}`;
 
-export const mkTemp = (prefix, base = tmpdir()) => realpathSync(mkdtempSync(join(base, prefix)));
+export const mkTemp = (prefix, base = tmpdir()) => trackTemp(realpathSync(mkdtempSync(join(base, prefix))));
 export const writeFile = (p, content) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, content); return p; };
 export const git = (cwd, ...args) => execFileSync('git', ['-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
@@ -92,7 +103,7 @@ export const commitOnDetachedHead = (path) => {
 };
 
 export const unbundle = (root, bundle) => {
-  const fresh = mkdtempSync(join(root, 'fresh-'));
+  const fresh = trackTemp(mkdtempSync(join(root, 'fresh-')));
   git(fresh, 'init', '-q');
   git(fresh, 'fetch', '-q', bundle, 'refs/cleanup/*:refs/restored/*');
   const tip = git(fresh, 'for-each-ref', '--format=%(objectname)', 'refs/restored').trim().split('\n')[0];
@@ -200,9 +211,35 @@ function baseFixture() {
   return fixtureTemplate;
 }
 
-export function fixture() {
+const outsideAgentBase = () => {
+  const current = realpathSync(tmpdir());
+  if (
+    current !== '/tmp' &&
+    current !== '/private/tmp' &&
+    !current.startsWith('/tmp/') &&
+    !current.startsWith('/private/tmp/')
+  ) {
+    return current;
+  }
+  if (process.platform === 'darwin') {
+    try {
+      const userTmp = execFileSync('getconf', ['DARWIN_USER_TEMP_DIR'], {
+        encoding: 'utf8',
+      }).trim();
+      if (userTmp && existsSync(userTmp)) return realpathSync(userTmp);
+    } catch {
+      // Fall through to current tmpdir when getconf is unavailable.
+    }
+  }
+  return current;
+};
+
+export function fixture({ outsideAgentRoots = false } = {}) {
   const tpl = baseFixture();
-  const root = mkTemp('cleanup-scan-');
+  const root = mkTemp(
+    'cleanup-scan-',
+    outsideAgentRoots ? outsideAgentBase() : tmpdir()
+  );
   cpSync(tpl.root, root, { recursive: true, preserveTimestamps: true });
   const main = join(root, 'main');
   for (const name of FIXTURE_WORKTREES) {

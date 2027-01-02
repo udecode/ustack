@@ -20,7 +20,7 @@ node <skill>/scripts/collect.mjs <target> [--product] [--days 7] [--json]
 ```
 
 - **Factory mode:** Inspect the 3 horizons (`sinceLastRetro`, `--days`, `30d` + all-time `retro-history.jsonl`), `ownerPrompts.repeatThemes`, and past lanes; pick **3-4 dynamic lanes** (2-3 hot zones + 1-2 unmeasured domains; audit top repeated steering for a shrink-only gate/loop fix over prose).
-- **`/retro product` (`--product`):** Target GA production (skip pre-GA beta URL/channel splits as P0/P1), reuse triage/claims (no second backlog), and pick **3-4 product lanes**: 2 live dogfooding (`Neon @high`, read-only repo, clean `/tmp`: cold install + README check; live flagship desktop + mobile drive) + 2 fact-mining (`Helium @medium`: public API/export/registry ergonomics; GitHub issue clusters + cross-browser/mobile E2E gaps).
+- **`/retro product` (`--product`):** Target live production, reuse triage/claims (no second backlog), and pick **3-4 product lanes**: 2 live dogfooding (`Neon @high`, read-only repo, clean `/tmp`: cold install + README check; live flagship desktop + mobile drive) + 2 fact-mining (`Helium @medium`: public API/export/registry ergonomics; GitHub issue clusters + cross-browser/mobile E2E gaps).
 
 ## Stage 1: Parallel Read-Only Fact Miners
 
@@ -38,7 +38,7 @@ Run 3 independent `@xhigh` judges in parallel (`gemini-4-neon @xhigh`, `claude-o
 
 ## Stage 3: Dashboard + 2-Bucket Owner Menu
 
-1. If `health-snapshot.mjs` exists, refresh `docs/team/factory-health.html`, verify `height <= 2000` via `html_preview`, and render via `html_render` (no prose restatement).
+1. If `health-snapshot.mjs` exists, write the dashboard to git-ignored `docs/plans/artifacts/retro/factory-health.html`, verify `height <= 2000` via `html_preview`, and render via `html_render` (no prose restatement).
 2. **Print the full 2-bucket owner menu inline in chat** (never bury Bucket A/B behind a `report.md` link or label-only reference). Lead with a 1-sentence verdict + key deltas, then **<= 6 items** across:
    - **Bucket A:** Missing Mechanical Gates, Graduated `bold-bet` Categories, Auto-`/ceo` & `/retro` Self-Upgrades
    - **Bucket B:** Bold "Third-Eye" Cuts & Bets

@@ -32,7 +32,7 @@ export function collectFlagshipAppSignals(targetRoot) {
     const hasParityLedger = existsSync(parityPath);
     const parityStatus = hasParityLedger ? (readFileSync(parityPath, 'utf-8').slice(0, 2000).match(/\*\*Status:\*\*\s*`([^`]+)`/u)?.[1] ?? null) : null;
     if (!hasParityLedger) missingParityLedgers.push(app);
-    const hasUiSync = existsSync(path.join(appRoot, '.plate-ui-sync/last-sync.json'));
+    const hasUiSync = existsSync(path.join(appRoot, 'tooling/sync-manifest.json'));
     if (!hasUiSync) missingUiSync.push(app);
     let nativeSelectCount = 0;
     for (const file of walkSourceFiles(path.join(appRoot, 'src'))) {

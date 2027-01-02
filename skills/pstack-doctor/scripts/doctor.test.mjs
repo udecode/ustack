@@ -1,11 +1,23 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { due, facts, flagsOf, lastTypedAt, parsePlan, transcript, transcriptTail } from './doctor.mjs';
+
+const tempDirs = [];
+const makeTemp = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+process.once('exit', () => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { force: true, recursive: true });
+  }
+});
 
 const HOUR = 3_600_000;
 const iso = (hoursAgo) => new Date(Date.now() - hoursAgo * HOUR).toISOString();
@@ -53,7 +65,7 @@ test('transcriptTail and lastTypedAt parse Claude transcripts while skipping rem
 });
 
 function world() {
-  const home = mkdtempSync(join(tmpdir(), 'doctor-'));
+  const home = makeTemp('doctor-');
   const repo = join(home, 'repo'), plans = join(repo, 'docs', 'plans');
   mkdirSync(join(plans, 'artifacts', 'fix'), { recursive: true });
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
@@ -140,7 +152,7 @@ const stampOf = (t) => t.replace(/\.\d{3}Z$/u, 'Z');
 const appended = (count, printed) => `${count > 1 ? `Appended ${count} rows to ${printed}.` : `Appended a row to ${printed}.`}\nLead: claude-opus-5-5 @high.`;
 
 function topic() {
-  const home = mkdtempSync(join(tmpdir(), 'doctor due ')), repo = join(home, 'repo'), plans = join(repo, 'docs', 'plans');
+  const home = makeTemp('doctor due '), repo = join(home, 'repo'), plans = join(repo, 'docs', 'plans');
   mkdirSync(plans, { recursive: true });
   gitInit(repo);
   let clock = Date.now() - 6 * HOUR, calls = 0, start = { type: 'system', cwd: repo };
@@ -282,7 +294,7 @@ test('due respects stop_hook_active/read-only, merges worktree+main logs in orde
 
   const wWt = topic(), wt = worktreeOf(wWt);
   wWt.startIn(join(wt, 'docs')).theirs('a.decisions.tsv', plan('5 critical')).ours(join(wt, 'docs', 'plans', 'a.decisions.tsv'), plan('6 critical')).save();
-  assert.equal(JSON.parse(await due(['--hook'], { ...wWt.env, CLAUDE_PROJECT_DIR: wWt.repo }, wWt.stop({ cwd: mkdtempSync(join(tmpdir(), 'elsewhere-')) }))).decision, 'block');
+  assert.equal(JSON.parse(await due(['--hook'], { ...wWt.env, CLAUDE_PROJECT_DIR: wWt.repo }, wWt.stop({ cwd: makeTemp('elsewhere-') }))).decision, 'block');
 
   const wOrder = topic(), wt2 = worktreeOf(wOrder);
   wOrder.ours('a.decisions.tsv', plan('2 critical'), plan('3 critical')).save();
@@ -324,7 +336,7 @@ test('due flags fabricated second-plan quotes across Claude, Codex, and Antigrav
     '- the second-plan stop logged in a at <time> quotes "keep go", which the owner never typed or picked before it',
     '- the second-plan stop logged in c at <time> quotes "which plan", which the owner never typed or picked before it',
   ]);
-  assert.equal(JSON.parse(await due(['--hook'], codex.env, JSON.stringify({ session_id: 'codex', transcript_path: codex.transcriptPath, cwd: mkdtempSync(join(tmpdir(), 'elsewhere-')), hook_event_name: 'Stop', stop_hook_active: false }))).decision, 'block');
+  assert.equal(JSON.parse(await due(['--hook'], codex.env, JSON.stringify({ session_id: 'codex', transcript_path: codex.transcriptPath, cwd: makeTemp('elsewhere-'), hook_event_name: 'Stop', stop_hook_active: false }))).decision, 'block');
 
   const agy = topic(); agy.theirs('a.decisions.tsv', plan('5 critical')).save();
   const logFile = join(agy.plans, 'a.decisions.tsv'), existing = readFileSync(logFile, 'utf8');
@@ -347,7 +359,7 @@ test('due flags fabricated second-plan quotes across Claude, Codex, and Antigrav
 });
 
 test('facts, transcript, transcriptTail and lastTypedAt discover and audit Gemini 4 Neon (Antigravity ACP) sessions while skipping subagents', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'doctor-agy-')), repo = join(home, 'repo');
+  const home = makeTemp('doctor-agy-'), repo = join(home, 'repo');
   gitInit(repo, 'init');
   const t3Brain = join(home, '.t3', 'userdata', 'providers', 'antigravity', 'acct1', 'antigravity-acp', 'brain');
   const [neonDir, subDir, geminiDir] = [join(t3Brain, 'conv-neon-stuck', '.system_generated', 'logs'), join(t3Brain, 'conv-subagent', '.system_generated', 'logs'), join(home, '.gemini', 'antigravity', 'brain', 'conv-gemini-self', '.system_generated', 'logs')];
@@ -373,7 +385,7 @@ test('facts, transcript, transcriptTail and lastTypedAt discover and audit Gemin
 });
 
 test('due --hook flags >=3 unlogged delegate_task review rounds while ignoring Delegated task wakeups and resetting on real owner messages', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'doctor-unlogged-review-')), repo = join(home, 'repo');
+  const home = makeTemp('doctor-unlogged-review-'), repo = join(home, 'repo');
   gitInit(repo, 'init');
   const transcriptPath = join(home, 'transcript.jsonl');
   const reviewCall = (step, at, title) => JSON.stringify({ step_index: step, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: at, tool_calls: [{ name: 'call_mcp_tool', args: { ToolName: 'delegate_task', Arguments: JSON.stringify({ role: 'review', title }) } }] });
@@ -412,7 +424,7 @@ test('due --hook flags >=3 unlogged delegate_task review rounds while ignoring D
 });
 
 test('firstTimestamp and agySessions detach regex slices so large transcript corpora stay within tight V8 heap limits', () => {
-  const home = mkdtempSync(join(tmpdir(), 'doctor-mem-')), brain = join(home, '.gemini', 'antigravity', 'brain');
+  const home = makeTemp('doctor-mem-'), brain = join(home, '.gemini', 'antigravity', 'brain');
   mkdirSync(brain, { recursive: true });
   const pad = 'x'.repeat(240_000), sharedTranscript = join(home, 'shared-transcript.jsonl');
   writeFileSync(sharedTranscript, [
@@ -437,7 +449,7 @@ test('firstTimestamp and agySessions detach regex slices so large transcript cor
 test('agySessions skips stale transcripts past maxIdleHours while transcript lookup finds them directly', async () => {
   const { utimesSync } = await import('node:fs');
   const { agySessions } = await import('./doctor-transcript.mjs');
-  const home = mkdtempSync(join(tmpdir(), 'doctor-stale-')), brain = join(home, '.gemini', 'antigravity', 'brain');
+  const home = makeTemp('doctor-stale-'), brain = join(home, '.gemini', 'antigravity', 'brain');
   const freshDir = join(brain, 'conv-fresh', '.system_generated', 'logs');
   const staleDir = join(brain, 'conv-stale', '.system_generated', 'logs');
   mkdirSync(freshDir, { recursive: true });

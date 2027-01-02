@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { desktopSessions, isDailyReportDue } from './daily.mjs';
 
-test('desktop session records become the scan session list, keyed by their worktree', () => {
+test('desktop session records become the scan session list, keyed by their worktree', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'cleanup-daily-'));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
   const dir = join(root, 'account', 'org');
   mkdirSync(dir, { recursive: true });
   for (const [name, content] of [
@@ -22,8 +23,9 @@ test('desktop session records become the scan session list, keyed by their workt
   ]);
 });
 
-test('isDailyReportDue catches up missed 05:30 runs once per day and skips before 05:30 or after report exists', () => {
+test('isDailyReportDue catches up missed 05:30 runs once per day and skips before 05:30 or after report exists', (t) => {
   const logs = mkdtempSync(join(tmpdir(), 'cleanup-daily-due-'));
+  t.after(() => rmSync(logs, { force: true, recursive: true }));
   const before = new Date(2026, 11, 8, 5, 29, 0);
   const after = new Date(2026, 11, 8, 9, 0, 0);
   assert.equal(isDailyReportDue(logs, before), false);

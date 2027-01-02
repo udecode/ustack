@@ -131,20 +131,54 @@ test('parseCutsArg and recordRetroRun fail fast on malformed cuts and persist la
 
 test('collectCodeHealth preserves workflowHealth diagnostics from health-snapshot.mjs', (t) => {
   const dir = tmpDir(t, 'retro-workflow-health-');
+  const workflowHealth = {
+    brokenBranches: [{ consecutiveFailures: 6, headBranch: 'main', staleHours: 329.1, workflowName: 'Deploy' }],
+    failedRuns: 4,
+    failures: [{ conclusion: 'failure', name: 'CI' }],
+    mainDeploy: { consecutiveFailures: 6, headBranch: 'main', lastSuccessSha: '875b32eff7', staleDays: 13.7, staleHours: 329.1, workflowName: 'Deploy' },
+    maxConsecutiveFailures: 6,
+    startupFailures: 0,
+  };
+  const deployLag = {
+    available: true,
+    maxRelevantBehind: 13,
+    missingCount: 0,
+    staleKeys: [],
+    targets: [{ commitsBehind: 13, consecutiveFailures: 6, deployedSha: '875b32eff7', missing: false, name: 'platejsOrg', relevantCommitsBehind: 13, url: 'https://platejs.org' }],
+  };
   writeHealthStub(dir, {
     demos: { totalDemos: 10 },
-    signals: { workflowFailedRuns: 4, workflowStartupFailures: 0 },
-    workflowHealth: { failedRuns: 4, failures: [{ conclusion: 'failure', name: 'CI' }], startupFailures: 0 },
+    deployLag,
+    signals: {
+      deployLagMaxRelevantBehind: 13,
+      mainDeployConsecutiveFailures: 6,
+      mainDeployStaleHours: 329.1,
+      workflowFailedRuns: 4,
+      workflowMaxConsecutiveFailures: 6,
+      workflowStartupFailures: 0,
+    },
+    workflowHealth,
   });
   const health = collectCodeHealth(dir, 7);
-  assert.deepEqual([health.source, health.signals.workflowFailedRuns, health.workflowHealth], ['health-snapshot', 4, { failedRuns: 4, failures: [{ conclusion: 'failure', name: 'CI' }], startupFailures: 0 }]);
+  assert.deepEqual(
+    [
+      health.source,
+      health.signals.workflowFailedRuns,
+      health.signals.workflowMaxConsecutiveFailures,
+      health.signals.mainDeployConsecutiveFailures,
+      health.signals.mainDeployStaleHours,
+      health.workflowHealth,
+      health.deployLag,
+    ],
+    ['health-snapshot', 4, 6, 6, 329.1, workflowHealth, deployLag]
+  );
 });
 
 test('collectProductSignals reports missing parity ledgers, native selects, README export drift, and missing mobile Playwright projects', (t) => {
   const dir = tmpDir(t, 'retro-product-');
   for (const [rel, content] of [
     ['docs/plans/topics/space-parity.md', '# Space parity\n\n**Status:** `active`\n'],
-    ['private-apps/space/.plate-ui-sync/last-sync.json', '{}'],
+    ['private-apps/space/tooling/sync-manifest.json', '{}'],
     ['private-apps/space/src/app.tsx', 'export const App = () => <div />;\n'],
     ['private-apps/space/src/registry/ui/calendar.tsx', "import * as CalendarPrimitive from '@ui-sdk/react/calendar';\nexport const Calendar = () => <select />;\n"],
     ['private-apps/agent/src/components/model.tsx', 'export const Picker = () => <NativeSelect><option>x</option></NativeSelect>;\n'],
@@ -153,7 +187,7 @@ test('collectProductSignals reports missing parity ledgers, native selects, READ
     ['packages/demo-pkg/dist/index.d.ts', 'export declare function createEditor(): void;\n'],
     ['packages/demo-pkg/README.md', "```ts\nimport { createEditor, missingThing } from 'demo-pkg';\nimport 'demo-pkg/react';\nimport 'demo-pkg/ghost';\n```\n"],
     ['apps/www/playwright.config.ts', "export default { projects: [{ name: 'chromium' }, { name: 'webkit' }] };\n"],
-    ['apps/plite/playwright.config.ts', "export default { projects: [{ name: 'chromium' }, { name: 'mobile' }] };\n"],
+    ['apps/browser-harness/playwright.config.ts', "export default { projects: [{ name: 'chromium' }, { name: 'mobile' }] };\n"],
   ]) writeFile(path.join(dir, rel), content);
 
   const product = collectProductSignals(dir);

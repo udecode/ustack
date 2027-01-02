@@ -385,18 +385,23 @@ describe('drag and drop', () => {
 })
 
 describe('the project shape', () => {
-  const project = (config?: string) => {
-    const root = mkdtempSync(join(tmpdir(), 'clip-project-'))
-    if (config !== undefined) { mkdirSync(join(root, '.agents')); writeFileSync(join(root, CLIP_CONFIG), config) }
-    const scene = join(root, 'docs/plans/artifacts/run')
-    mkdirSync(scene, { recursive: true })
-    return scene
-  }
-
   test('resolves wide, default x, scene-first precedence, and rejects unknown shapes', () => {
-    expect(projectShape([project('{"shape":"wide"}')])).toBe('wide')
-    expect(projectShape([project()])).toBe('x')
-    expect(projectShape([project('{"shape":"x"}'), project('{"shape":"wide"}')])).toBe('x')
-    expect(() => projectShape([project('{"shape":"mobile"}')])).toThrow('use "wide" or "x"')
+    const roots: string[] = []
+    const project = (config?: string) => {
+      const root = mkdtempSync(join(tmpdir(), 'clip-project-'))
+      roots.push(root)
+      if (config !== undefined) { mkdirSync(join(root, '.agents')); writeFileSync(join(root, CLIP_CONFIG), config) }
+      const scene = join(root, 'docs/plans/artifacts/run')
+      mkdirSync(scene, { recursive: true })
+      return scene
+    }
+    try {
+      expect(projectShape([project('{"shape":"wide"}')])).toBe('wide')
+      expect(projectShape([project()])).toBe('x')
+      expect(projectShape([project('{"shape":"x"}'), project('{"shape":"wide"}')])).toBe('x')
+      expect(() => projectShape([project('{"shape":"mobile"}')])).toThrow('use "wide" or "x"')
+    } finally {
+      for (const root of roots) rmSync(root, { force: true, recursive: true })
+    }
   })
 })

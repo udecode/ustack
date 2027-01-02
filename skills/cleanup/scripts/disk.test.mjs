@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -15,7 +15,17 @@ const ageTree = (p, days) => {
   for (const e of readdirSync(p, { recursive: true })) utimesSync(join(p, e), old, old);
   utimesSync(p, old, old);
 };
-const fixture = () => realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-disk-')));
+const tempDirs = [];
+process.once('exit', () => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { force: true, recursive: true });
+  }
+});
+const fixture = () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-disk-')));
+  tempDirs.push(dir);
+  return dir;
+};
 
 test('worktrees each below the size floor are summed into one row for their repository', async () => {
   const root = fixture();

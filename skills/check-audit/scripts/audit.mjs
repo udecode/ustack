@@ -9,7 +9,7 @@ const LARGE_BASELINE_ENTRIES = 100;
 const RECENT_EVENTS_DAYS = 14;
 const SKIP_DIRS = new Set(['node_modules', '.git', '.git-private', '.next', 'dist', 'artifacts']);
 const RETIRED_HOOK_PATTERNS = [/Claude\\?\.app/u];
-const HEAVY_LAND_COMMAND_RE = /\b(?:bun\s+test|vitest|playwright|turbo\s+run\s+build|next\s+build|vite\s+build|tsc|typecheck|sync-plate|bun\s+install|wrangler|pnpm\s+test|test:fast)\b/iu;
+const HEAVY_LAND_COMMAND_RE = /\b(?:bun\s+test|vitest|playwright|turbo\s+run\s+build|next\s+build|vite\s+build|tsc|typecheck|sync-plate|bun\s+install|wrangler|pnpm\s+test(?![:\w-])|test:fast)\b/iu;
 const RELATIVE_IMPORT_RE = /(?:\bfrom\s+|\bimport\s+|\bimport\s*\(\s*|\brequire\s*\(\s*)['"](\.\.?\/[^'"]+)['"]/gu;
 const HOOK_FILES = [
   { runtime: 'antigravity', file: '.agents/hooks.json' },
@@ -239,7 +239,7 @@ function scanLandingAndChecks(root) {
 
   let checkFile = null, checkText = null;
   const splitDir = path.join(root, 'tooling/scripts/check');
-  const splitFiles = existsSync(splitDir) ? readdirSync(splitDir).filter((n) => /^steps-.*\.mjs$/u.test(n) && n !== 'steps-formal.mjs').sort() : [];
+  const splitFiles = existsSync(splitDir) ? readdirSync(splitDir).filter((n) => /^steps-.*\.mjs$/u.test(n)).sort() : [];
   if (splitFiles.length > 0) {
     checkFile = 'tooling/scripts/check/steps.mjs';
     checkText = splitFiles.map((n) => readFileSync(path.join(splitDir, n), 'utf-8')).join('\n');
